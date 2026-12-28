@@ -586,3 +586,15 @@ pub fn Dit.netbios_name(d: Dit) -> str {
     let .Some(o) = d.get(id) else { return "" }
     o.text(A_NETBIOS_NAME)
 }
+
+/// Whether a HOST service principal name also covers this service class (sPNMappings).
+pub fn Dit.host_covers(d: Dit, class: str) -> bool {
+    let .Some(id) = d.directory_service() else { return false }
+    let .Some(o) = d.get(id) else { return false }
+    for v in o.values(A_SPN_MAPPINGS) {
+        let line = fold(bytes_text(v))
+        if !line.starts_with("host=") { continue }
+        if line[5..].clone().split(",").any({ x => x == class }) { return true }
+    }
+    false
+}

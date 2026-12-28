@@ -269,7 +269,7 @@ priv fn Dit.provision_config(mut d: Dit, m: Maker, f: NewForest, config: str, ba
     ])?
 }
 
-priv fn const_strs(xs: [str]) -> Vec<str> {
+pub fn const_strs(xs: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for x in xs { out.push(x.clone()) }
     out

@@ -1,0 +1,42 @@
+namespace ldap
+
+test "a search request survives encoding and decoding" {
+    let f = parse_filter("(&(objectClass=user)(!(cn=a*b\\2a*c))(uac:1.2.840.113556.1.4.803:=2)(whenCreated>=2020)(mail=*))")?
+    let q = Request { id: 7, controls: [Control { oid: "1.2.3", critical: true, value: [1] }], op: .Search {
+        base: "DC=x", scope: 2, size_limit: 10, time_limit: 0, types_only: false, filter: f, attrs: ["cn", "mail"] } }
+    let b = q.encode()
+    assert message_len(b)? == .Some(b.len())
+    assert message_len(b.view_of()[..1])?.is_none()
+    let back = decode_request(b)?
+    assert back.encode() == b
+    assert back.id == 7 && back.controls.len() == 1 && back.controls[0].critical
+    let .Search { filter, .. } = back.op else { fail Bad { at: 0 } }
+    let .And(list) = filter else { fail Bad { at: 1 } }
+    assert list.len() == 5
+}
+
+test "bad filters are refused" {
+    for s in ["", "(", "(cn", "(cn=a", "cn=a", "(&(cn=a)", "(=a)", "(cn=\\zz)", "(cn=a))"] { assert (try parse_filter(s)).is_err() }
+    let deep: str = ""
+    for _i in 0u64..200 { deep.push("(!") }
+    assert (try parse_filter(deep)).is_err()
+}
+
+test "replies survive encoding and decoding" {
+    let e = decode_response(encode_entry(3, "CN=a", [("cn", [[0x61]]), ("empty", [])]))?
+    let .Entry { dn, attrs } = e.reply else { fail Bad { at: 0 } }
+    assert dn == "CN=a" && attrs.len() == 2 && attrs[1].1.len() == 0
+    let b = decode_response(encode_bind(4, Outcome { code: 14 }, .Some([9, 9])))?
+    let .Result { tag, outcome, value } = b.reply else { fail Bad { at: 0 } }
+    assert tag == R_BIND && outcome.code == 14 && value == [9, 9]
+    let page = decode_paged(encode_paged(0, [1, 2]))?
+    assert page.0 == 0 && page.1 == [1, 2]
+}
+
+test "random bytes never trap the request decoder" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b = Request { id: 1, controls: [], op: .Search { base: "DC=x", scope: 2, size_limit: 0, time_limit: 0, types_only: false, filter: .Present("cn"), attrs: ["a"] } }.encode()
+    for _i in 0..1 + t.pick(5) { b[t.pick(b.len())] = t.pick(256).to_u8() }
+    let _ = try decode_request(b)
+    let _ = try decode_response(b)
+}

@@ -1,0 +1,41 @@
+namespace dns
+
+priv fn records() -> Vec<Record> {
+    [
+        Record { name: "dc1.corp.test", kind: T_A, ttl: 600, data: .A([127, 0, 0, 1]) },
+        Record { name: "_ldap._tcp.corp.test", kind: T_SRV, ttl: 600, data: .Srv { priority: 0, weight: 100, port: 389, target: "dc1.corp.test" } },
+        Record { name: "corp.test", kind: T_SOA, ttl: 3600, data: .Soa { primary: "dc1.corp.test", mailbox: "hostmaster.corp.test", serial: 9, refresh: 900, retry: 600, expire: 86400, minimum: 3600 } },
+        Record { name: "x.corp.test", kind: T_TXT, ttl: 5, data: .Txt([b"a", b"bc"]) },
+        Record { name: "corp.test", kind: T_MX, ttl: 5, data: .Mx { preference: 10, exchange: "mail.corp.test" } },
+    ]
+}
+
+test "messages and stored records round trip" {
+    let m = Message { id: 5, response: true, authoritative: true, questions: [Question { name: "corp.test", kind: T_ANY, class: C_IN }], answers: records() }
+    let b = m.encode()
+    let back = Message.decode(b)?
+    assert back.encode() == b && back.answers.len() == 5
+    for r in records() {
+        let s = Stored { kind: r.kind, serial: 1, ttl: r.ttl, hours: 0, data: r.data.clone() }
+        let again = Stored.decode(s.encode())?
+        assert again.encode() == s.encode() && again.ttl == r.ttl
+        assert again.data.encode() == r.data.encode()
+    }
+}
+
+test "compression pointers work, and loops are refused" {
+    let b: Vec<u8> = [1, 'a', 0, 1, 'b', 0xc0, 0]
+    let at: u64 = 3
+    assert read_name(b, mut at)? == "b.a" && at == 7
+    let bad: Vec<u8> = [0xc0, 0]
+    let p: u64 = 0
+    assert (try read_name(bad, mut p)).is_err()
+}
+
+test "random bytes never trap the decoder" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b = Message { id: 5, answers: records() }.encode()
+    for _i in 0..1 + t.pick(6) { b[t.pick(b.len())] = t.pick(256).to_u8() }
+    let _ = try Message.decode(b)
+    let _ = try Stored.decode(b)
+}

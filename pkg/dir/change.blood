@@ -1004,3 +1004,37 @@ pub fn Dit.collect_garbage(mut d: Dit) -> u64 fails { Fault } {
     }
     gone
 }
+
+/// Turn on an optional feature: `<scope DN>:<feature GUID>`. It cannot be turned off again
+/// (MS-ADTS section 3.1.1.9).
+pub fn Dit.enable_feature(mut d: Dit, value: str) fails { Fault } {
+    let cut = value.find(":") catch { _ => fail fault(UNWILLING, 0x57, "Give the scope and the feature GUID") }
+    let guid = sec.Guid.parse(value[cut + 1..].clone()) catch { _ => fail fault(UNWILLING, 0x57, "The feature GUID is not valid") }
+    if guid != guid_of("766ddcd8-acd0-445e-f3b9-a7f9b6744f2a") { fail fault(UNWILLING, 0x57, "Only the Recycle Bin feature is known") }
+    if d.recycle_bin() { fail fault(VALUE_EXISTS, 0x2083, "The feature is already on") }
+    let .Some(services) = d.directory_service() else { fail no_object("") }
+    let .Some(list) = d.child_named(services, "Optional Features") else { fail no_object("") }
+    let .Some(feature) = d.child_named(list, "Recycle Bin Feature") else { fail no_object("") }
+    let .Some(parts) = d.child_named(d.heads.config, "Partitions") else { fail no_object("") }
+    let o = d.edit(parts)?
+    let on = o.values(A_MSDS_ENABLED_FEATURE)
+    on.push(id_bytes(feature))
+    d.set(mut o, A_MSDS_ENABLED_FEATURE, move on)
+    d.touch(mut o)
+    d.put(move o)
+}
+
+/// Set a password over the Kerberos password protocol. `own` means the account is changing its own,
+/// which it has just proved it may do by signing in with the old one.
+pub fn Dit.kpasswd(mut d: Dit, v: Viewer, id: u64, password: str, own: bool, legacy: Legacy) fails { Fault } {
+    let o = d.edit(id)?
+    let right = if own { R_CHANGE_PASSWORD } else { R_RESET_PASSWORD }
+    if !v.may(d, o, sec.CONTROL_ACCESS, [guid_of(right)]) { fail denied("you may not set this password") }
+    d.check_password(o, password, if own { .Change } else { .Reset })?
+    d.set_password(mut o, password, legacy)?
+    // An account made without a password can be used once it has one.
+    let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    if uac & UAC_NO_PASSWORD != 0 { d.set_int(mut o, A_USER_ACCOUNT_CONTROL, uac & ~UAC_NO_PASSWORD) }
+    d.touch(mut o)
+    d.put(move o)
+}

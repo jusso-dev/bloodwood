@@ -1,0 +1,618 @@
+/// One LDAP connection: bytes in, bytes out.
+namespace dc
+
+@derive(Copy, Eq)
+pub enum Channel {
+    Clear
+    Tls
+    /// A Unix socket that only the server's own user can open.
+    Local
+}
+
+@derive(Copy, Eq)
+priv enum Sasl {
+    Idle
+    /// GSSAPI: the ticket was good, and the client should send an empty token.
+    WantEmpty
+    /// GSSAPI: the client should choose a security layer.
+    WantLayer
+}
+
+pub struct Session {
+    pub channel: Channel
+    /// This connection came in on a global catalog port.
+    pub global: bool = false
+    pub viewer: dir.Viewer
+    pub who: str = ""
+    priv input: Vec<u8> = []
+    /// Messages after the security layer is removed.
+    priv plain: Vec<u8> = []
+    priv sasl: Sasl = .Idle
+    priv context: Option<gss.Context> = .None
+    /// The security layer is on. `sealed` means it encrypts as well as signs.
+    priv layered: bool = false
+    priv sealed: bool = false
+    priv bound: bool = false
+    /// Set when the client asked to switch to TLS. The server program does the switch.
+    pub start_tls: bool = false
+}
+
+pub fn Session.new(c: Core, channel: Channel, global: bool) -> Session {
+    Session { channel, global, viewer: dir.Viewer.new(c.dit.anonymous_token(), 0) }
+}
+
+/// Largest message before and after sign-in.
+priv const MAX_FIRST: u64 = 262144
+priv const MAX_MESSAGE: u64 = 10485760
+
+/// Handle bytes from the client. Returns false when the connection should close, after `out` is sent.
+pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    s.input.push_bytes(data)
+    loop {
+        if !s.layered {
+            if s.plain.len() == 0 { s.plain = std.mem.take(mut s.input) } else { s.plain.append_move(std.mem.take(mut s.input)) }
+        } else {
+            // Each sealed message has a 4-byte length in front (RFC 4422 section 3.7).
+            if s.input.len() >= 4 {
+                let n = be32(s.input, 0)
+                if n > MAX_MESSAGE + 1024 || n < 16 { return false }
+                if s.input.len() >= 4 + n {
+                    let .Some(ctx) = s.context.clone() else { return false }
+                    let opened = ctx.unwrap(s.input.view_of()[4..4 + n]) catch { _ => return false }
+                    if s.sealed && !opened.1 { return false }
+                    s.context = .Some(ctx)
+                    s.plain.push_bytes(opened.0)
+                    s.input = s.input.slice(4 + n, s.input.len())
+                }
+            }
+        }
+        let len = ldap.message_len(s.plain) catch { _ => return s.disconnect(mut out, "The message is not valid LDAP") }
+        let .Some(n) = len else {
+            if s.layered && s.input.len() >= 4 { if s.input.len() >= 4 + be32(s.input, 0) { continue } }
+            return true
+        }
+        if n > (if s.bound { MAX_MESSAGE } else { MAX_FIRST }) { return s.disconnect(mut out, "The message is too large") }
+        if s.plain.len() < n {
+            if s.layered && s.input.len() >= 4 { if s.input.len() >= 4 + be32(s.input, 0) { continue } }
+            return true
+        }
+        let one = s.plain.slice(0, n)
+        s.plain = s.plain.slice(n, s.plain.len())
+        let q = ldap.decode_request(one) catch { _ => return s.disconnect(mut out, "The message is not valid LDAP") }
+        // A bind that turns on a layer answers in the old one.
+        let was_layered = s.layered
+        let reply: Vec<u8> = []
+        let go_on = s.handle(mut c, q, mut reply)
+        if was_layered {
+            s.wrap_out(reply, mut out) catch { _ => return false }
+        } else {
+            out.push_bytes(reply)
+        }
+        if !go_on { return false }
+        if s.start_tls { return true }
+    }
+}
+
+/// Whether bytes of a request are waiting for the rest.
+pub fn Session.is_partial(s: Session) -> bool { s.input.len() + s.plain.len() > 0 }
+
+priv fn be32(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
+}
+
+priv fn Session.wrap_out(mut s: Session, reply: [u8], mut out: Vec<u8>) needs { std.sys.Random } fails { crypt.CryptError } {
+    let .Some(ctx) = s.context.clone() else { fail crypt.CryptError.BadKey }
+    let at: u64 = 0
+    while at < reply.len() {
+        let end = std.num.min(at + 65536, reply.len())
+        let conf = std.sys.Random.bytes(crypt.confounder_len(ctx.key.etype)) catch { _ => fail crypt.CryptError.BadKey }
+        let t = ctx.wrap(reply[at..end], s.sealed, conf)?
+        out.push_u32_be(t.len().to_u32())
+        out.push_bytes(t)
+        at = end
+    }
+    s.context = .Some(ctx)
+}
+
+/// Notice of disconnection (RFC 4511 section 4.4.1).
+priv fn Session.disconnect(s: Session, mut out: Vec<u8>, why: str) -> bool {
+    if !s.layered {
+        out.push_bytes(ldap.encode_extended(0, ldap.Outcome { code: 2, text: why.clone() }, "1.3.6.1.4.1.1466.20036", .None))
+    }
+    false
+}
+
+/// Whether the connection hides what it carries.
+priv fn Session.is_private(s: Session) -> bool { !(s.channel is .Clear) || (s.layered && s.sealed) }
+
+priv fn result(code: u32, win: u32, text: str) -> ldap.Outcome { ldap.Outcome.from_fault(dir.fault(code, win, text)) }
+
+priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    let id = q.id
+    match q.op {
+        .Unbind => return false
+        .Abandon { .. } => return true
+        .Bind { version, name, auth } => {
+            s.bind(mut c, id, version, name, auth, mut out)
+            return true
+        }
+        _ => {}
+    }
+    let tag: u8 = match q.op {
+        .Search { .. } => ldap.R_DONE
+        .Modify { .. } => ldap.R_MODIFY
+        .Add { .. } => ldap.R_ADD
+        .Delete { .. } => ldap.R_DELETE
+        .ModifyDn { .. } => ldap.R_MODIFY_DN
+        .Compare { .. } => ldap.R_COMPARE
+        _ => ldap.R_EXTENDED
+    }
+    let opts = read_controls(q.controls) catch {
+        dir.Fault { code, win, text, matched } => {
+            out.push_bytes(ldap.encode_result(id, tag, ldap.Outcome.from_fault(dir.Fault { code, win, text, matched }), []))
+            return true
+        }
+    }
+    opts.how.is_private = s.is_private()
+    opts.how.legacy = c.config.legacy
+    match q.op {
+        .Search { base, scope, size_limit, types_only, filter, attrs, .. } => {
+            s.search(mut c, id, base, scope, size_limit, types_only, filter, attrs, opts, mut out)
+            return true
+        }
+        .Extended { oid, value } => {
+            s.extended(c, id, oid, value, mut out)
+            return true
+        }
+        .Compare { dn, attr, value } => {
+            let r = s.compare(c, dn, attr, value)
+            out.push_bytes(ldap.encode_result(id, tag, r, []))
+            return true
+        }
+        _ => {}
+    }
+    // Anonymous clients cannot change anything.
+    if !s.bound {
+        out.push_bytes(ldap.encode_result(id, tag, result(dir.OPERATIONS_ERROR, 0x4dc, "A successful bind must be completed on this connection"), []))
+        return true
+    }
+    let o = s.update(mut c, q.op, opts.how) catch {
+        dir.Fault { code, win, text, matched } => ldap.Outcome.from_fault(dir.Fault { code, win, text, matched })
+    }
+    out.push_bytes(ldap.encode_result(id, tag, o, []))
+    true
+}
+
+priv fn Session.update(mut s: Session, mut c: Core, op: ldap.Op, how: dir.How) -> ldap.Outcome needs { Store, std.sys.Random } fails { dir.Fault } {
+    c.dit.begin()
+    let r: Result<(), dir.Fault> = match op {
+        .Modify { dn, mods } => {
+            if dn.is_empty() {
+                try c.root_operation(s.viewer, mods)
+            } else {
+                match (try c.dit.resolve(dn)) {
+                    .Ok(id) => try c.dit.modify(s.viewer, id, mods, how)
+                    .Err(f) => .Err(f.clone())
+                }
+            }
+        }
+        .Add { dn, attrs } => {
+            match (try c.dit.add(s.viewer, dn, attrs, how)) {
+                .Ok(_) => .Ok(())
+                .Err(f) => .Err(f.clone())
+            }
+        }
+        .Delete { dn } => {
+            match (try c.dit.resolve(dn)) {
+                .Ok(id) => try c.dit.delete(s.viewer, id, how)
+                .Err(f) => .Err(f.clone())
+            }
+        }
+        .ModifyDn { dn, rdn, parent, .. } => {
+            match (try c.dit.resolve(dn)) {
+                .Ok(id) => try c.dit.rename(s.viewer, id, rdn, parent, how)
+                .Err(f) => .Err(f.clone())
+            }
+        }
+        _ => .Ok(())
+    }
+    match r {
+        .Ok(_) => {
+            c.finish(true)?
+            c.log("change by ${s.who}: ${describe(op)}")
+            ldap.Outcome {}
+        }
+        .Err(f) => {
+            c.finish(false)?
+            ldap.Outcome.from_fault(f)
+        }
+    }
+}
+
+/// One line about a change, without any values.
+priv fn describe(op: ldap.Op) -> str {
+    match op {
+        .Modify { dn, mods } => "modify $dn (${std.text.join(mods.map({ m => m.attr.clone() }), ", ")})"
+        .Add { dn, .. } => "add $dn"
+        .Delete { dn } => "delete $dn"
+        .ModifyDn { dn, rdn, .. } => "rename $dn to $rdn"
+        _ => ""
+    }
+}
+
+priv struct Options {
+    how: dir.How = dir.How {}
+    view: dir.View = dir.View {}
+    sort: Vec<dir.SortKey> = []
+    page: Option<(i64, Vec<u8>)> = .None
+}
+
+priv const CONTROLS: [str; 14] = [
+    "1.2.840.113556.1.4.319", "1.2.840.113556.1.4.801", "1.2.840.113556.1.4.473", "1.2.840.113556.1.4.417",
+    "1.2.840.113556.1.4.2064", "1.2.840.113556.1.4.2065", "1.2.840.113556.1.4.805", "1.2.840.113556.1.4.1339",
+    "1.2.840.113556.1.4.1340", "1.2.840.113556.1.4.529", "1.2.840.113556.1.4.1413", "1.2.840.113556.1.4.619",
+    "1.2.840.113556.1.4.1338", "1.2.840.113556.1.4.802",
+]
+
+priv fn control_int(v: Vec<u8>) -> i64 fails { dir.Fault } {
+    if v.is_empty() { return 0 }
+    let r = asn1.Reader.new(v)
+    let s = r.open(asn1.SEQ) catch { _ => fail bad_control() }
+    s.int(asn1.INT) catch { _ => fail bad_control() }
+}
+
+priv fn bad_control() -> dir.Fault { dir.fault(2, 0x57, "A control has a value that is not valid") }
+
+priv fn read_controls(list: Vec<ldap.Control>) -> Options fails { dir.Fault } {
+    let o = Options {}
+    for c in list {
+        match c.oid {
+            "1.2.840.113556.1.4.319" => o.page = .Some(ldap.decode_paged(c.value) catch { _ => fail bad_control() })
+            "1.2.840.113556.1.4.801" => {
+                let n = control_int(c.value)?.to_u32()
+                o.how.sd_flags = .Some(n)
+                o.view.sd_flags = .Some(n)
+            }
+            "1.2.840.113556.1.4.473" => o.sort = read_sort(c.value)?
+            "1.2.840.113556.1.4.417" => {
+                o.how.show_deleted = true
+                o.view.show_deleted = true
+            }
+            "1.2.840.113556.1.4.2064" => {
+                o.how.show_deleted = true
+                o.view.show_deleted = true
+                o.view.show_recycled = true
+            }
+            "1.2.840.113556.1.4.805" => o.how.tree_delete = true
+            "1.2.840.113556.1.4.1339" => o.view.no_referrals = true
+            "1.2.840.113556.1.4.1340" => {
+                let n = control_int(c.value)?
+                if n & 1 != 0 { o.view.no_referrals = true }
+                if n & 2 != 0 { o.view.global = true }
+            }
+            "1.2.840.113556.1.4.529" => o.view.extended_dn = .Some(control_int(c.value)? == 1)
+            "1.2.840.113556.1.4.1413" => o.how.permissive = true
+            // Lazy commit, name verification, range option and deactivated links change nothing here.
+            "1.2.840.113556.1.4.619" | "1.2.840.113556.1.4.1338" | "1.2.840.113556.1.4.802" | "1.2.840.113556.1.4.2065" => {}
+            _ => if c.critical { fail dir.fault(dir.UNAVAILABLE_CRITICAL, 0x57, "Control ${c.oid} is not supported") }
+        }
+    }
+    o
+}
+
+priv fn read_sort(v: Vec<u8>) -> Vec<dir.SortKey> fails { dir.Fault } {
+    let out: Vec<dir.SortKey> = []
+    let r = asn1.Reader.new(v)
+    try {
+        let q = r.open(asn1.SEQ)?
+        while !q.done() {
+            let k = q.open(asn1.SEQ)?
+            let attr = k.text(asn1.OCTETS)?
+            let reverse = false
+            while !k.done() {
+                let e = k.any()?
+                if e.tag == 0x81 { reverse = e.body.len() == 1 && e.body[0] != 0 }
+            }
+            out.push(dir.SortKey { attr, reverse })
+        }
+    } catch { _ => fail bad_control() }
+    out
+}
+
+/// The failure text of a bind, in the form Windows clients read the "data" code from.
+priv fn sign_in_error(r: dir.Refusal) -> ldap.Outcome {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("80090308: LdapErr: DSID-0C090400, comment: AcceptSecurityContext error, data ")
+    b.push_hex(r.code().to_u64(), 3, .Lower)
+    b.push_str(", v4f7c")
+    ldap.Outcome { code: dir.INVALID_CREDENTIALS, text: b.to_str() ?? "" }
+}
+
+priv fn Session.reset(mut s: Session, c: Core) {
+    s.viewer = dir.Viewer.new(c.dit.anonymous_token(), 0)
+    s.who = ""
+    s.bound = false
+}
+
+priv fn Session.sign_in(mut s: Session, c: Core, account: u64) {
+    s.viewer = dir.Viewer.new(c.dit.token_for(account), account)
+    s.who = c.dit.dn(account)
+    s.bound = true
+}
+
+priv fn Session.bind(mut s: Session, mut c: Core, id: i64, version: i64, name: str, auth: ldap.Auth, mut out: Vec<u8>) needs { Store, std.sys.Random } {
+    if s.sasl is .Idle { s.reset(c) }
+    if version != 3 && version != 2 {
+        out.push_bytes(ldap.encode_bind(id, result(2, 0x57, "Use LDAP version 3"), .None))
+        return
+    }
+    match auth {
+        .Simple(password) => {
+            s.sasl = .Idle
+            out.push_bytes(ldap.encode_bind(id, s.simple_bind(mut c, name, password), .None))
+        }
+        .Sasl { mechanism, credentials } => {
+            match std.text.ascii_upper_str(mechanism) {
+                "GSSAPI" => s.gssapi(mut c, id, credentials, mut out)
+                "GSS-SPNEGO" => s.spnego(mut c, id, credentials, mut out)
+                "EXTERNAL" => {
+                    if !(s.channel is .Local) {
+                        out.push_bytes(ldap.encode_bind(id, result(dir.INVALID_CREDENTIALS, 0x80090308, "EXTERNAL works only on the local socket"), .None))
+                        return
+                    }
+                    let .Some(admin) = c.dit.by_sid(c.dit.sid_realm().domain.child(500)) else {
+                        out.push_bytes(ldap.encode_bind(id, result(dir.INVALID_CREDENTIALS, 0x525, "There is no administrator account"), .None))
+                        return
+                    }
+                    s.sign_in(c, admin)
+                    s.who = "local administrator"
+                    out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .None))
+                }
+                _ => out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 7, text: "00002027: Mechanism '$mechanism' is not supported" }, .None))
+            }
+        }
+        .Sicily { .. } => out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 7, text: "00002027: NTLM is not supported" }, .None))
+    }
+}
+
+priv fn Session.simple_bind(mut s: Session, mut c: Core, name: str, password: Vec<u8>) -> ldap.Outcome needs { Store, std.sys.Random } {
+    if name.is_empty() && password.is_empty() { return ldap.Outcome {} }
+    if password.is_empty() {
+        // A name without a password proves nothing (RFC 4513 section 5.1.2).
+        return result(dir.UNWILLING, 0x2035, "A bind with a name needs a password")
+    }
+    if !s.is_private() && !c.config.allow_cleartext_bind {
+        return result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs encryption or signing for this bind")
+    }
+    let text = std.text.from_utf8_slice(password) catch { _ => return sign_in_error(.BadPassword) }
+    let .Some(account) = c.dit.find_account(name) else {
+        c.log("sign-in failed for '$name': no such account")
+        // Spend the time a real check would, so timing does not reveal which names exist.
+        let _ = try crypt.string_to_key(crypt.AES256_SHA1, text, b"none", 0)
+        return sign_in_error(.NoSuchUser)
+    }
+    let r = c.check_password(account, text)
+    if r is .Some(why) {
+        c.log("sign-in failed for '$name': $why")
+        return sign_in_error(why)
+    }
+    s.sign_in(c, account)
+    ldap.Outcome {}
+}
+
+/// Check a password and count the result. `None` means the account may sign in.
+pub fn Core.check_password(mut c: Core, account: u64, password: str) -> Option<dir.Refusal> needs { Store, std.sys.Random } {
+    let .Some(o) = c.dit.get(account) else { return .Some(.NoSuchUser) }
+    if c.dit.is_locked(o) { return .Some(.LockedOut) }
+    if !o.password_is(password) {
+        c.note_sign_in(account, false)
+        return .Some(.BadPassword)
+    }
+    if c.dit.sign_in_refusal(o, true) is .Some(why) { return .Some(why) }
+    c.note_sign_in(account, true)
+    .None
+}
+
+/// Check the ticket in a GSS token and set up the context. Returns the reply token.
+priv fn Session.accept_gss(mut s: Session, mut c: Core, ap_bytes: [u8]) -> (Vec<u8>, u32, u64) needs { std.sys.Random } fails { Refused } {
+    let ap = krb.decode_ap_request(ap_bytes) catch { _ => fail Refused { code: krb.E_MODIFIED } }
+    let a = c.accept(ap, "ldap", krb.U_AP_REQ_AUTH)?
+    let .Some(sum) = a.auth.checksum else { fail Refused { code: krb.E_INAPP_CKSUM } }
+    if sum.kind != 0x8003 || sum.data.len() < 24 { fail Refused { code: krb.E_INAPP_CKSUM } }
+    let flags = sec.le32(sum.data, 20)
+    let r = std.sys.Random.bytes(24) catch { _ => fail Refused { code: krb.E_GENERIC } }
+    let my_seq = sec.le32(r, 0) & 0x3fff_ffff
+    let their_seq: u32 = a.auth.seq ?? 0
+    s.context = .Some(gss.Context {
+        key: a.key.clone(), acceptor_key: false, is_acceptor: true, send_seq: my_seq.to_u64(), recv_seq: their_seq.to_u64(),
+    })
+    let reply: Vec<u8> = []
+    if a.options & krb.AP_MUTUAL != 0 {
+        let body = krb.encode_ap_reply_body(a.auth.time, a.auth.usec, .None, .Some(my_seq))
+        let conf = r.slice(4, 4 + crypt.confounder_len(a.ticket.key.etype))
+        let cipher = crypt.encrypt(a.ticket.key, krb.U_AP_REP, conf, body) catch { _ => fail Refused { code: krb.E_GENERIC } }
+        reply = krb.encode_ap_reply(krb.Sealed { etype: a.ticket.key.etype, cipher })
+    } else {
+        // Without mutual authentication the server's numbers start where the client's do.
+        s.context = .Some(gss.Context {
+            key: a.key.clone(), acceptor_key: false, is_acceptor: true, send_seq: their_seq.to_u64(), recv_seq: their_seq.to_u64(),
+        })
+    }
+    (reply, flags, a.account)
+}
+
+priv fn refused_outcome(r: Refused) -> ldap.Outcome {
+    ldap.Outcome { code: dir.INVALID_CREDENTIALS, text: "80090308: LdapErr: DSID-0C090400, comment: AcceptSecurityContext error, Kerberos error ${r.code}" }
+}
+
+/// SASL GSSAPI (RFC 4752): ticket, then an empty message, then the choice of security layer.
+priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut out: Vec<u8>) needs { std.sys.Random } {
+    match s.sasl {
+        .Idle => {
+            s.reset(c)
+            let ap: Vec<u8> = []
+            let t = try { gss.unframe(token)?.1 }
+            if t is .Ok(body) { if body.len() > 2 { ap = body.slice(2, body.len()) } }
+            let r = s.accept_gss(mut c, ap) catch { Refused { code } => {
+                c.log("Kerberos bind refused with error $code")
+                out.push_bytes(ldap.encode_bind(id, refused_outcome(Refused { code }), .None))
+                return
+            } }
+            s.sign_in(c, r.2)
+            s.bound = false
+            if r.0.len() > 0 {
+                s.sasl = .WantEmpty
+                out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), r.0))))
+                return
+            }
+            s.offer_layers(c, id, mut out)
+        }
+        .WantEmpty => s.offer_layers(c, id, mut out)
+        .WantLayer => {
+            s.sasl = .Idle
+            let bad = result(dir.INVALID_CREDENTIALS, 0x57, "The security layer message is not valid")
+            let .Some(ctx) = s.context.clone() else { return }
+            let opened = ctx.unwrap(token) catch { _ => {
+                s.reset(c)
+                out.push_bytes(ldap.encode_bind(id, bad, .None))
+                return
+            } }
+            s.context = .Some(ctx)
+            if opened.0.len() < 4 {
+                s.reset(c)
+                out.push_bytes(ldap.encode_bind(id, bad, .None))
+                return
+            }
+            let layer = opened.0[0]
+            if !(layer is 1 | 2 | 4) || (layer == 1 && s.channel is .Clear && !c.config.allow_unsigned) {
+                s.reset(c)
+                out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
+                return
+            }
+            s.layered = layer != 1
+            s.sealed = layer == 4
+            s.bound = true
+            out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .None))
+        }
+    }
+}
+
+/// Offer security layers: 1 none, 2 signing, 4 encryption, then the largest message size.
+priv fn Session.offer_layers(mut s: Session, c: Core, id: i64, mut out: Vec<u8>) {
+    let .Some(ctx) = s.context.clone() else { return }
+    let layers: u8 = if s.channel is .Clear { if c.config.allow_unsigned { 7 } else { 6 } } else { 1 }
+    let t = ctx.wrap([layers, 0xa0, 0, 0], false, []) catch { _ => {
+        s.reset(c)
+        s.sasl = .Idle
+        out.push_bytes(ldap.encode_bind(id, result(dir.OTHER, 0x1f, "Could not protect the reply"), .None))
+        return
+    } }
+    s.context = .Some(ctx)
+    s.sasl = .WantLayer
+    out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(t)))
+}
+
+/// GSS-SPNEGO: one round trip, with the layer decided by the context flags.
+priv fn Session.spnego(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut out: Vec<u8>) needs { std.sys.Random } {
+    s.reset(c)
+    s.sasl = .Idle
+    let refuse: ldap.Outcome = result(dir.INVALID_CREDENTIALS, 0x80090308, "Only Kerberos is supported")
+    let .Ok(framed) = (try gss.unframe(token)) else {
+        out.push_bytes(ldap.encode_bind(id, refuse, .None))
+        return
+    }
+    let inner: Vec<u8> = framed.1.clone()
+    let mech: Vec<u8> = framed.0.clone()
+    let negotiated = framed.0 == gss.SPNEGO.to_vec()
+    if negotiated {
+        let .Ok(init) = (try gss.decode_init(inner)) else {
+            out.push_bytes(ldap.encode_bind(id, refuse, .None))
+            return
+        }
+        let ours: Option<u64> = .None
+        for i in 0..init.mechs.len() {
+            if ours.is_none() && (init.mechs[i] == gss.KRB5.to_vec() || init.mechs[i] == gss.MS_KRB5.to_vec()) { ours = .Some(i) }
+        }
+        let .Some(n) = ours else {
+            out.push_bytes(ldap.encode_bind(id, refuse, .Some(gss.encode_resp(2, .None, [], .None))))
+            return
+        }
+        mech = init.mechs[n].clone()
+        if n != 0 || init.token.is_empty() {
+            // The client guessed another mechanism first, so ask for a Kerberos token.
+            out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(gss.encode_resp(1, .Some(mech), [], .None))))
+            return
+        }
+        let .Ok(k) = (try gss.unframe(init.token)) else {
+            out.push_bytes(ldap.encode_bind(id, refuse, .None))
+            return
+        }
+        inner = k.1.clone()
+    }
+    let ap: Vec<u8> = if inner.len() > 2 { inner.slice(2, inner.len()) } else { [] }
+    let r = s.accept_gss(mut c, ap) catch { Refused { code } => {
+        c.log("Kerberos bind refused with error $code")
+        out.push_bytes(ldap.encode_bind(id, refused_outcome(Refused { code }), .None))
+        return
+    } }
+    let private = r.1 & gss.C_CONF != 0
+    let signed = private || r.1 & gss.C_INTEG != 0
+    if s.channel is .Clear && !signed && !c.config.allow_unsigned {
+        out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
+        return
+    }
+    s.sign_in(c, r.2)
+    s.layered = signed && s.channel is .Clear
+    s.sealed = private
+    let reply = if r.0.len() > 0 { gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), r.0) } else { [] }
+    if negotiated {
+        // The first mechanism was used as it was offered, so no signature over the list is needed
+        // (RFC 4178 section 5).
+        reply = gss.encode_resp(0, .Some(mech), reply, .None)
+    }
+    out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .Some(reply)))
+}
+
+priv fn Session.compare(mut s: Session, c: Core, dn: str, attr: str, value: Vec<u8>) -> ldap.Outcome {
+    let f = dir.Filter.Equal { attr: attr.clone(), value: value.clone() }
+    let r = try c.dit.search(mut s.viewer, dir.Query { base: dn.clone(), scope: .Base, filter: f, attrs: ["1.1"] })
+    match r {
+        .Ok(found) => {
+            if c.dit.schema.attr_id(attr).is_none() { return result(dir.NO_SUCH_ATTRIBUTE, 0x57, "Unknown attribute '$attr'") }
+            ldap.Outcome { code: if found.entries.len() == 1 { dir.COMPARE_TRUE } else { dir.COMPARE_FALSE } }
+        }
+        .Err(e) => ldap.Outcome.from_fault(e)
+    }
+}
+
+priv fn Session.extended(mut s: Session, c: Core, id: i64, oid: str, value: Vec<u8>, mut out: Vec<u8>) {
+    let _ = value
+    match oid {
+        // Who am I? (RFC 4532)
+        "1.3.6.1.4.1.4203.1.11.3" => {
+            let name: str = ""
+            if c.dit.get(s.viewer.account) is .Some(o) { name = "u:${c.dit.netbios_name()}\\${o.text(dir.A_SAM_ACCOUNT_NAME)}" }
+            out.push_bytes(ldap.encode_extended(id, ldap.Outcome {}, "", .Some(dir.text_bytes(name))))
+        }
+        // StartTLS (RFC 4511 section 4.14)
+        "1.3.6.1.4.1.1466.20037" => {
+            if !(s.channel is .Clear) || s.layered {
+                out.push_bytes(ldap.encode_extended(id, result(dir.OPERATIONS_ERROR, 0x57, "The connection is already protected"), oid, .None))
+                return
+            }
+            s.start_tls = true
+            out.push_bytes(ldap.encode_extended(id, ldap.Outcome {}, oid, .None))
+        }
+        _ => out.push_bytes(ldap.encode_extended(id, result(2, 0x57, "Extended operation $oid is not supported"), "", .None))
+    }
+}
+
+/// The server program calls this once the TLS handshake is done.
+pub fn Session.secured(mut s: Session, c: Core) {
+    s.start_tls = false
+    s.channel = .Tls
+    // Nothing that arrived before TLS may count after it.
+    s.input = []
+    s.plain = []
+    s.reset(c)
+}

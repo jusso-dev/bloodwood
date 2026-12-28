@@ -1,0 +1,36 @@
+namespace ndr
+
+priv fn k(n: u8) -> crypt.Key { crypt.Key { etype: crypt.AES256_SHA1, bytes: Vec.filled(32, n) } }
+
+priv fn sample() -> Logon {
+    Logon {
+        logon_time: 1, kick_off: NEVER, password_set: 2, can_change: 3, must_change: 4, account: "ann", full_name: "Ann Lee", script: "", profile: "",
+        home: "", home_drive: "", logon_count: 5, bad_passwords: 0, user_rid: 1104, primary_group: 513, groups: [513, 512], server: "DC1", domain: "CORP",
+        domain_sid: sec.Sid.from_parts(5, [21, 1, 2, 3]), account_control: 0x10, extra_sids: [sec.Sid.from_parts(18, [1])], resource_groups: [1200],
+    }
+}
+
+test "a signed PAC verifies, and any changed byte breaks it" {
+    let list: Vec<Buffer> = [Buffer { kind: LOGON_INFO, data: sample().encode() }, Buffer { kind: CLIENT_INFO, data: client_info(1, "ann") }]
+    let ticket: Vec<u8> = [1, 2, 3]
+    let p = sign(move list, k(1), k(2), .Some(ticket.clone()))?
+    assert verify(p, k(1), .Some(k(2)), .Some(ticket.clone()))?.len() == 6
+    let wrong = try { let _ = verify(p, k(3), .None, .None)?; true } catch { _ => false }
+    assert !wrong
+    let bad: u64 = 0
+    for i in 0..p.len() {
+        let q = p.clone()
+        q[i] = q[i] ^ 1
+        let ok = try { let _ = verify(q, k(1), .Some(k(2)), .Some(ticket.clone()))?; true } catch { _ => false }
+        if !ok { bad += 1 }
+    }
+    assert bad == p.len()
+    let other = try { let _ = verify(p, k(1), .Some(k(2)), .Some([1, 2, 4]))?; true } catch { _ => false }
+    assert !other
+}
+
+test "logon information has the fixed header and an even length" {
+    let b = sample().encode()
+    assert b.slice(0, 8) == [1, 0x10, 8, 0, 0xcc, 0xcc, 0xcc, 0xcc]
+    assert b.len() % 8 == 0 && sec.le32(b, 8).to_u64() == b.len() - 16
+}

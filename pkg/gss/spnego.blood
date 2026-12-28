@@ -1,0 +1,69 @@
+/// SPNEGO (RFC 4178): just enough to pick Kerberos.
+namespace gss
+
+pub struct NegInit {
+    pub mechs: Vec<Vec<u8>>
+    /// The mechanism list exactly as sent, which its signature covers.
+    pub mech_list: Vec<u8>
+    pub token: Vec<u8>
+}
+
+/// Read a NegTokenInit from inside its GSS frame.
+pub fn decode_init(b: [u8]) -> NegInit fails { Bad } { init(b) catch { _ => fail Bad { at: 0 } } }
+
+priv fn init(b: [u8]) -> NegInit fails { asn1.Bad } {
+    let top = asn1.Reader.new(b)
+    let c = top.open(asn1.ctx(0))?
+    let s = c.open(asn1.SEQ)?
+    let m = s.open(asn1.ctx(0))?
+    let mech_list = m.rest().to_vec()
+    let q = m.open(asn1.SEQ)?
+    let mechs: Vec<Vec<u8>> = []
+    while !q.done() { mechs.push(q.bytes(asn1.OID)?.to_vec()) }
+    let token: Vec<u8> = []
+    while !s.done() {
+        let e = s.any()?
+        if e.tag == asn1.ctx(2) {
+            let r = asn1.Reader.new(e.body)
+            token = r.bytes(asn1.OCTETS)?.to_vec()
+        }
+    }
+    NegInit { mechs, mech_list, token }
+}
+
+/// The inner token of a NegTokenResp from the client.
+pub fn decode_resp(b: [u8]) -> Vec<u8> fails { Bad } { resp(b) catch { _ => fail Bad { at: 0 } } }
+
+priv fn resp(b: [u8]) -> Vec<u8> fails { asn1.Bad } {
+    let top = asn1.Reader.new(b)
+    let c = top.open(asn1.ctx(1))?
+    let s = c.open(asn1.SEQ)?
+    while !s.done() {
+        let e = s.any()?
+        if e.tag == asn1.ctx(2) {
+            let r = asn1.Reader.new(e.body)
+            return r.bytes(asn1.OCTETS)?.to_vec()
+        }
+    }
+    []
+}
+
+/// A reply: state 0 is accepted, 1 is incomplete, 2 is rejected.
+pub fn encode_resp(state: i64, mech: Option<Vec<u8>>, token: [u8], mic: Option<Vec<u8>>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let c = w.open(asn1.ctx(1))
+    let s = w.open(asn1.SEQ)
+    let a = w.open(asn1.ctx(0))
+    w.int(asn1.ENUM, state)
+    w.close(a)
+    if mech is .Some(m) {
+        let x = w.open(asn1.ctx(1))
+        w.bytes(asn1.OID, m)
+        w.close(x)
+    }
+    if token.len() > 0 { w.ctx_octets(2, token) }
+    if mic is .Some(m) { w.ctx_octets(3, m) }
+    w.close(s)
+    w.close(c)
+    w.finish()
+}

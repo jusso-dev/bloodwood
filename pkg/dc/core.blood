@@ -1,0 +1,96 @@
+/// State shared by every service, and transactions over it.
+namespace dc
+
+/// Settings. Everything that weakens security starts off.
+pub struct Config {
+    /// Let clients send a password without encryption.
+    pub allow_cleartext_bind: bool = false
+    /// Let a bind without signing or TLS carry on (LDAPServerIntegrity 1 in Windows).
+    pub allow_unsigned: bool = false
+    /// Issue and accept RC4 Kerberos tickets. Also needs [[dir.Legacy.nt_hash]].
+    pub allow_rc4: bool = false
+    pub legacy: dir.Legacy = dir.Legacy {}
+    /// Ticket lifetimes in seconds. The defaults are Active Directory's.
+    pub ticket_life: i64 = 36000
+    pub service_life: i64 = 36000
+    pub renew_life: i64 = 604800
+    pub max_skew: i64 = 300
+    /// Addresses that this server's host name resolves to.
+    pub addresses: Vec<[u8; 4]> = [[127, 0, 0, 1]]
+    pub ldap_port: u16 = 389
+    pub kerberos_port: u16 = 88
+    pub kpasswd_port: u16 = 464
+    pub gc_port: u16 = 3268
+}
+
+@derive(Copy, Show)
+pub struct SaveError { code: i32 }
+
+/// Where changes are made permanent.
+pub service Store {
+    /// Save every write or none of them.
+    fn save(writes: Vec<dir.Write>) fails { SaveError };
+}
+
+pub struct Core {
+    pub dit: dir.Dit
+    pub config: Config
+    /// Authenticators seen lately, so that a copied one is refused (RFC 4120 section 3.2.3).
+    priv seen: Map<str, i64>
+    /// Lines for the event log.
+    pub events: Vec<str>
+}
+
+pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), events: [] } }
+
+pub fn Core.log(mut c: Core, line: str) { c.events.push("${dir.format_time(c.dit.now)} $line") }
+
+/// End a transaction: save and keep the changes when `ok`, or undo them.
+pub fn Core.finish(mut c: Core, ok: bool) needs { Store, std.sys.Random } fails { dir.Fault } {
+    if !ok { return c.dit.abort() }
+    if c.dit.schema_changed() {
+        c.dit.rebuild_schema() catch {
+            dir.Fault { code, win, text, matched } => {
+                c.dit.abort()
+                fail dir.Fault { code, win, text, matched }
+            }
+        }
+    }
+    let writes = c.dit.writes() catch { _ => {
+        c.dit.abort()
+        fail dir.fault(dir.UNAVAILABLE, 0x1f, "The system has no random bytes")
+    } }
+    if writes.len() > 0 {
+        Store.save(writes) catch { SaveError { code } => {
+            c.dit.abort()
+            fail dir.fault(dir.UNAVAILABLE, 0x1d, "The change could not be saved (error $code)")
+        } }
+    }
+    let _ = c.dit.commit()
+}
+
+/// Record a failed or successful sign-in. A problem here must not change the answer to the client.
+pub fn Core.note_sign_in(mut c: Core, id: u64, ok: bool) needs { Store, std.sys.Random } {
+    c.dit.begin()
+    let done = if ok { (try c.dit.note_success(id)).is_ok() } else { (try c.dit.note_failure(id)).is_ok() }
+    let _ = try c.finish(done)
+}
+
+/// Remember an authenticator. Returns false when it has been seen before.
+pub fn Core.first_use(mut c: Core, key: str) -> bool {
+    let now = c.dit.now
+    if c.seen.len() > 50000 { c.seen.retain({ _, t => now - t <= 600 }) }
+    if c.seen.contains(key) { return false }
+    c.seen.insert(key.clone(), now)
+    true
+}
+
+/// The newest key of a type that an account has, or the one with key version `kvno`.
+pub fn account_key(o: dir.Obj, etype: i32, kvno: Option<u32>) -> Option<(crypt.Key, u32)> {
+    for g in o.generations() {
+        if kvno is .Some(v) { if v != g.kvno { continue } }
+        for k in g.keys { if k.etype == etype { return .Some((k.clone(), g.kvno)) } }
+        if kvno.is_none() { return .None }
+    }
+    .None
+}

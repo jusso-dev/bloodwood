@@ -1,0 +1,292 @@
+/// The privilege attribute certificate (MS-PAC).
+namespace ndr
+
+pub const LOGON_INFO: u32 = 1
+pub const SERVER_SIGNATURE: u32 = 6
+pub const KDC_SIGNATURE: u32 = 7
+pub const CLIENT_INFO: u32 = 10
+pub const UPN_DNS_INFO: u32 = 12
+pub const TICKET_SIGNATURE: u32 = 16
+pub const ATTRIBUTES: u32 = 17
+pub const REQUESTOR: u32 = 18
+pub const FULL_SIGNATURE: u32 = 19
+
+/// Key usage of every PAC signature (KERB_NON_KERB_CKSUM_SALT).
+priv const USAGE: u32 = 17
+
+/// SE_GROUP_MANDATORY, ENABLED_BY_DEFAULT and ENABLED.
+priv const GROUP_ATTRIBUTES: u32 = 7
+
+/// Who signed in, as KERB_VALIDATION_INFO holds it (MS-PAC section 2.5).
+pub struct Logon {
+    pub logon_time: i64
+    pub kick_off: i64
+    pub password_set: i64
+    pub can_change: i64
+    pub must_change: i64
+    pub account: str
+    pub full_name: str
+    pub script: str
+    pub profile: str
+    pub home: str
+    pub home_drive: str
+    pub logon_count: u16
+    pub bad_passwords: u16
+    pub user_rid: u32
+    pub primary_group: u32
+    /// RIDs of global and universal groups in the account's domain.
+    pub groups: Vec<u32>
+    pub server: str
+    pub domain: str
+    pub domain_sid: sec.Sid
+    pub account_control: u32
+    /// SIDs from outside the account's domain, and well-known ones.
+    pub extra_sids: Vec<sec.Sid>
+    /// Domain local groups of the service's domain. Empty in a ticket-granting ticket.
+    pub resource_groups: Vec<u32>
+}
+
+priv const NEVER: i64 = 0x7fff_ffff_ffff_ffff
+
+pub fn Logon.encode(l: Logon) -> Vec<u8> {
+    let w = Writer.new()
+    // Type serialization header (MS-RPCE section 2.2.6), with the length filled in at the end.
+    w.b.push_bytes([1, 0x10, 8, 0, 0xcc, 0xcc, 0xcc, 0xcc, 0, 0, 0, 0, 0, 0, 0, 0])
+    w.pointer(true)
+    w.filetime(l.logon_time)
+    w.filetime(NEVER)
+    w.filetime(l.kick_off)
+    w.filetime(l.password_set)
+    w.filetime(l.can_change)
+    w.filetime(l.must_change)
+    let texts: Vec<str> = [l.account.clone(), l.full_name.clone(), l.script.clone(), l.profile.clone(), l.home.clone(), l.home_drive.clone()]
+    for t in texts { w.string_head(t) }
+    w.u16(l.logon_count)
+    w.u16(l.bad_passwords)
+    w.u32(l.user_rid)
+    w.u32(l.primary_group)
+    w.u32(l.groups.len().to_u32())
+    w.pointer(l.groups.len() > 0)
+    let flags: u32 = (if l.extra_sids.len() > 0 { 0x20 } else { 0 }) | (if l.resource_groups.len() > 0 { 0x200 } else { 0 })
+    w.u32(flags)
+    for _i in 0u64..4 { w.u32(0) }
+    w.string_head(l.server)
+    w.string_head(l.domain)
+    w.pointer(true)
+    w.u32(0)
+    w.u32(0)
+    w.u32(l.account_control)
+    w.u32(0)
+    w.filetime(0)
+    w.filetime(0)
+    w.u32(0)
+    w.u32(0)
+    w.u32(l.extra_sids.len().to_u32())
+    w.pointer(l.extra_sids.len() > 0)
+    w.pointer(l.resource_groups.len() > 0)
+    w.u32(l.resource_groups.len().to_u32())
+    w.pointer(l.resource_groups.len() > 0)
+    // Deferred data, in the order of the pointers above.
+    for t in texts { w.string_body(t) }
+    put_groups(mut w, l.groups)
+    w.string_body(l.server)
+    w.string_body(l.domain)
+    w.sid(l.domain_sid)
+    if l.extra_sids.len() > 0 {
+        w.u32(l.extra_sids.len().to_u32())
+        for _s in l.extra_sids {
+            w.pointer(true)
+            w.u32(GROUP_ATTRIBUTES)
+        }
+        for s in l.extra_sids { w.sid(s) }
+    }
+    if l.resource_groups.len() > 0 {
+        w.sid(l.domain_sid)
+        put_groups(mut w, l.resource_groups)
+    }
+    w.align(8)
+    let n = (w.b.len() - 16).to_u32()
+    for i in 0u64..4 { w.b[8 + i] = (n >> (8 * i.to_u32())).to_u8() }
+    w.b
+}
+
+priv fn put_groups(mut w: Writer, rids: Vec<u32>) {
+    if rids.len() == 0 { return }
+    w.u32(rids.len().to_u32())
+    for r in rids {
+        w.u32(r)
+        w.u32(GROUP_ATTRIBUTES)
+    }
+}
+
+/// PAC_CLIENT_INFO: the name in the ticket and the time of the first sign-in.
+pub fn client_info(auth_time: i64, name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u64_le(auth_time.to_u64())
+    let t = crypt.utf16le(name)
+    out.push_u16_le(t.len().to_u16())
+    out.push_bytes(t)
+    out
+}
+
+/// UPN_DNS_INFO with the account name and SID (MS-PAC section 2.10).
+pub fn upn_dns_info(upn: str, dns: str, has_upn: bool, sam: str, sid: sec.Sid) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = [crypt.utf16le(upn), crypt.utf16le(dns), crypt.utf16le(sam), sid.b.clone()]
+    let at: u64 = 24
+    let offsets: Vec<u64> = []
+    for p in parts {
+        offsets.push(at)
+        at += (p.len() + 7) / 8 * 8
+    }
+    let out: Vec<u8> = []
+    for i in 0u64..2 {
+        out.push_u16_le(parts[i].len().to_u16())
+        out.push_u16_le(offsets[i].to_u16())
+    }
+    // Bit 0: the UPN is made up. Bit 1: the name and SID fields are present.
+    out.push_u32_le(if has_upn { 2 } else { 3 })
+    for i in 2u64..4 {
+        out.push_u16_le(parts[i].len().to_u16())
+        out.push_u16_le(offsets[i].to_u16())
+    }
+    while out.len() < 24 { out.push(0) }
+    for p in parts {
+        out.push_bytes(p)
+        while out.len() % 8 != 0 { out.push(0) }
+    }
+    out
+}
+
+/// PAC_ATTRIBUTES_INFO: whether the client asked for a PAC (1) or got one anyway (2).
+pub fn attributes(requested: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(2)
+    out.push_u32_le(if requested { 1 } else { 2 })
+    out
+}
+
+/// One buffer of a PAC.
+pub struct Buffer {
+    pub kind: u32
+    pub data: Vec<u8>
+}
+
+pub fn find(list: Vec<Buffer>, kind: u32) -> Option<Vec<u8>> {
+    for b in list { if b.kind == kind { return .Some(b.data.clone()) } }
+    .None
+}
+
+pub fn assemble(list: Vec<Buffer>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(list.len().to_u32())
+    out.push_u32_le(0)
+    let at = 8 + 16 * list.len()
+    for b in list {
+        out.push_u32_le(b.kind)
+        out.push_u32_le(b.data.len().to_u32())
+        out.push_u64_le(at)
+        at += (b.data.len() + 7) / 8 * 8
+    }
+    for b in list {
+        out.push_bytes(b.data)
+        while out.len() % 8 != 0 { out.push(0) }
+    }
+    out
+}
+
+pub fn parse(p: [u8]) -> Vec<Buffer> fails { Bad } {
+    if p.len() < 8 { fail Bad { at: 0 } }
+    let n = sec.le32(p, 0).to_u64()
+    if n > 64 || 8 + n * 16 > p.len() { fail Bad { at: 0 } }
+    let out: Vec<Buffer> = []
+    for i in 0..n {
+        let at = 8 + i * 16
+        let kind = sec.le32(p, at)
+        let size = sec.le32(p, at + 4).to_u64()
+        let from = sec.le32(p, at + 8).to_u64()
+        if sec.le32(p, at + 12) != 0 || from > p.len() || size > p.len() - from { fail Bad { at } }
+        if out.any({ b => b.kind == kind }) { fail Bad { at } }
+        out.push(Buffer { kind, data: p[from..from + size].to_vec() })
+    }
+    out
+}
+
+priv fn signature(k: crypt.Key, data: [u8]) -> Vec<u8> fails { crypt.CryptError } {
+    let out: Vec<u8> = []
+    out.push_u32_le(crypt.checksum_type(k.etype)?.to_u32())
+    out.push_bytes(crypt.checksum(k, USAGE, data)?)
+    out
+}
+
+/// A signature buffer with its type set and the signature itself still zero.
+priv fn blank(k: crypt.Key) -> Vec<u8> fails { crypt.CryptError } {
+    let s = signature(k, [])?
+    for i in 4..s.len() { s[i] = 0 }
+    s
+}
+
+priv fn set(mut list: Vec<Buffer>, kind: u32, data: Vec<u8>) {
+    for i in 0..list.len() {
+        if list[i].kind == kind {
+            list[i].data = data.clone()
+            return
+        }
+    }
+    list.push(Buffer { kind, data: data.clone() })
+}
+
+/// Sign a PAC and return its bytes. The order matters (MS-PAC section 2.8): the ticket signature,
+/// then the full PAC signature, then the server's, then the KDC's over the server's.
+///
+/// `ticket` is the encoded ticket with a single zero byte in place of the PAC. Give it for service
+/// tickets only; a ticket-granting ticket has no ticket or full signature.
+pub fn sign(move list: Vec<Buffer>, server: crypt.Key, kdc: crypt.Key, ticket: Option<Vec<u8>>) -> Vec<u8> fails { crypt.CryptError } {
+    set(mut list, SERVER_SIGNATURE, blank(server)?)
+    set(mut list, KDC_SIGNATURE, blank(kdc)?)
+    if ticket is .Some(t) {
+        set(mut list, TICKET_SIGNATURE, signature(kdc, t)?)
+        set(mut list, FULL_SIGNATURE, blank(kdc)?)
+        set(mut list, FULL_SIGNATURE, signature(kdc, assemble(list))?)
+    }
+    let mine = signature(server, assemble(list))?
+    set(mut list, SERVER_SIGNATURE, mine)
+    set(mut list, KDC_SIGNATURE, signature(kdc, mine.view_of()[4..])?)
+    assemble(list)
+}
+
+/// Check a PAC. `kdc` is this KDC's own key, which only a KDC can check with.
+/// Returns the buffers when every signature is right.
+pub fn verify(p: [u8], server: crypt.Key, kdc: Option<crypt.Key>, ticket: Option<Vec<u8>>) -> Vec<Buffer> fails { Bad, crypt.CryptError } {
+    let list = parse(p)?
+    let mine = find(list, SERVER_SIGNATURE) ?? []
+    let theirs = find(list, KDC_SIGNATURE) ?? []
+    if mine.len() < 8 || theirs.len() < 8 { fail Bad { at: 0 } }
+    let zeroed = p.to_vec()
+    clear(mut zeroed, SERVER_SIGNATURE)
+    clear(mut zeroed, KDC_SIGNATURE)
+    if !std.crypto.ct_eq(signature(server, zeroed)?, mine) { fail crypt.CryptError.Integrity }
+    if kdc is .Some(k) {
+        if !std.crypto.ct_eq(signature(k, mine.view_of()[4..])?, theirs) { fail crypt.CryptError.Integrity }
+        if ticket is .Some(t) {
+            // A service ticket: the KDC vouches for the ticket around the PAC as well.
+            let sum = find(list, TICKET_SIGNATURE) ?? []
+            if !std.crypto.ct_eq(signature(k, t)?, sum) { fail crypt.CryptError.Integrity }
+            let full = find(list, FULL_SIGNATURE) ?? []
+            clear(mut zeroed, FULL_SIGNATURE)
+            if !std.crypto.ct_eq(signature(k, zeroed)?, full) { fail crypt.CryptError.Integrity }
+        }
+    }
+    list
+}
+
+/// Zero the signature bytes of one buffer in place. [[parse]] has checked the offsets.
+priv fn clear(mut p: Vec<u8>, kind: u32) {
+    let n = sec.le32(p, 0).to_u64()
+    for i in 0..n {
+        let at = 8 + i * 16
+        if sec.le32(p, at) != kind { continue }
+        let size = sec.le32(p, at + 4).to_u64()
+        let from = sec.le32(p, at + 8).to_u64()
+        for j in from + 4..from + size { p[j] = 0 }
+    }
+}

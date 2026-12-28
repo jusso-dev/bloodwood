@@ -1,0 +1,63 @@
+/// A little-endian NDR writer (C706 chapter 14, MS-RPCE section 2.2.5).
+namespace ndr
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+/// Embedded pointers write a referent number in place and their data afterwards, so a caller
+/// writes a structure's fixed part first and then its deferred parts in the same order.
+pub struct Writer {
+    pub b: Vec<u8>
+    priv next_ref: u32 = 0x0002_0000
+}
+
+pub fn Writer.new() -> Writer { Writer { b: [] } }
+
+pub fn Writer.align(mut w: Writer, n: u64) { while w.b.len() % n != 0 { w.b.push(0) } }
+
+pub fn Writer.u16(mut w: Writer, v: u16) {
+    w.align(2)
+    w.b.push_u16_le(v)
+}
+
+pub fn Writer.u32(mut w: Writer, v: u32) {
+    w.align(4)
+    w.b.push_u32_le(v)
+}
+
+/// A FILETIME: two 32-bit halves, so it aligns to 4.
+pub fn Writer.filetime(mut w: Writer, v: i64) {
+    w.u32((v.to_u64() & 0xffff_ffff).to_u32())
+    w.u32((v.to_u64() >> 32).to_u32())
+}
+
+/// A pointer: null, or a fresh referent.
+pub fn Writer.pointer(mut w: Writer, present: bool) {
+    if !present { return w.u32(0) }
+    let r = w.next_ref
+    w.next_ref += 4
+    w.u32(r)
+}
+
+/// The fixed part of RPC_UNICODE_STRING. Its text follows with [[Writer.string_body]].
+pub fn Writer.string_head(mut w: Writer, s: str) {
+    let n = crypt.utf16le(s).len().to_u16()
+    w.u16(n)
+    w.u16(n)
+    w.pointer(true)
+}
+
+pub fn Writer.string_body(mut w: Writer, s: str) {
+    let t = crypt.utf16le(s)
+    let units = (t.len() / 2).to_u32()
+    w.u32(units)
+    w.u32(0)
+    w.u32(units)
+    w.b.push_bytes(t)
+}
+
+/// RPC_SID: a count, then the SID.
+pub fn Writer.sid(mut w: Writer, s: sec.Sid) {
+    w.u32(s.b[1].to_u32())
+    w.b.push_bytes(s.b)
+}

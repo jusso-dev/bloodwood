@@ -1,0 +1,10 @@
+/// NDR marshalling and the structures built on it, starting with the Kerberos PAC.
+Package {
+    name: "ndr"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "sec", caps: [] }
+        Dep { name: "crypt", caps: [] }
+    ]
+}

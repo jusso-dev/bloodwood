@@ -1,0 +1,32 @@
+namespace gss
+
+priv fn ends() -> (Context, Context) {
+    let k = crypt.Key { etype: crypt.AES256_SHA1, bytes: Vec.filled(32, 5) }
+    (Context { key: k.clone(), acceptor_key: true, is_acceptor: true, send_seq: 9, recv_seq: 3 },
+     Context { key: k.clone(), acceptor_key: true, is_acceptor: false, send_seq: 3, recv_seq: 9 })
+}
+
+test "wrapped messages open on the other side once and in order" {
+    let pair = ends()
+    let a: Context = pair.0.clone()
+    let i: Context = pair.1.clone()
+    for private in [true, false] {
+        for n in [0u64, 1, 15, 16, 17, 1000] {
+            let data: Vec<u8> = Vec.filled(n, 7)
+            let t = a.wrap(data, private, [1u8; 16])?
+            let back = i.unwrap(t)?
+            assert back.0 == data && back.1 == private
+            let again = try { let _ = i.unwrap(t)?; true } catch { _ => false }
+            assert !again
+        }
+    }
+    let t = a.wrap([1, 2, 3], true, [1u8; 16])?
+    let reflected = try { let _ = a.unwrap(t)?; true } catch { _ => false }
+    assert !reflected
+}
+
+test "framing carries the mechanism" {
+    let t = frame(KRB5, .Some(TOK_AP_REQ), [1, 2, 3])
+    let u = unframe(t)?
+    assert u.0 == KRB5.to_vec() && u.1 == [1, 0, 1, 2, 3]
+}

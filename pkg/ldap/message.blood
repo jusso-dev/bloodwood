@@ -1,0 +1,384 @@
+/// Requests: decoding for the server, encoding for the client.
+namespace ldap
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+pub struct Control {
+    pub oid: str
+    pub critical: bool = false
+    /// Windows clients send an empty value where others send none, so both read as empty.
+    pub value: Vec<u8> = []
+}
+
+pub enum Auth {
+    Simple(Vec<u8>)
+    Sasl { mechanism: str, credentials: Vec<u8> }
+    /// The Microsoft "sicily" choices, by context tag.
+    Sicily { tag: u8, token: Vec<u8> }
+}
+
+pub enum Op {
+    Bind { version: i64, name: str, auth: Auth }
+    Unbind
+    Search { base: str, scope: i64, size_limit: i64, time_limit: i64, types_only: bool, filter: dir.Filter, attrs: Vec<str> }
+    Modify { dn: str, mods: Vec<dir.Mod> }
+    Add { dn: str, attrs: Vec<dir.Mod> }
+    Delete { dn: str }
+    ModifyDn { dn: str, rdn: str, delete_old: bool, parent: Option<str> }
+    Compare { dn: str, attr: str, value: Vec<u8> }
+    Abandon { id: i64 }
+    Extended { oid: str, value: Vec<u8> }
+}
+
+pub struct Request {
+    pub id: i64
+    pub op: Op
+    pub controls: Vec<Control>
+}
+
+/// How long the message at the front of `d` is, or `None` until enough has arrived to tell.
+pub fn message_len(d: [u8]) -> Option<u64> fails { Bad } {
+    if d.len() > 0 && d[0] != asn1.SEQ { fail Bad { at: 0 } }
+    let h = asn1.header(d, 0) catch { _ => fail Bad { at: 0 } }
+    let .Some(head) = h else { return .None }
+    .Some(head.body + head.len)
+}
+
+/// Nesting allowed in a filter. Active Directory accepts far less than this in practice.
+priv const MAX_DEPTH: u64 = 64
+
+priv fn decode_filter(mut r: asn1.Reader, depth: u64) -> dir.Filter fails { asn1.Bad } {
+    if depth > MAX_DEPTH { fail asn1.Bad { at: depth } }
+    let e = r.any()?
+    let c = asn1.Reader.new(e.body)
+    match e.tag {
+        0xa0 | 0xa1 => {
+            let list: Vec<dir.Filter> = []
+            while !c.done() { list.push(decode_filter(mut c, depth + 1)?) }
+            if e.tag == 0xa0 { .And(list) } else { .Or(list) }
+        }
+        0xa2 => .Not(Box.new(decode_filter(mut c, depth + 1)?))
+        0xa3 => .Equal { attr: c.text(asn1.OCTETS)?, value: c.bytes(asn1.OCTETS)?.to_vec() }
+        0xa4 => {
+            let attr = c.text(asn1.OCTETS)?
+            let parts = c.open(asn1.SEQ)?
+            let initial: Vec<u8> = []
+            let any: Vec<Vec<u8>> = []
+            let last: Vec<u8> = []
+            while !parts.done() {
+                let p = parts.any()?
+                match p.tag {
+                    0x80 => initial = p.body.to_vec()
+                    0x81 => any.push(p.body.to_vec())
+                    0x82 => last = p.body.to_vec()
+                    _ => fail asn1.Bad { at: 0 }
+                }
+            }
+            .Substring { attr, initial, any, last }
+        }
+        0xa5 => .AtLeast { attr: c.text(asn1.OCTETS)?, value: c.bytes(asn1.OCTETS)?.to_vec() }
+        0xa6 => .AtMost { attr: c.text(asn1.OCTETS)?, value: c.bytes(asn1.OCTETS)?.to_vec() }
+        0x87 => .Present(std.text.from_utf8_slice(e.body) catch { _ => fail asn1.Bad { at: 0 } })
+        0xa8 => .Approx { attr: c.text(asn1.OCTETS)?, value: c.bytes(asn1.OCTETS)?.to_vec() }
+        0xa9 => {
+            let rule: str = ""
+            let attr: str = ""
+            let value: Vec<u8> = []
+            let dn_attrs = false
+            while !c.done() {
+                match c.peek() {
+                    0x81 => rule = c.text(0x81)?
+                    0x82 => attr = c.text(0x82)?
+                    0x83 => value = c.bytes(0x83)?.to_vec()
+                    0x84 => dn_attrs = c.boolean(0x84)?
+                    _ => fail asn1.Bad { at: 0 }
+                }
+            }
+            .Extended { rule, attr, value, dn_attrs }
+        }
+        _ => fail asn1.Bad { at: 0 }
+    }
+}
+
+priv fn encode_filter(mut w: asn1.Writer, f: dir.Filter) {
+    match f {
+        .And(list) => {
+            let m = w.open(0xa0)
+            for x in list { encode_filter(mut w, x) }
+            w.close(m)
+        }
+        .Or(list) => {
+            let m = w.open(0xa1)
+            for x in list { encode_filter(mut w, x) }
+            w.close(m)
+        }
+        .Not(x) => {
+            let m = w.open(0xa2)
+            encode_filter(mut w, x.view())
+            w.close(m)
+        }
+        .Equal { attr, value } => pair(mut w, 0xa3, attr, value)
+        .AtLeast { attr, value } => pair(mut w, 0xa5, attr, value)
+        .AtMost { attr, value } => pair(mut w, 0xa6, attr, value)
+        .Approx { attr, value } => pair(mut w, 0xa8, attr, value)
+        .Present(attr) => w.text(0x87, attr)
+        .Substring { attr, initial, any, last } => {
+            let m = w.open(0xa4)
+            w.text(asn1.OCTETS, attr)
+            let s = w.open(asn1.SEQ)
+            if initial.len() > 0 { w.bytes(0x80, initial) }
+            for x in any { w.bytes(0x81, x) }
+            if last.len() > 0 { w.bytes(0x82, last) }
+            w.close(s)
+            w.close(m)
+        }
+        .Extended { rule, attr, value, dn_attrs } => {
+            let m = w.open(0xa9)
+            if rule.len() > 0 { w.text(0x81, rule) }
+            if attr.len() > 0 { w.text(0x82, attr) }
+            w.bytes(0x83, value)
+            if dn_attrs { w.boolean(0x84, true) }
+            w.close(m)
+        }
+    }
+}
+
+priv fn pair(mut w: asn1.Writer, tag: u8, attr: str, value: [u8]) {
+    let m = w.open(tag)
+    w.text(asn1.OCTETS, attr)
+    w.bytes(asn1.OCTETS, value)
+    w.close(m)
+}
+
+/// `PartialAttribute`: a name and a set of values.
+priv fn decode_attr(mut r: asn1.Reader, kind: dir.ModKind) -> dir.Mod fails { asn1.Bad } {
+    let attr = r.text(asn1.OCTETS)?
+    let set = r.open(asn1.SET)?
+    let values: Vec<Vec<u8>> = []
+    while !set.done() { values.push(set.bytes(asn1.OCTETS)?.to_vec()) }
+    dir.Mod { kind, attr, values }
+}
+
+pub fn decode_request(d: [u8]) -> Request fails { Bad } {
+    decode_message(d) catch { asn1.Bad { at } => fail Bad { at } }
+}
+
+priv fn decode_controls(mut r: asn1.Reader) -> Vec<Control> fails { asn1.Bad } {
+    let out: Vec<Control> = []
+    if r.open_opt(0xa0)? is .Some(list) {
+        let c = asn1.Reader.new(list.rest())
+        while !c.done() {
+            let one = c.open(asn1.SEQ)?
+            let oid = one.text(asn1.OCTETS)?
+            let critical = false
+            if one.peek() == asn1.BOOL { critical = one.boolean(asn1.BOOL)? }
+            let value: Vec<u8> = []
+            if one.peek() == asn1.OCTETS { value = one.bytes(asn1.OCTETS)?.to_vec() }
+            out.push(Control { oid, critical, value })
+        }
+    }
+    out
+}
+
+priv fn decode_message(d: [u8]) -> Request fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let r = top.open(asn1.SEQ)?
+    let id = r.int(asn1.INT)?
+    if id < 0 || id > 2147483647 { fail asn1.Bad { at: 0 } }
+    let e = r.any()?
+    let c = asn1.Reader.new(e.body)
+    let op: Op = match e.tag {
+        0x60 => {
+            let version = c.int(asn1.INT)?
+            let name = c.text(asn1.OCTETS)?
+            let a = c.any()?
+            let auth: Auth = match a.tag {
+                0x80 => .Simple(a.body.to_vec())
+                0xa3 => {
+                    let s = asn1.Reader.new(a.body)
+                    let mechanism = s.text(asn1.OCTETS)?
+                    let credentials: Vec<u8> = []
+                    if s.peek() == asn1.OCTETS { credentials = s.bytes(asn1.OCTETS)?.to_vec() }
+                    .Sasl { mechanism, credentials }
+                }
+                0x89 | 0x8a | 0x8b => .Sicily { tag: a.tag, token: a.body.to_vec() }
+                _ => fail asn1.Bad { at: 0 }
+            }
+            .Bind { version, name, auth }
+        }
+        0x42 => .Unbind
+        0x63 => {
+            let base = c.text(asn1.OCTETS)?
+            let scope = c.int(asn1.ENUM)?
+            let _ = c.int(asn1.ENUM)?
+            let size_limit = c.int(asn1.INT)?
+            let time_limit = c.int(asn1.INT)?
+            let types_only = c.boolean(asn1.BOOL)?
+            let filter = decode_filter(mut c, 0)?
+            let list = c.open(asn1.SEQ)?
+            let attrs: Vec<str> = []
+            while !list.done() { attrs.push(list.text(asn1.OCTETS)?) }
+            if scope < 0 || scope > 2 || size_limit < 0 || time_limit < 0 { fail asn1.Bad { at: 0 } }
+            .Search { base, scope, size_limit, time_limit, types_only, filter, attrs }
+        }
+        0x66 => {
+            let dn = c.text(asn1.OCTETS)?
+            let list = c.open(asn1.SEQ)?
+            let mods: Vec<dir.Mod> = []
+            while !list.done() {
+                let one = list.open(asn1.SEQ)?
+                let kind: dir.ModKind = match one.int(asn1.ENUM)? {
+                    0 => .Add
+                    1 => .Delete
+                    2 => .Replace
+                    _ => fail asn1.Bad { at: 0 }
+                }
+                let part = one.open(asn1.SEQ)?
+                mods.push(decode_attr(mut part, kind)?)
+            }
+            .Modify { dn, mods }
+        }
+        0x68 => {
+            let dn = c.text(asn1.OCTETS)?
+            let list = c.open(asn1.SEQ)?
+            let attrs: Vec<dir.Mod> = []
+            while !list.done() {
+                let part = list.open(asn1.SEQ)?
+                attrs.push(decode_attr(mut part, .Add)?)
+            }
+            .Add { dn, attrs }
+        }
+        0x4a => .Delete { dn: std.text.from_utf8_slice(e.body) catch { _ => fail asn1.Bad { at: 0 } } }
+        0x6c => {
+            let dn = c.text(asn1.OCTETS)?
+            let rdn = c.text(asn1.OCTETS)?
+            let delete_old = c.boolean(asn1.BOOL)?
+            let parent: Option<str> = .None
+            if c.peek() == 0x80 { parent = .Some(c.text(0x80)?) }
+            .ModifyDn { dn, rdn, delete_old, parent }
+        }
+        0x6e => {
+            let dn = c.text(asn1.OCTETS)?
+            let ava = c.open(asn1.SEQ)?
+            .Compare { dn, attr: ava.text(asn1.OCTETS)?, value: ava.bytes(asn1.OCTETS)?.to_vec() }
+        }
+        0x50 => .Abandon { id: asn1.parse_int(e.body)? }
+        0x77 => {
+            let oid = c.text(0x80)?
+            let value: Vec<u8> = []
+            if c.peek() == 0x81 { value = c.bytes(0x81)?.to_vec() }
+            .Extended { oid, value }
+        }
+        _ => fail asn1.Bad { at: 0 }
+    }
+    let controls = decode_controls(mut r)?
+    Request { id, op, controls }
+}
+
+priv fn write_attr(mut w: asn1.Writer, m: dir.Mod) {
+    let p = w.open(asn1.SEQ)
+    w.text(asn1.OCTETS, m.attr)
+    let set = w.open(asn1.SET)
+    for v in m.values { w.bytes(asn1.OCTETS, v) }
+    w.close(set)
+    w.close(p)
+}
+
+pub fn Request.encode(q: Request) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.SEQ)
+    w.int(asn1.INT, q.id)
+    match q.op {
+        .Bind { version, name, auth } => {
+            let m = w.open(0x60)
+            w.int(asn1.INT, version)
+            w.text(asn1.OCTETS, name)
+            match auth {
+                .Simple(p) => w.bytes(0x80, p)
+                .Sasl { mechanism, credentials } => {
+                    let s = w.open(0xa3)
+                    w.text(asn1.OCTETS, mechanism)
+                    if credentials.len() > 0 { w.bytes(asn1.OCTETS, credentials) }
+                    w.close(s)
+                }
+                .Sicily { tag, token } => w.bytes(tag, token)
+            }
+            w.close(m)
+        }
+        .Unbind => w.bytes(0x42, [])
+        .Search { base, scope, size_limit, time_limit, types_only, filter, attrs } => {
+            let m = w.open(0x63)
+            w.text(asn1.OCTETS, base)
+            w.int(asn1.ENUM, scope)
+            w.int(asn1.ENUM, 0)
+            w.int(asn1.INT, size_limit)
+            w.int(asn1.INT, time_limit)
+            w.boolean(asn1.BOOL, types_only)
+            encode_filter(mut w, filter)
+            let list = w.open(asn1.SEQ)
+            for a in attrs { w.text(asn1.OCTETS, a) }
+            w.close(list)
+            w.close(m)
+        }
+        .Modify { dn, mods } => {
+            let m = w.open(0x66)
+            w.text(asn1.OCTETS, dn)
+            let list = w.open(asn1.SEQ)
+            for x in mods {
+                let one = w.open(asn1.SEQ)
+                w.int(asn1.ENUM, match x.kind { .Add => 0, .Delete => 1, .Replace => 2 })
+                write_attr(mut w, x)
+                w.close(one)
+            }
+            w.close(list)
+            w.close(m)
+        }
+        .Add { dn, attrs } => {
+            let m = w.open(0x68)
+            w.text(asn1.OCTETS, dn)
+            let list = w.open(asn1.SEQ)
+            for x in attrs { write_attr(mut w, x) }
+            w.close(list)
+            w.close(m)
+        }
+        .Delete { dn } => w.text(0x4a, dn)
+        .ModifyDn { dn, rdn, delete_old, parent } => {
+            let m = w.open(0x6c)
+            w.text(asn1.OCTETS, dn)
+            w.text(asn1.OCTETS, rdn)
+            w.boolean(asn1.BOOL, delete_old)
+            if parent is .Some(p) { w.text(0x80, p) }
+            w.close(m)
+        }
+        .Compare { dn, attr, value } => {
+            let m = w.open(0x6e)
+            w.text(asn1.OCTETS, dn)
+            pair(mut w, asn1.SEQ, attr, value)
+            w.close(m)
+        }
+        .Abandon { id } => w.int(0x50, id)
+        .Extended { oid, value } => {
+            let m = w.open(0x77)
+            w.text(0x80, oid)
+            if value.len() > 0 { w.bytes(0x81, value) }
+            w.close(m)
+        }
+    }
+    write_controls(mut w, q.controls)
+    w.close(top)
+    w.finish()
+}
+
+priv fn write_controls(mut w: asn1.Writer, list: Vec<Control>) {
+    if list.len() == 0 { return }
+    let m = w.open(0xa0)
+    for c in list {
+        let one = w.open(asn1.SEQ)
+        w.text(asn1.OCTETS, c.oid)
+        if c.critical { w.boolean(asn1.BOOL, true) }
+        if c.value.len() > 0 { w.bytes(asn1.OCTETS, c.value) }
+        w.close(one)
+    }
+    w.close(m)
+}

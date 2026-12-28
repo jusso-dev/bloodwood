@@ -1,0 +1,10 @@
+/// Kerberos messages (RFC 4120 and its extensions). Pure functions: no host access.
+Package {
+    name: "krb"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "asn1", caps: [] }
+        Dep { name: "crypt", caps: [] }
+    ]
+}

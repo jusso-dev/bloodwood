@@ -1,0 +1,434 @@
+/// The DNS server. Zones and records live in the directory, as dnsZone and dnsNode objects.
+namespace dc
+
+/// Contexts that clients set up with TKEY to sign their updates (RFC 3645).
+pub struct DnsKeys {
+    priv list: Map<str, DnsKey>
+}
+
+priv struct DnsKey {
+    context: gss.Context
+    account: u64
+    expires: i64
+}
+
+pub fn DnsKeys.new() -> DnsKeys { DnsKeys { list: Map.new() } }
+
+priv struct Zone {
+    id: u64
+    name: str
+}
+
+/// Every zone this server holds.
+priv fn Core.zones(c: Core) -> Vec<Zone> {
+    let d = c.dit
+    let out: Vec<Zone> = []
+    for head in d.contexts() {
+        let at: Option<u64> = if head == d.heads.domain { d.child_named(head, "System") } else { .Some(head) }
+        let .Some(top) = at else { continue }
+        let .Some(box) = d.child_named(top, "MicrosoftDNS") else { continue }
+        for id in d.child_ids(box) {
+            if d.get(id) is .Some(o) { if d.is_a(o, "dnsZone") { out.push(Zone { id, name: dir.fold(o.rdn) }) } }
+        }
+    }
+    out
+}
+
+/// The closest zone above a name, and the name relative to it (`@` for the zone itself).
+priv fn Core.zone_for(c: Core, name: str) -> Option<(Zone, str)> {
+    let best: Option<Zone> = .None
+    for z in c.zones() {
+        if name != z.name && !name.ends_with(".${z.name}") { continue }
+        let longer = if best is .Some(b) { z.name.len() > b.name.len() } else { true }
+        if longer { best = .Some(z.clone()) }
+    }
+    let .Some(z) = best else { return .None }
+    let rel: str = if name == z.name { "@" } else { name[..name.len() - z.name.len() - 1].clone() }
+    .Some((z, rel))
+}
+
+priv fn Core.records_at(c: Core, zone: u64, rel: str) -> Vec<dns.Stored> {
+    let out: Vec<dns.Stored> = []
+    let .Some(id) = c.dit.child_named(zone, rel) else { return out }
+    let .Some(o) = c.dit.get(id) else { return out }
+    for v in o.values(dir.A_DNS_RECORD) {
+        let r = dns.Stored.decode(v) catch { _ => continue }
+        if r.kind != 0 { out.push(r) }
+    }
+    out
+}
+
+priv fn Core.soa(c: Core, z: Zone) -> Option<dns.Record> {
+    for r in c.records_at(z.id, "@") {
+        if r.kind == dns.T_SOA { return .Some(dns.Record { name: z.name.clone(), kind: r.kind, ttl: r.ttl, data: r.data.clone() }) }
+    }
+    .None
+}
+
+/// Whether anything exists below a name that has no records of its own.
+priv fn Core.has_below(c: Core, zone: u64, rel: str) -> bool {
+    c.dit.child_ids(zone).any({ id => if c.dit.get(id) is .Some(o) { dir.fold(o.rdn).ends_with(".$rel") } else { false } })
+}
+
+/// Answer one DNS message. `max` is the largest reply the transport takes.
+pub fn Core.dns(mut c: Core, mut keys: DnsKeys, request: [u8], max: u64) -> Vec<u8> needs { Store, std.sys.Random } {
+    let q = dns.Message.decode(request) catch { _ => {
+        if request.len() < 12 { return [] }
+        return dns.Message { id: (request[0].to_u16() << 8) | request[1].to_u16(), response: true, code: dns.FORMERR }.encode()
+    } }
+    if q.response { return [] }
+    if q.opcode == dns.OP_UPDATE { return c.dns_update(mut keys, q, request) }
+    let r = dns.Message { id: q.id, response: true, opcode: q.opcode, recurse: q.recurse, questions: q.questions.clone() }
+    if q.opcode != dns.OP_QUERY {
+        r.code = dns.NOTIMP
+        return r.encode()
+    }
+    if q.questions.len() != 1 {
+        r.code = dns.FORMERR
+        return r.encode()
+    }
+    let ask: dns.Question = q.questions[0].clone()
+    if ask.kind == dns.T_TKEY { return c.dns_tkey(mut keys, q, r) }
+    let .Some(found) = c.zone_for(ask.name) else {
+        r.code = dns.REFUSED
+        return c.fit(q, r, max)
+    }
+    if ask.kind == dns.T_AXFR || ask.class != dns.C_IN {
+        r.code = dns.REFUSED
+        return c.fit(q, r, max)
+    }
+    r.authoritative = true
+    let name = ask.name.clone()
+    let zone: Zone = found.0.clone()
+    let rel: str = found.1.clone()
+    // Follow aliases a few steps, inside this server's zones.
+    for _hop in 0u64..8 {
+        let all = c.records_at(zone.id, rel)
+        if all.len() == 0 {
+            if rel != "@" && !c.has_below(zone.id, rel) && r.answers.len() == 0 { r.code = dns.NXDOMAIN }
+            break
+        }
+        let alias: Option<str> = .None
+        for x in all {
+            if x.kind == ask.kind || ask.kind == dns.T_ANY {
+                r.answers.push(dns.Record { name: name.clone(), kind: x.kind, ttl: x.ttl, data: x.data.clone() })
+            } else if x.kind == dns.T_CNAME {
+                r.answers.push(dns.Record { name: name.clone(), kind: x.kind, ttl: x.ttl, data: x.data.clone() })
+                if x.data is .Name(to) { alias = .Some(to.clone()) }
+            }
+        }
+        let .Some(to) = alias else { break }
+        let .Some(next) = c.zone_for(to) else { break }
+        name = to
+        zone = next.0.clone()
+        rel = next.1.clone()
+    }
+    if r.answers.len() == 0 {
+        if c.soa(zone) is .Some(s) { r.authority.push(s) }
+    }
+    // Save clients a second question for the hosts that SRV records name.
+    let named: Set<str> = Set.new()
+    for a in r.answers { if a.data is .Srv { target, .. } { let _ = named.insert(target.clone()) } }
+    for t in named.items_view() {
+        if c.zone_for(t) is .Some(z) {
+            for x in c.records_at(z.0.id, z.1) {
+                if x.kind == dns.T_A || x.kind == dns.T_AAAA { r.extra.push(dns.Record { name: t.clone(), kind: x.kind, ttl: x.ttl, data: x.data.clone() }) }
+            }
+        }
+    }
+    c.fit(q, r, max)
+}
+
+/// Encode a reply, cut down when it is too big for the transport.
+priv fn Core.fit(c: Core, q: dns.Message, move r: dns.Message, max: u64) -> Vec<u8> {
+    let _ = c
+    let room = max
+    for x in q.extra {
+        if x.kind != dns.T_OPT { continue }
+        // EDNS (RFC 6891): the client says how much it can take. The class field holds the size.
+        if max == 512 { room = std.num.min(std.num.max(x.class.to_u64(), 512), 1232) }
+        r.extra.push(dns.Record { name: "", kind: dns.T_OPT, class: 1232, ttl: 0, data: .Raw([]) })
+        break
+    }
+    let b = r.encode()
+    if b.len() <= room { return b }
+    r.answers = []
+    r.authority = []
+    r.extra = []
+    r.truncated = true
+    r.encode()
+}
+
+/// Create this domain's two zones and register the server's own records.
+pub fn Core.setup_dns(mut c: Core) needs { std.sys.Random } fails { dir.Fault } {
+    let base = c.dit.dn(c.dit.heads.domain)
+    let dom = c.dit.dns_domain()
+    let sys = dir.Viewer.system()
+    let host = c.host_name()
+    for z in [(dom.clone(), "DomainDnsZones"), ("_msdcs.$dom", "ForestDnsZones")] {
+        let dn = "DC=${z.0},CN=MicrosoftDNS,DC=${z.1},$base"
+        if (try c.dit.resolve(dn)).is_ok() { continue }
+        let zone = c.dit.add(sys, dn, [dir.put("objectClass", "dnsZone")], dir.How {})?
+        let soa: dns.Data = .Soa { primary: host.clone(), mailbox: "hostmaster.$dom", serial: 1, refresh: 900, retry: 600, expire: 86400, minimum: 3600 }
+        c.put_record(zone, "@", dns.T_SOA, soa, 3600)?
+        c.put_record(zone, "@", dns.T_NS, .Name(host.clone()), 3600)?
+    }
+    for r in c.locator_records() {
+        let .Some(z) = c.zone_for(r.0) else { continue }
+        c.put_record(z.0.id, z.1, match r.1 { .A(_) => dns.T_A, .Srv { .. } => dns.T_SRV, _ => dns.T_CNAME }, r.1, 600)?
+    }
+}
+
+/// Add a record as the system, unless it is there already.
+pub fn Core.put_record(mut c: Core, zone: u64, rel: str, kind: u16, data: dns.Data, ttl: u32) needs { std.sys.Random } fails { dir.Fault } {
+    let value = dns.Stored { kind, serial: 1, ttl, hours: 0, data: data.clone() }.encode()
+    let sys = dir.Viewer.system()
+    if c.dit.child_named(zone, rel) is .Some(id) {
+        return c.dit.modify(sys, id, [dir.Mod { kind: .Add, attr: "dnsRecord", values: [value] }], dir.How { permissive: true })?
+    }
+    let _ = c.dit.add(sys, "DC=${dir.escape_rdn(rel)},${c.dit.dn(zone)}", [dir.put("objectClass", "dnsNode"), dir.put_bytes("dnsRecord", value)], dir.How {})?
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u64 { if at + 2 > b.len() { 0 } else { (b[at].to_u64() << 8) | b[at + 1].to_u64() } }
+
+/// Set up a signing key from a Kerberos ticket: TKEY in GSS-API mode (RFC 2930, RFC 3645).
+priv fn Core.dns_tkey(mut c: Core, mut keys: DnsKeys, q: dns.Message, move r: dns.Message) -> Vec<u8> needs { std.sys.Random } {
+    let ask: Option<dns.Record> = .None
+    for x in q.extra { if x.kind == dns.T_TKEY { ask = .Some(x.clone()) } }
+    for x in q.answers { if x.kind == dns.T_TKEY { ask = .Some(x.clone()) } }
+    r.code = dns.REFUSED
+    let .Some(t) = ask else { return r.encode() }
+    let .Raw(b) = t.data else { return r.encode() }
+    let at: u64 = 0
+    let algorithm = dns.read_name(b, mut at) catch { _ => return r.encode() }
+    let mode = u16_at(b, at + 8)
+    let size = u16_at(b, at + 12)
+    if algorithm != "gss-tsig" || mode != 3 || at + 14 + size > b.len() { return r.encode() }
+    let token = b.slice(at + 14, at + 14 + size)
+    let started = c.dns_context(token) catch { Refused { code } => {
+        c.log("DNS key refused with Kerberos error $code")
+        return r.encode()
+    } }
+    let now = c.dit.now
+    keys.list.retain({ _, k => k.expires > now })
+    if keys.list.len() > 1000 { return r.encode() }
+    let data: Vec<u8> = []
+    dns.write_name(mut data, "gss-tsig")
+    data.push_u32_be(now.to_u32())
+    data.push_u32_be((now + 3600).to_u32())
+    data.push_u16_be(3)
+    data.push_u16_be(0)
+    data.push_u16_be(started.1.len().to_u16())
+    data.push_bytes(started.1)
+    data.push_u16_be(0)
+    r.code = dns.NOERROR
+    r.authoritative = true
+    r.answers.push(dns.Record { name: t.name.clone(), kind: dns.T_TKEY, class: dns.C_ANY, ttl: 0, data: .Raw(data) })
+    let key = started.0.clone()
+    let out = sign_dns(mut key.context, t.name, r.encode(), [], now) catch { _ => return [] }
+    keys.list.insert(t.name.clone(), key)
+    out
+}
+
+priv fn Core.dns_context(mut c: Core, token: Vec<u8>) -> (DnsKey, Vec<u8>) needs { std.sys.Random } fails { Refused } {
+    let bad = Refused { code: krb.E_GENERIC }
+    let framed = gss.unframe(token) catch { _ => fail bad }
+    let inner: Vec<u8> = framed.1.clone()
+    let negotiated = framed.0 == gss.SPNEGO.to_vec()
+    let mech: Vec<u8> = framed.0.clone()
+    if negotiated {
+        let init = gss.decode_init(inner) catch { _ => fail bad }
+        let k = gss.unframe(init.token) catch { _ => fail bad }
+        mech = init.mechs[0].clone()
+        inner = k.1.clone()
+    }
+    if inner.len() < 3 { fail bad }
+    let ap = krb.decode_ap_request(inner.view_of()[2..]) catch { _ => fail bad }
+    let a = c.accept(ap, "dns", krb.U_AP_REQ_AUTH)?
+    let r = std.sys.Random.bytes(24) catch { _ => fail bad }
+    let seq = sec.le32(r, 0) & 0x3fff_ffff
+    let body = krb.encode_ap_reply_body(a.auth.time, a.auth.usec, .None, .Some(seq))
+    let conf = r.slice(4, 4 + crypt.confounder_len(a.ticket.key.etype))
+    let cipher = crypt.encrypt(a.ticket.key, krb.U_AP_REP, conf, body) catch { _ => fail bad }
+    let reply = gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), krb.encode_ap_reply(krb.Sealed { etype: a.ticket.key.etype, cipher }))
+    if negotiated { reply = gss.encode_resp(0, .Some(mech), reply, .None) }
+    let context = gss.Context { key: a.key.clone(), acceptor_key: false, is_acceptor: true, send_seq: seq.to_u64(), recv_seq: (a.auth.seq ?? 0).to_u64() }
+    (DnsKey { context, account: a.account, expires: c.dit.now + 3600 }, reply)
+}
+
+/// The fields of a TSIG record that its signature covers (RFC 8945 section 4.3.3).
+priv fn tsig_variables(name: str, when: Vec<u8>, error: u16, other: Vec<u8>) -> Vec<u8> {
+    let v: Vec<u8> = []
+    dns.write_name(mut v, name)
+    v.push_u16_be(dns.C_ANY)
+    v.push_u32_be(0)
+    dns.write_name(mut v, "gss-tsig")
+    v.push_bytes(when)
+    v.push_u16_be(error)
+    v.push_u16_be(other.len().to_u16())
+    v.push_bytes(other)
+    v
+}
+
+/// Add a TSIG record to an encoded reply.
+priv fn sign_dns(mut ctx: gss.Context, name: str, message: Vec<u8>, request_mac: Vec<u8>, now: i64) -> Vec<u8> fails { crypt.CryptError } {
+    // 48 bits of time, then 300 seconds of fudge.
+    let when: Vec<u8> = []
+    when.push_u16_be(((now >> 32) & 0xffff).to_u16())
+    when.push_u32_be((now & 0xffff_ffff).to_u32())
+    when.push_u16_be(300)
+    let signed: Vec<u8> = []
+    if request_mac.len() > 0 {
+        signed.push_u16_be(request_mac.len().to_u16())
+        signed.push_bytes(request_mac)
+    }
+    signed.push_bytes(message)
+    signed.push_bytes(tsig_variables(name, when, 0, []))
+    let mac = ctx.mic(signed)?
+    let data: Vec<u8> = []
+    dns.write_name(mut data, "gss-tsig")
+    data.push_bytes(when)
+    data.push_u16_be(mac.len().to_u16())
+    data.push_bytes(mac)
+    data.push(message[0])
+    data.push(message[1])
+    data.push_u16_be(0)
+    data.push_u16_be(0)
+    let out = message.clone()
+    dns.Record { name: name.clone(), kind: dns.T_TSIG, class: dns.C_ANY, ttl: 0, data: .Raw(data) }.encode(mut out)
+    let n = u16_at(message, 10) + 1
+    out[10] = (n >> 8).to_u8()
+    out[11] = (n & 0xff).to_u8()
+    out
+}
+
+/// Check the TSIG on a request. Returns the key's name and the request's MAC.
+priv fn check_tsig(mut keys: DnsKeys, q: dns.Message, raw: [u8], now: i64) -> Option<(str, Vec<u8>)> {
+    if q.extra.len() == 0 { return .None }
+    let last: dns.Record = q.extra[q.extra.len() - 1].clone()
+    if last.kind != dns.T_TSIG { return .None }
+    let .Raw(b) = last.data else { return .None }
+    let at: u64 = 0
+    let algorithm = dns.read_name(b, mut at) catch { _ => return .None }
+    if algorithm != "gss-tsig" || at + 10 > b.len() { return .None }
+    let when = b.slice(at, at + 8)
+    let size = u16_at(b, at + 8)
+    let end = at + 10 + size
+    if end + 6 > b.len() { return .None }
+    let mac = b.slice(at + 10, end)
+    let error = u16_at(b, end + 2).to_u16()
+    let other = b.slice(end + 6, b.len())
+    let time = (u16_at(when, 0).to_i64() << 32) | (u16_at(when, 2).to_i64() << 16) | u16_at(when, 4).to_i64()
+    if time > now + 300 || time < now - 300 { return .None }
+    // Rebuild the message as it was before the TSIG went on: it is the last record.
+    let tail: Vec<u8> = []
+    last.encode(mut tail)
+    if raw.len() < tail.len() + 12 { return .None }
+    let signed = raw[..raw.len() - tail.len()].to_vec()
+    let n = u16_at(raw, 10) - 1
+    signed[10] = (n >> 8).to_u8()
+    signed[11] = (n & 0xff).to_u8()
+    signed[0] = b[end]
+    signed[1] = b[end + 1]
+    signed.push_bytes(tsig_variables(last.name, when, error, other))
+    let .Some(key) = keys.list.get_cloned(last.name) else { return .None }
+    if key.expires <= now { return .None }
+    key.context.check_mic(signed, mac) catch { _ => return .None }
+    keys.list.insert(last.name.clone(), key)
+    .Some((last.name.clone(), mac))
+}
+
+/// Dynamic update (RFC 2136). Only signed updates are taken, and the directory's own access
+/// lists decide what the signer may change.
+priv fn Core.dns_update(mut c: Core, mut keys: DnsKeys, q: dns.Message, raw: [u8]) -> Vec<u8> needs { Store, std.sys.Random } {
+    let r = dns.Message { id: q.id, response: true, opcode: dns.OP_UPDATE, questions: q.questions.clone() }
+    let now = c.dit.now
+    let .Some(signer) = check_tsig(mut keys, q, raw, now) else {
+        r.code = dns.REFUSED
+        return r.encode()
+    }
+    let .Some(key) = keys.list.get_cloned(signer.0) else { return [] }
+    let who = dir.Viewer.new(c.dit.token_for(key.account), key.account)
+    c.dit.begin()
+    let code = c.apply_update(who, q)
+    let saved = try c.finish(code == dns.NOERROR)
+    r.code = if saved.is_err() { dns.SERVFAIL } else { code }
+    if r.code == dns.NOERROR {
+        c.log("DNS update by ${c.dit.dn(key.account)} (${q.authority.len()} records)")
+    } else {
+        c.log("DNS update by ${c.dit.dn(key.account)} refused with code ${r.code}")
+    }
+    let out = sign_dns(mut key.context, signer.0, r.encode(), signer.1, now) catch { _ => return [] }
+    keys.list.insert(signer.0.clone(), key)
+    out
+}
+
+/// Check the prerequisites, then make the changes. Returns a response code.
+priv fn Core.apply_update(mut c: Core, who: dir.Viewer, q: dns.Message) -> u8 needs { std.sys.Random } {
+    if q.questions.len() != 1 || q.questions[0].kind != dns.T_SOA { return dns.FORMERR }
+    let zone_name = q.questions[0].name.clone()
+    let zone: Option<u64> = .None
+    for z in c.zones() { if z.name == zone_name { zone = .Some(z.id) } }
+    let .Some(zid) = zone else { return dns.NOTAUTH }
+    let rel_of: Vec<Option<str>> = q.answers.map({ x => relative(x.name, zone_name) })
+    for i in 0..q.answers.len() {
+        let x: dns.Record = q.answers[i].clone()
+        let .Some(rel) = rel_of[i] else { return dns.NOTZONE }
+        let have = c.records_at(zid, rel)
+        let some = have.any({ s => x.kind == dns.T_ANY || s.kind == x.kind })
+        if x.class == dns.C_ANY && !some { return if x.kind == dns.T_ANY { dns.NXDOMAIN } else { dns.NXRRSET } }
+        if x.class == dns.C_NONE && some { return if x.kind == dns.T_ANY { dns.YXDOMAIN } else { dns.YXRRSET } }
+        if x.class == dns.C_IN && !have.any({ s => s.kind == x.kind && s.data.encode() == x.data.encode() }) { return dns.NXRRSET }
+    }
+    for x in q.authority {
+        let .Some(rel) = relative(x.name, zone_name) else { return dns.NOTZONE }
+        if x.kind == dns.T_SOA || (x.kind == dns.T_NS && rel == "@") { continue }
+        let done = try c.apply_record(who, zid, rel, x)
+        if done is .Err(f) {
+            c.log("DNS update of ${x.name}: ${f.message()}")
+            return if f.code == dir.INSUFFICIENT_ACCESS { dns.REFUSED } else { dns.SERVFAIL }
+        }
+    }
+    dns.NOERROR
+}
+
+priv fn relative(name: str, zone: str) -> Option<str> {
+    if name == zone { return .Some("@") }
+    if !name.ends_with(".$zone") { return .None }
+    .Some(name[..name.len() - zone.len() - 1].clone())
+}
+
+priv fn Core.apply_record(mut c: Core, who: dir.Viewer, zone: u64, rel: str, x: dns.Record) needs { std.sys.Random } fails { dir.Fault } {
+    let node = c.dit.child_named(zone, rel)
+    if x.class == dns.C_IN {
+        // Dynamic records carry the hour they were made, so that old ones can be removed.
+        let hours = ((c.dit.now + dir.EPOCH_GAP) / 3600).to_u32()
+        let value = dns.Stored { kind: x.kind, serial: 1, ttl: x.ttl, hours, data: x.data.clone() }.encode()
+        let .Some(id) = node else {
+            let _ = c.dit.add(who, "DC=${dir.escape_rdn(rel)},${c.dit.dn(zone)}", [dir.put("objectClass", "dnsNode"), dir.put_bytes("dnsRecord", value)], dir.How {})?
+            return
+        }
+        let keep: Vec<Vec<u8>> = []
+        for s in c.records_at(zone, rel) {
+            // Same record again: replace it, which refreshes its time.
+            if s.kind == x.kind && s.data.encode() == x.data.encode() { continue }
+            if s.kind == dns.T_CNAME && x.kind == dns.T_CNAME { continue }
+            keep.push(s.encode())
+        }
+        keep.push(value)
+        return c.dit.modify(who, id, [dir.Mod { kind: .Replace, attr: "dnsRecord", values: keep }], dir.How {})?
+    }
+    let .Some(id) = node else { return }
+    let left: Vec<Vec<u8>> = []
+    let before = c.records_at(zone, rel)
+    for s in before {
+        let gone = if x.class == dns.C_ANY {
+            x.kind == dns.T_ANY || s.kind == x.kind
+        } else {
+            s.kind == x.kind && s.data.encode() == x.data.encode()
+        }
+        if !gone { left.push(s.encode()) }
+    }
+    if left.len() == before.len() { return }
+    c.dit.modify(who, id, [dir.Mod { kind: .Replace, attr: "dnsRecord", values: left }], dir.How {})?
+}

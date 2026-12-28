@@ -1,0 +1,110 @@
+/// The `dnsRecord` attribute (MS-DNSP section 2.3.2.2).
+///
+/// Most of the header is little-endian, but the TTL is big-endian. Names are a label count form of
+/// their own (DNS_COUNT_NAME).
+namespace dns
+
+/// Record rank for data the server is authoritative for.
+priv const RANK_ZONE: u8 = 0xf0
+
+pub struct Stored {
+    pub kind: u16
+    pub serial: u32
+    pub ttl: u32
+    /// Hours since 1601 for a record that can go stale, or 0 for one that stays.
+    pub hours: u32
+    pub data: Data
+}
+
+priv fn put_count_name(mut out: Vec<u8>, name: str) {
+    let labels: Vec<u8> = []
+    write_name(mut labels, name)
+    let n: u8 = 0
+    let p: u64 = 0
+    while labels[p] != 0 {
+        n += 1
+        p += labels[p].to_u64() + 1
+    }
+    out.push(labels.len().to_u8())
+    out.push(n)
+    out.push_bytes(labels)
+}
+
+priv fn get_count_name(b: [u8], mut at: u64) -> str fails { Bad } {
+    if at + 2 > b.len() { fail Bad { at } }
+    let len = b[at].to_u64()
+    let from = at + 2
+    if from + len > b.len() || len == 0 { fail Bad { at } }
+    let p: u64 = 0
+    let s = read_name(b[from..from + len], mut p)?
+    at = from + len
+    s
+}
+
+pub fn Stored.encode(s: Stored) -> Vec<u8> {
+    let data: Vec<u8> = []
+    match s.data {
+        .Name(n) => put_count_name(mut data, n)
+        .Soa { primary, mailbox, serial, refresh, retry, expire, minimum } => {
+            for v in [serial, refresh, retry, expire, minimum] { data.push_u32_be(v) }
+            put_count_name(mut data, primary)
+            put_count_name(mut data, mailbox)
+        }
+        .Srv { priority, weight, port, target } => {
+            data.push_u16_be(priority)
+            data.push_u16_be(weight)
+            data.push_u16_be(port)
+            put_count_name(mut data, target)
+        }
+        .Mx { preference, exchange } => {
+            data.push_u16_be(preference)
+            put_count_name(mut data, exchange)
+        }
+        _ => data.push_bytes(s.data.encode())
+    }
+    let out: Vec<u8> = []
+    out.push_u16_le(data.len().to_u16())
+    out.push_u16_le(s.kind)
+    out.push(5)
+    out.push(RANK_ZONE)
+    out.push_u16_le(0)
+    out.push_u32_le(s.serial)
+    out.push_u32_be(s.ttl)
+    out.push_u32_le(0)
+    out.push_u32_le(s.hours)
+    out.push_bytes(data)
+    out
+}
+
+pub fn Stored.decode(b: [u8]) -> Stored fails { Bad } {
+    if b.len() < 24 || b[4] != 5 { fail Bad { at: 0 } }
+    let len = sec.le16(b, 0).to_u64()
+    let kind = sec.le16(b, 2)
+    if 24 + len != b.len() { fail Bad { at: 0 } }
+    let d = b[24..]
+    let p: u64 = 0
+    let data: Data = match kind {
+        2 | 5 | 12 => .Name(get_count_name(d, mut p)?)
+        6 => {
+            let v: [u32; 5] = [0; 5]
+            for i in 0u64..5 { v[i] = be32(d, i * 4)? }
+            p = 20
+            let primary = get_count_name(d, mut p)?
+            .Soa { primary, mailbox: get_count_name(d, mut p)?, serial: v[0], refresh: v[1], retry: v[2], expire: v[3], minimum: v[4] }
+        }
+        33 => {
+            let priority = be16(d, 0)?
+            let weight = be16(d, 2)?
+            let port = be16(d, 4)?
+            p = 6
+            .Srv { priority, weight, port, target: get_count_name(d, mut p)? }
+        }
+        15 => {
+            let preference = be16(d, 0)?
+            p = 2
+            .Mx { preference, exchange: get_count_name(d, mut p)? }
+        }
+        _ => read_data(d, kind, 0, len)?
+    }
+    Stored { kind, serial: sec.le32(b, 8), ttl: be32(b, 12)?, hours: sec.le32(b, 20), data }
+}

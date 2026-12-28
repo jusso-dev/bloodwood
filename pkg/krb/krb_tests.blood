@@ -1,0 +1,32 @@
+namespace krb
+
+priv fn sample_body() -> TicketBody {
+    TicketBody {
+        flags: F_FORWARDABLE | F_RENEWABLE, key: crypt.Key { etype: 18, bytes: Vec.filled(32, 3) }, crealm: "CORP.EXAMPLE.TEST",
+        cname: Name.new(NT_PRINCIPAL, "ann"), auth_time: 1800000000, start: 1800000000, end: 1800036000,
+        renew_till: .Some(1800604800), auth_data: pac_auth_data([1, 2, 3]),
+    }
+}
+
+test "ticket bodies survive encoding and decoding" {
+    let b = decode_ticket_body(encode_ticket_body(sample_body()))?
+    assert b.flags == F_FORWARDABLE | F_RENEWABLE && b.end == 1800036000 && b.renew_till == .Some(1800604800)
+    assert b.cname.text() == "ann" && b.key.etype == 18
+    assert find_pac(b.auth_data) == .Some([1, 2, 3])
+}
+
+test "Kerberos times have no fraction" {
+    assert time_text(1800000000) == "20270115080000Z"
+    assert parse_time("20270115080000Z")? == 1800000000
+    assert (try parse_time("20271315080000Z")).is_err()
+}
+
+test "random bytes never trap the decoders" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b = encode_ticket_body(sample_body())
+    for _i in 0..1 + t.pick(5) { b[t.pick(b.len())] = t.pick(256).to_u8() }
+    let _ = try decode_ticket_body(b)
+    let _ = try decode_kdc_request(b)
+    let _ = try decode_ap_request(b)
+    let _ = try decode_authenticator(b)
+}

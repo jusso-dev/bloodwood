@@ -386,6 +386,9 @@ pub fn Dit.writes(d: Dit) -> Vec<Write> needs { std.sys.Random } fails { std.os.
     out
 }
 
+/// Whether the open transaction changed schema objects.
+pub fn Dit.schema_changed(d: Dit) -> bool { d.schema_dirty }
+
 /// Make the open transaction permanent. Returns whether the schema has to be rebuilt.
 pub fn Dit.commit(mut d: Dit) -> bool {
     if d.undo.len() > 0 { d.usn += 1 }

@@ -1,0 +1,145 @@
+/// Searches, including the root DSE and its operations.
+namespace dc
+
+/// Answer a search request.
+pub fn Session.search(
+    mut s: Session, mut c: Core, id: i64, base: str, scope: i64, size_limit: i64, types_only: bool, filter: dir.Filter,
+    attrs: Vec<str>, opts: Options, mut out: Vec<u8>,
+) {
+    if base.is_empty() && scope == 0 {
+        out.push_bytes(ldap.encode_entry(id, "", c.root_dse(attrs, s.viewer)))
+        out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome {}, []))
+        return
+    }
+    if !s.bound && s.viewer.is_anonymous() && c.dit.heuristic(7) != '2' {
+        out.push_bytes(ldap.encode_result(id, ldap.R_DONE, result(dir.OPERATIONS_ERROR, 0x4dc, "In order to perform this operation a successful bind must be completed on the connection."), []))
+        return
+    }
+    if c.other_domain(base) is .Some(url) {
+        let o = ldap.Outcome { code: dir.REFERRAL, text: "0000202B: RefErr: DSID-0310074A, data 0, 1 access points", referrals: [url] }
+        out.push_bytes(ldap.encode_result(id, ldap.R_DONE, o, []))
+        return
+    }
+    let view = opts.view.clone()
+    view.types_only = types_only
+    if s.global { view.global = true }
+    let most: u64 = 1000
+    let limit = most
+    let after: u64 = 0
+    if opts.page is .Some(p) {
+        if p.0 > 0 && p.0.to_u64() < limit { limit = p.0.to_u64() }
+        if p.1.len() == 8 { after = dir.value_id(p.1) }
+        if p.0 == 0 && p.1.len() > 0 {
+            // A size of zero gives up a paged search.
+            out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome {}, [ldap.Control { oid: "1.2.840.113556.1.4.319", value: ldap.encode_paged(0, []) }]))
+            return
+        }
+    }
+    let capped = size_limit > 0 && size_limit.to_u64() < limit
+    if capped { limit = size_limit.to_u64() }
+    let how: dir.Scope = match scope { 0 => .Base, 1 => .One, _ => .Subtree }
+    let r = try c.dit.search(mut s.viewer, dir.Query { base: base.clone(), scope: how, filter: filter.clone(), attrs: attrs.clone(), view, sort: opts.sort.clone(), limit, after })
+    match r {
+        .Err(f) => out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome.from_fault(f), []))
+        .Ok(found) => {
+            for e in found.entries { out.push_bytes(ldap.encode_entry(id, e.dn, e.attrs)) }
+            for dn in found.referrals { out.push_bytes(ldap.encode_reference(id, ["ldap://${dir.dn_to_dns(dn)}/$dn"])) }
+            let controls: Vec<ldap.Control> = []
+            let outcome = ldap.Outcome {}
+            if opts.sort.len() > 0 { controls.push(ldap.Control { oid: "1.2.840.113556.1.4.474", value: [0x30, 3, 0x0a, 1, 0] }) }
+            if opts.page.is_some() {
+                let cookie: Vec<u8> = if found.next != 0 { dir.id_bytes(found.next) } else { [] }
+                controls.push(ldap.Control { oid: "1.2.840.113556.1.4.319", value: ldap.encode_paged(0, cookie) })
+            } else if found.next != 0 {
+                outcome = result(dir.SIZE_LIMIT, 0x2023, "There are more entries than the size limit allows")
+            }
+            out.push_bytes(ldap.encode_result(id, ldap.R_DONE, outcome, controls))
+        }
+    }
+}
+
+/// A referral for a name in some other domain.
+priv fn Core.other_domain(c: Core, base: str) -> Option<str> {
+    if base.starts_with("<") { return .None }
+    let dns = dir.dn_to_dns(base)
+    let mine = c.dit.dns_domain()
+    if dns.is_empty() || dns == mine || dns.ends_with(".$mine") { return .None }
+    .Some("ldap://$dns/$base")
+}
+
+/// Attributes of the root DSE (MS-ADTS section 3.1.1.3.2).
+pub fn Core.root_dse(mut c: Core, attrs: Vec<str>, v: dir.Viewer) -> Vec<(str, Vec<Vec<u8>>)> {
+    let d = c.dit
+    let domain = d.dn(d.heads.domain)
+    let config = d.dn(d.heads.config)
+    let schema = d.dn(d.heads.schema)
+    let dns = d.dns_domain()
+    let host = c.host_name()
+    let level: str = if d.get(d.heads.domain) is .Some(o) { o.text(dir.A_MSDS_BEHAVIOR_VERSION) } else { "0" }
+    let contexts: Vec<str> = d.contexts().map({ id => d.dn(id) })
+    let server = if d.get(d.heads.dsa) is .Some(o) { d.dn(o.parent) } else { "" }
+    let all: Vec<(str, Vec<str>)> = [
+        ("currentTime", [dir.format_time(d.now)]),
+        ("subschemaSubentry", ["CN=Aggregate,$schema"]),
+        ("dsServiceName", [d.dn(d.heads.dsa)]),
+        ("namingContexts", contexts),
+        ("defaultNamingContext", [domain.clone()]),
+        ("schemaNamingContext", [schema.clone()]),
+        ("configurationNamingContext", [config]),
+        ("rootDomainNamingContext", [domain.clone()]),
+        ("supportedControl", dir.const_strs(CONTROLS)),
+        ("supportedLDAPVersion", ["3", "2"]),
+        ("supportedLDAPPolicies", ["MaxPageSize", "MaxValRange"]),
+        ("highestCommittedUSN", ["${d.usn}"]),
+        ("supportedSASLMechanisms", ["GSSAPI", "GSS-SPNEGO", "EXTERNAL"]),
+        ("dnsHostName", [host.clone()]),
+        ("ldapServiceName", ["$dns:${std.text.lower(host.split(".")[0])}$$@${d.realm()}"]),
+        ("serverName", [server]),
+        // Active Directory, LDAP signing, and the 2003 to 2012 feature sets.
+        ("supportedCapabilities", ["1.2.840.113556.1.4.800", "1.2.840.113556.1.4.1670", "1.2.840.113556.1.4.1791", "1.2.840.113556.1.4.1935", "1.2.840.113556.1.4.2080", "1.2.840.113556.1.4.2237"]),
+        ("isSynchronized", ["TRUE"]),
+        ("isGlobalCatalogReady", ["TRUE"]),
+        ("domainFunctionality", [level.clone()]),
+        ("forestFunctionality", [level.clone()]),
+        ("domainControllerFunctionality", [level]),
+    ]
+    let want: Vec<str> = attrs.map({ a => dir.fold(a) })
+    let star = want.is_empty() || want.contains("*") || want.contains("+")
+    let out: Vec<(str, Vec<Vec<u8>>)> = []
+    for a in all {
+        if star || want.contains(dir.fold(a.0)) { out.push((a.0.clone(), a.1.map({ x => dir.text_bytes(x) }))) }
+    }
+    if star || want.contains("supportedextension") {
+        out.push(("supportedExtension", [b"1.3.6.1.4.1.1466.20037", b"1.3.6.1.4.1.4203.1.11.3"]))
+    }
+    if want.contains("tokengroups") {
+        let sids: Vec<Vec<u8>> = v.token.sids.map({ s => s.b.clone() })
+        out.push(("tokenGroups", sids))
+    }
+    if want.contains("msds-principalname") {
+        if d.get(v.account) is .Some(o) { out.push(("msDS-PrincipalName", [dir.text_bytes("${d.netbios_name()}\\${o.text(dir.A_SAM_ACCOUNT_NAME)}")])) }
+    }
+    out
+}
+
+/// This server's full DNS name.
+pub fn Core.host_name(c: Core) -> str {
+    if c.dit.get(c.dit.heads.computer) is .Some(o) { o.text(dir.A_DNS_HOST_NAME) } else { "" }
+}
+
+/// Operations that work by writing to the root DSE (MS-ADTS section 3.1.1.3.3).
+pub fn Core.root_operation(mut c: Core, v: dir.Viewer, mods: Vec<dir.Mod>) fails { dir.Fault } {
+    if !v.is_admin() { fail dir.fault(dir.INSUFFICIENT_ACCESS, 0x5, "Only an administrator may do this") }
+    for m in mods {
+        let value = if m.values.len() > 0 { dir.bytes_text(m.values[0]) } else { "" }
+        match dir.fold(m.attr) {
+            "schemaupdatenow" => c.dit.rebuild_schema()?
+            "dogarbagecollection" => { let _ = c.dit.collect_garbage()? }
+            "runprotectadmingroupstask" => { let _ = c.dit.protect_admins()? }
+            "enableoptionalfeature" => c.dit.enable_feature(value)?
+            // This server already holds every role.
+            "becomeschemamaster" | "becomedomainmaster" | "becomeridmaster" | "becomepdc" | "becomeinfrastructuremaster" => {}
+            _ => fail dir.fault(dir.UNWILLING, 0x57, "Root DSE operation '${m.attr}' is not supported")
+        }
+    }
+}

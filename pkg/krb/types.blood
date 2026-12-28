@@ -1,0 +1,353 @@
+/// The types that several Kerberos messages share.
+namespace krb
+
+/// Input that is not a valid message.
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+// Message types.
+pub const AS_REQ: i64 = 10
+pub const AS_REP: i64 = 11
+pub const TGS_REQ: i64 = 12
+pub const TGS_REP: i64 = 13
+
+// Key usage numbers (RFC 4120 section 7.5.1).
+pub const U_PA_TIMESTAMP: u32 = 1
+pub const U_TICKET: u32 = 2
+pub const U_AS_REP: u32 = 3
+pub const U_TGS_REQ_CHECKSUM: u32 = 6
+pub const U_TGS_REQ_AUTH: u32 = 7
+pub const U_TGS_REP_SESSION: u32 = 8
+pub const U_TGS_REP_SUBKEY: u32 = 9
+pub const U_AP_REQ_CHECKSUM: u32 = 10
+pub const U_AP_REQ_AUTH: u32 = 11
+pub const U_AP_REP: u32 = 12
+pub const U_PRIV: u32 = 13
+/// PAC signatures and PA-FOR-USER (MS-SFU section 2.2.1).
+pub const U_KERB_NON_KERB_CKSUM: u32 = 17
+
+// Pre-authentication and typed data numbers.
+pub const PA_TGS_REQ: i32 = 1
+pub const PA_ENC_TIMESTAMP: i32 = 2
+pub const PA_ETYPE_INFO2: i32 = 19
+pub const PA_PAC_REQUEST: i32 = 128
+pub const PA_FOR_USER: i32 = 129
+pub const PA_S4U_X509_USER: i32 = 130
+pub const PA_REQ_ENC_PA_REP: i32 = 149
+pub const PA_SUPPORTED_ENCTYPES: i32 = 165
+pub const PA_PAC_OPTIONS: i32 = 167
+
+// Ticket flags and KDC options. Bit 0 is the most significant.
+pub const F_FORWARDABLE: u32 = 0x4000_0000
+pub const F_FORWARDED: u32 = 0x2000_0000
+pub const F_PROXIABLE: u32 = 0x1000_0000
+pub const F_PROXY: u32 = 0x0800_0000
+pub const F_MAY_POSTDATE: u32 = 0x0400_0000
+pub const F_POSTDATED: u32 = 0x0200_0000
+pub const F_INVALID: u32 = 0x0100_0000
+pub const F_RENEWABLE: u32 = 0x0080_0000
+pub const F_INITIAL: u32 = 0x0040_0000
+pub const F_PRE_AUTHENT: u32 = 0x0020_0000
+pub const F_OK_AS_DELEGATE: u32 = 0x0004_0000
+pub const F_ENC_PA_REP: u32 = 0x0001_0000
+pub const O_CNAME_IN_ADDL_TKT: u32 = 0x0002_0000
+pub const O_CANONICALIZE: u32 = 0x0001_0000
+pub const O_RENEWABLE_OK: u32 = 0x10
+pub const O_ENC_TKT_IN_SKEY: u32 = 0x8
+pub const O_RENEW: u32 = 0x2
+pub const O_VALIDATE: u32 = 0x1
+
+// Error codes (RFC 4120 section 7.5.9).
+pub const E_NAME_EXP: i32 = 1
+pub const E_C_PRINCIPAL_UNKNOWN: i32 = 6
+pub const E_S_PRINCIPAL_UNKNOWN: i32 = 7
+pub const E_PRINCIPAL_NOT_UNIQUE: i32 = 8
+pub const E_NEVER_VALID: i32 = 11
+pub const E_POLICY: i32 = 12
+pub const E_BADOPTION: i32 = 13
+pub const E_ETYPE_NOSUPP: i32 = 14
+pub const E_SUMTYPE_NOSUPP: i32 = 15
+pub const E_CLIENT_REVOKED: i32 = 18
+pub const E_TGT_REVOKED: i32 = 20
+pub const E_KEY_EXPIRED: i32 = 23
+pub const E_PREAUTH_FAILED: i32 = 24
+pub const E_PREAUTH_REQUIRED: i32 = 25
+pub const E_MUST_USE_USER2USER: i32 = 27
+pub const E_BAD_INTEGRITY: i32 = 31
+pub const E_TKT_EXPIRED: i32 = 32
+pub const E_TKT_NYV: i32 = 33
+pub const E_REPEAT: i32 = 34
+pub const E_NOT_US: i32 = 35
+pub const E_BADMATCH: i32 = 36
+pub const E_SKEW: i32 = 37
+pub const E_MODIFIED: i32 = 41
+pub const E_BADKEYVER: i32 = 44
+pub const E_INAPP_CKSUM: i32 = 50
+pub const E_RESPONSE_TOO_BIG: i32 = 52
+pub const E_GENERIC: i32 = 60
+pub const E_WRONG_REALM: i32 = 68
+
+// Name types.
+pub const NT_PRINCIPAL: i32 = 1
+pub const NT_SRV_INST: i32 = 2
+pub const NT_ENTERPRISE: i32 = 10
+
+@derive(Eq)
+pub struct Name {
+    pub kind: i32
+    pub parts: Vec<str>
+}
+
+pub fn Name.new(kind: i32, text: str) -> Name { Name { kind, parts: text.split("/") } }
+
+/// The parts joined with slashes.
+pub fn Name.text(n: Name) -> str { std.text.join(n.parts, "/") }
+
+/// Ciphertext with its type and key version.
+pub struct Sealed {
+    pub etype: i32
+    pub kvno: Option<u32> = .None
+    pub cipher: Vec<u8>
+}
+
+/// Typed data: pre-authentication, authorization data or a checksum.
+pub struct Typed {
+    pub kind: i32
+    pub data: Vec<u8>
+}
+
+pub struct Ticket {
+    pub realm: str
+    pub sname: Name
+    pub sealed: Sealed
+}
+
+/// What a ticket says, once decrypted.
+pub struct TicketBody {
+    pub flags: u32
+    pub key: crypt.Key
+    pub crealm: str
+    pub cname: Name
+    pub transited: Vec<u8> = []
+    pub auth_time: i64
+    pub start: i64
+    pub end: i64
+    pub renew_till: Option<i64> = .None
+    pub auth_data: Vec<Typed> = []
+}
+
+/// KerberosTime, which has no fraction: `20270115080000Z`.
+pub fn time_text(t: i64) -> str {
+    let days = t / 86400
+    let rem = t % 86400
+    if rem < 0 {
+        days -= 1
+        rem += 86400
+    }
+    let d = std.time.civil_from_days(days)
+    let out: str = ""
+    for p in [(d.year.to_i64(), 4u64), (d.month.to_i64(), 2), (d.day.to_i64(), 2), (rem / 3600, 2), (rem / 60 % 60, 2), (rem % 60, 2)] {
+        let s = "${p.0}"
+        for _i in s.len()..p.1 { out.push("0") }
+        out.push(s)
+    }
+    out.push("Z")
+    out
+}
+
+pub fn parse_time(s: str) -> i64 fails { asn1.Bad } {
+    if s.len() != 15 || !s.ends_with("Z") { fail asn1.Bad { at: 0 } }
+    let n: [i64; 6] = [0; 6]
+    let spans: [(u64, u64); 6] = [(0, 4), (4, 6), (6, 8), (8, 10), (10, 12), (12, 14)]
+    for i in 0u64..6 {
+        for j in spans[i].0..spans[i].1 {
+            let c = s.byte(j)
+            if c < '0' || c > '9' { fail asn1.Bad { at: j } }
+            n[i] = n[i] * 10 + (c - '0').to_i64()
+        }
+    }
+    if n[0] < 1601 || n[1] < 1 || n[1] > 12 || n[2] < 1 || n[2] > 31 || n[3] > 23 || n[4] > 59 || n[5] > 60 { fail asn1.Bad { at: 0 } }
+    let day = std.time.date(n[0].to_i32(), std.time.Month(n[1].to_u8()), std.time.Day(n[2].to_u8())) catch { _ => fail asn1.Bad { at: 0 } }
+    std.time.days_from_civil(day) * 86400 + n[3] * 3600 + n[4] * 60 + n[5]
+}
+
+// Writers and readers for the shared types. `n` is the context tag around the value.
+
+pub fn put_time(mut w: asn1.Writer, n: u8, t: i64) {
+    let m = w.open(asn1.ctx(n))
+    w.text(asn1.GENERAL_TIME, time_text(t))
+    w.close(m)
+}
+
+pub fn put_text(mut w: asn1.Writer, n: u8, s: str) {
+    let m = w.open(asn1.ctx(n))
+    w.text(asn1.GENERAL_STRING, s)
+    w.close(m)
+}
+
+pub fn put_flags(mut w: asn1.Writer, n: u8, flags: u32) {
+    let b: Vec<u8> = [0]
+    b.push_u32_be(flags)
+    let m = w.open(asn1.ctx(n))
+    w.bytes(asn1.BITS, b)
+    w.close(m)
+}
+
+pub fn put_name(mut w: asn1.Writer, n: u8, name: Name) {
+    let m = w.open(asn1.ctx(n))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, name.kind.to_i64())
+    let list = w.open(asn1.ctx(1))
+    let q = w.open(asn1.SEQ)
+    for p in name.parts { w.text(asn1.GENERAL_STRING, p) }
+    w.close(q)
+    w.close(list)
+    w.close(s)
+    w.close(m)
+}
+
+pub fn put_key(mut w: asn1.Writer, n: u8, k: crypt.Key) {
+    let m = w.open(asn1.ctx(n))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, k.etype.to_i64())
+    w.ctx_octets(1, k.bytes)
+    w.close(s)
+    w.close(m)
+}
+
+pub fn put_sealed(mut w: asn1.Writer, e: Sealed) {
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, e.etype.to_i64())
+    if e.kvno is .Some(v) { w.ctx_int(1, v.to_i64()) }
+    w.ctx_octets(2, e.cipher)
+    w.close(s)
+}
+
+pub fn put_ticket(mut w: asn1.Writer, t: Ticket) {
+    let a = w.open(asn1.app(1))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, 5)
+    put_text(mut w, 1, t.realm)
+    put_name(mut w, 2, t.sname)
+    let e = w.open(asn1.ctx(3))
+    put_sealed(mut w, t.sealed)
+    w.close(e)
+    w.close(s)
+    w.close(a)
+}
+
+/// `AuthorizationData`: a sequence of type and value.
+pub fn put_auth_data(mut w: asn1.Writer, list: Vec<Typed>) {
+    let q = w.open(asn1.SEQ)
+    for x in list {
+        let s = w.open(asn1.SEQ)
+        w.ctx_int(0, x.kind.to_i64())
+        w.ctx_octets(1, x.data)
+        w.close(s)
+    }
+    w.close(q)
+}
+
+/// `METHOD-DATA` and padata use tags 1 and 2.
+pub fn encode_padata(list: Vec<Typed>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let q = w.open(asn1.SEQ)
+    for x in list {
+        let s = w.open(asn1.SEQ)
+        w.ctx_int(1, x.kind.to_i64())
+        w.ctx_octets(2, x.data)
+        w.close(s)
+    }
+    w.close(q)
+    w.finish()
+}
+
+/// Read a 32-bit integer, which some clients encode as unsigned.
+pub fn get_int(mut r: asn1.Reader, n: u8) -> i64 fails { asn1.Bad } {
+    let c = r.open(asn1.ctx(n))?
+    c.int(asn1.INT)?
+}
+
+pub fn get_text(mut r: asn1.Reader, n: u8) -> str fails { asn1.Bad } {
+    let c = r.open(asn1.ctx(n))?
+    c.text(asn1.GENERAL_STRING)?
+}
+
+pub fn get_time(mut r: asn1.Reader, n: u8) -> i64 fails { asn1.Bad } {
+    let c = r.open(asn1.ctx(n))?
+    parse_time(c.text(asn1.GENERAL_TIME)?)?
+}
+
+pub fn get_octets(mut r: asn1.Reader, n: u8) -> Vec<u8> fails { asn1.Bad } {
+    let c = r.open(asn1.ctx(n))?
+    c.bytes(asn1.OCTETS)?.to_vec()
+}
+
+pub fn get_flags(mut r: asn1.Reader, n: u8) -> u32 fails { asn1.Bad } {
+    let c = r.open(asn1.ctx(n))?
+    let b = c.bytes(asn1.BITS)?
+    let v: u32 = 0
+    for i in 0u64..4 { v = (v << 8) | (if i + 1 < b.len() { b[i + 1].to_u32() } else { 0 }) }
+    v
+}
+
+pub fn get_name(mut r: asn1.Reader, n: u8) -> Name fails { asn1.Bad } {
+    let c = r.open(asn1.ctx(n))?
+    let s = c.open(asn1.SEQ)?
+    let kind = get_int(mut s, 0)?.to_i32()
+    let l = s.open(asn1.ctx(1))?
+    let q = l.open(asn1.SEQ)?
+    let parts: Vec<str> = []
+    while !q.done() { parts.push(q.text(asn1.GENERAL_STRING)?) }
+    if parts.len() == 0 || parts.len() > 16 { fail asn1.Bad { at: 0 } }
+    Name { kind, parts }
+}
+
+pub fn get_key(mut r: asn1.Reader, n: u8) -> crypt.Key fails { asn1.Bad } {
+    let c = r.open(asn1.ctx(n))?
+    let s = c.open(asn1.SEQ)?
+    crypt.Key { etype: get_int(mut s, 0)?.to_i32(), bytes: get_octets(mut s, 1)? }
+}
+
+pub fn get_sealed(mut r: asn1.Reader) -> Sealed fails { asn1.Bad } {
+    let s = r.open(asn1.SEQ)?
+    let etype = get_int(mut s, 0)?.to_i32()
+    let kvno: Option<u32> = .None
+    if s.peek() == asn1.ctx(1) { kvno = .Some(get_int(mut s, 1)?.to_u32()) }
+    Sealed { etype, kvno, cipher: get_octets(mut s, 2)? }
+}
+
+pub fn get_ticket(mut r: asn1.Reader) -> Ticket fails { asn1.Bad } {
+    let a = r.open(asn1.app(1))?
+    let s = a.open(asn1.SEQ)?
+    if get_int(mut s, 0)? != 5 { fail asn1.Bad { at: 0 } }
+    let realm = get_text(mut s, 1)?
+    let sname = get_name(mut s, 2)?
+    let e = s.open(asn1.ctx(3))?
+    Ticket { realm, sname, sealed: get_sealed(mut e)? }
+}
+
+pub fn get_auth_data(mut r: asn1.Reader) -> Vec<Typed> fails { asn1.Bad } {
+    let q = r.open(asn1.SEQ)?
+    let out: Vec<Typed> = []
+    while !q.done() {
+        let s = q.open(asn1.SEQ)?
+        out.push(Typed { kind: get_int(mut s, 0)?.to_i32(), data: get_octets(mut s, 1)? })
+    }
+    out
+}
+
+pub fn get_padata(mut r: asn1.Reader) -> Vec<Typed> fails { asn1.Bad } {
+    let q = r.open(asn1.SEQ)?
+    let out: Vec<Typed> = []
+    while !q.done() {
+        let s = q.open(asn1.SEQ)?
+        out.push(Typed { kind: get_int(mut s, 1)?.to_i32(), data: get_octets(mut s, 2)? })
+    }
+    out
+}
+
+pub fn find_typed(list: Vec<Typed>, kind: i32) -> Option<Vec<u8>> {
+    for x in list { if x.kind == kind { return .Some(x.data.clone()) } }
+    .None
+}

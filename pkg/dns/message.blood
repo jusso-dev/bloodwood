@@ -1,0 +1,320 @@
+/// DNS messages. Names are lower-case text without a trailing dot; the root is empty.
+namespace dns
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+pub const T_A: u16 = 1
+pub const T_NS: u16 = 2
+pub const T_CNAME: u16 = 5
+pub const T_SOA: u16 = 6
+pub const T_PTR: u16 = 12
+pub const T_MX: u16 = 15
+pub const T_TXT: u16 = 16
+pub const T_AAAA: u16 = 28
+pub const T_SRV: u16 = 33
+pub const T_OPT: u16 = 41
+pub const T_TKEY: u16 = 249
+pub const T_TSIG: u16 = 250
+pub const T_AXFR: u16 = 252
+pub const T_ANY: u16 = 255
+
+pub const C_IN: u16 = 1
+pub const C_NONE: u16 = 254
+pub const C_ANY: u16 = 255
+
+pub const OP_QUERY: u8 = 0
+pub const OP_UPDATE: u8 = 5
+
+pub const NOERROR: u8 = 0
+pub const FORMERR: u8 = 1
+pub const SERVFAIL: u8 = 2
+pub const NXDOMAIN: u8 = 3
+pub const NOTIMP: u8 = 4
+pub const REFUSED: u8 = 5
+pub const YXDOMAIN: u8 = 6
+pub const YXRRSET: u8 = 7
+pub const NXRRSET: u8 = 8
+pub const NOTAUTH: u8 = 9
+pub const NOTZONE: u8 = 10
+
+pub struct Question {
+    pub name: str
+    pub kind: u16
+    pub class: u16
+}
+
+pub enum Data {
+    A([u8; 4])
+    Aaaa([u8; 16])
+    /// NS, CNAME and PTR.
+    Name(str)
+    Soa { primary: str, mailbox: str, serial: u32, refresh: u32, retry: u32, expire: u32, minimum: u32 }
+    Srv { priority: u16, weight: u16, port: u16, target: str }
+    Mx { preference: u16, exchange: str }
+    Txt(Vec<Vec<u8>>)
+    Raw(Vec<u8>)
+}
+
+pub struct Record {
+    pub name: str
+    pub kind: u16
+    pub class: u16 = 1
+    pub ttl: u32
+    pub data: Data
+}
+
+pub struct Message {
+    pub id: u16
+    pub response: bool = false
+    pub opcode: u8 = 0
+    pub authoritative: bool = false
+    pub truncated: bool = false
+    pub recurse: bool = false
+    pub can_recurse: bool = false
+    pub code: u8 = 0
+    pub questions: Vec<Question> = []
+    pub answers: Vec<Record> = []
+    pub authority: Vec<Record> = []
+    pub extra: Vec<Record> = []
+}
+
+priv fn be16(d: [u8], at: u64) -> u16 fails { Bad } {
+    if at + 2 > d.len() { fail Bad { at } }
+    (d[at].to_u16() << 8) | d[at + 1].to_u16()
+}
+
+priv fn be32(d: [u8], at: u64) -> u32 fails { Bad } { (be16(d, at)?.to_u32() << 16) | be16(d, at + 2)?.to_u32() }
+
+/// Read a name, following compression pointers. Each pointer must go backwards, so a loop is
+/// impossible.
+pub fn read_name(d: [u8], mut at: u64) -> str fails { Bad } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let p = at
+    let limit = at
+    let jumped = false
+    loop {
+        if p >= d.len() { fail Bad { at: p } }
+        let n = d[p]
+        if n & 0xc0 == 0xc0 {
+            let to = (be16(d, p)? & 0x3fff).to_u64()
+            if to >= limit { fail Bad { at: p } }
+            if !jumped { at = p + 2 }
+            jumped = true
+            limit = to
+            p = to
+            continue
+        }
+        if n & 0xc0 != 0 { fail Bad { at: p } }
+        p += 1
+        if n == 0 { break }
+        let end = p + n.to_u64()
+        if end > d.len() || out.len() + n.to_u64() + 1 > 254 { fail Bad { at: p } }
+        if out.len() > 0 { out.push_byte('.') }
+        for c in d[p..end] {
+            // Keep unusual bytes readable and unambiguous.
+            if c == '.' || c == '\\' { out.push_byte('\\') }
+            if c < 0x21 || c > 0x7e { fail Bad { at: p } }
+            out.push_byte(std.text.ascii_lower(c))
+        }
+        p = end
+    }
+    if !jumped { at = p }
+    out.to_str() catch { _ => fail Bad { at: p } }
+}
+
+pub fn write_name(mut out: Vec<u8>, name: str) {
+    let label: Vec<u8> = []
+    let i: u64 = 0
+    while i <= name.len() {
+        let end = i == name.len()
+        let c: u8 = if end { '.' } else { name.byte(i) }
+        if c == '\\' && i + 1 < name.len() {
+            label.push(name.byte(i + 1))
+            i += 2
+            continue
+        }
+        if c == '.' {
+            if label.len() > 0 {
+                let n = std.num.min(label.len(), 63)
+                out.push(n.to_u8())
+                out.push_bytes(label.view_of()[..n])
+                label = []
+            }
+        } else {
+            label.push(c)
+        }
+        i += 1
+    }
+    out.push(0)
+}
+
+/// Write record data without compression, which is right for updates, signatures and answers.
+pub fn Data.encode(x: Data) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match x {
+        .A(ip) => out.push_bytes(ip)
+        .Aaaa(ip) => out.push_bytes(ip)
+        .Name(n) => write_name(mut out, n)
+        .Soa { primary, mailbox, serial, refresh, retry, expire, minimum } => {
+            write_name(mut out, primary)
+            write_name(mut out, mailbox)
+            for v in [serial, refresh, retry, expire, minimum] { out.push_u32_be(v) }
+        }
+        .Srv { priority, weight, port, target } => {
+            out.push_u16_be(priority)
+            out.push_u16_be(weight)
+            out.push_u16_be(port)
+            write_name(mut out, target)
+        }
+        .Mx { preference, exchange } => {
+            out.push_u16_be(preference)
+            write_name(mut out, exchange)
+        }
+        .Txt(parts) => {
+            for p in parts {
+                out.push(p.len().to_u8())
+                out.push_bytes(p)
+            }
+        }
+        .Raw(b) => out.push_bytes(b)
+    }
+    out
+}
+
+/// Read record data that sits at `at` in message `d`.
+pub fn read_data(d: [u8], kind: u16, at: u64, len: u64) -> Data fails { Bad } {
+    let end = at + len
+    if end > d.len() { fail Bad { at } }
+    let p = at
+    if len == 0 { return .Raw([]) }
+    let out: Data = match kind {
+        1 => {
+            if len != 4 { fail Bad { at } }
+            p = end
+            .A([d[at], d[at + 1], d[at + 2], d[at + 3]])
+        }
+        28 => {
+            if len != 16 { fail Bad { at } }
+            let ip: [u8; 16] = [0; 16]
+            for i in 0u64..16 { ip[i] = d[at + i] }
+            p = end
+            .Aaaa(ip)
+        }
+        2 | 5 | 12 => .Name(read_name(d, mut p)?)
+        6 => {
+            let primary = read_name(d, mut p)?
+            let mailbox = read_name(d, mut p)?
+            let v: [u32; 5] = [0; 5]
+            for i in 0u64..5 { v[i] = be32(d, p + i * 4)? }
+            p += 20
+            .Soa { primary, mailbox, serial: v[0], refresh: v[1], retry: v[2], expire: v[3], minimum: v[4] }
+        }
+        33 => {
+            let priority = be16(d, p)?
+            let weight = be16(d, p + 2)?
+            let port = be16(d, p + 4)?
+            p += 6
+            .Srv { priority, weight, port, target: read_name(d, mut p)? }
+        }
+        15 => {
+            let preference = be16(d, p)?
+            p += 2
+            .Mx { preference, exchange: read_name(d, mut p)? }
+        }
+        16 => {
+            let parts: Vec<Vec<u8>> = []
+            while p < end {
+                let n = d[p].to_u64()
+                if p + 1 + n > end { fail Bad { at: p } }
+                parts.push(d[p + 1..p + 1 + n].to_vec())
+                p += 1 + n
+            }
+            .Txt(parts)
+        }
+        _ => {
+            p = end
+            .Raw(d[at..end].to_vec())
+        }
+    }
+    if p != end { fail Bad { at: p } }
+    out
+}
+
+pub fn Message.decode(d: [u8]) -> Message fails { Bad } {
+    if d.len() < 12 { fail Bad { at: 0 } }
+    let flags = be16(d, 2)?
+    let m = Message {
+        id: be16(d, 0)?, response: flags & 0x8000 != 0, opcode: ((flags >> 11) & 15).to_u8(), authoritative: flags & 0x400 != 0,
+        truncated: flags & 0x200 != 0, recurse: flags & 0x100 != 0, can_recurse: flags & 0x80 != 0, code: (flags & 15).to_u8(),
+    }
+    let p: u64 = 12
+    for _i in 0..be16(d, 4)? {
+        let name = read_name(d, mut p)?
+        m.questions.push(Question { name, kind: be16(d, p)?, class: be16(d, p + 2)? })
+        p += 4
+    }
+    for section in 0u64..3 {
+        for _i in 0..be16(d, 6 + section * 2)? {
+            let name = read_name(d, mut p)?
+            let kind = be16(d, p)?
+            let class = be16(d, p + 2)?
+            let ttl = be32(d, p + 4)?
+            let len = be16(d, p + 8)?.to_u64()
+            p += 10
+            let data = read_data(d, kind, p, len)?
+            p += len
+            let r = Record { name, kind, class, ttl, data }
+            if section == 0 { m.answers.push(r) } else if section == 1 { m.authority.push(r) } else { m.extra.push(r) }
+        }
+    }
+    m
+}
+
+pub fn Record.encode(r: Record, mut out: Vec<u8>) {
+    write_name(mut out, r.name)
+    out.push_u16_be(r.kind)
+    out.push_u16_be(r.class)
+    out.push_u32_be(r.ttl)
+    let data = r.data.encode()
+    out.push_u16_be(data.len().to_u16())
+    out.push_bytes(data)
+}
+
+pub fn Message.encode(m: Message) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u16_be(m.id)
+    let flags: u16 = (m.opcode.to_u16() << 11) | m.code.to_u16()
+    if m.response { flags = flags | 0x8000 }
+    if m.authoritative { flags = flags | 0x400 }
+    if m.truncated { flags = flags | 0x200 }
+    if m.recurse { flags = flags | 0x100 }
+    if m.can_recurse { flags = flags | 0x80 }
+    out.push_u16_be(flags)
+    for n in [m.questions.len(), m.answers.len(), m.authority.len(), m.extra.len()] { out.push_u16_be(n.to_u16()) }
+    for q in m.questions {
+        write_name(mut out, q.name)
+        out.push_u16_be(q.kind)
+        out.push_u16_be(q.class)
+    }
+    for r in m.answers { r.encode(mut out) }
+    for r in m.authority { r.encode(mut out) }
+    for r in m.extra { r.encode(mut out) }
+    out
+}
+
+/// The type a record's text name stands for.
+pub fn kind_of(name: str) -> Option<u16> {
+    match std.text.ascii_upper_str(name) {
+        "A" => .Some(T_A)
+        "AAAA" => .Some(T_AAAA)
+        "NS" => .Some(T_NS)
+        "CNAME" => .Some(T_CNAME)
+        "SOA" => .Some(T_SOA)
+        "PTR" => .Some(T_PTR)
+        "MX" => .Some(T_MX)
+        "TXT" => .Some(T_TXT)
+        "SRV" => .Some(T_SRV)
+        _ => .None
+    }
+}

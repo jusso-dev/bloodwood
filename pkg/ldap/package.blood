@@ -1,0 +1,12 @@
+/// LDAP messages (RFC 4511), for servers and clients. Pure functions: no host access.
+Package {
+    name: "ldap"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "asn1", caps: [] }
+        Dep { name: "dir", caps: [] }
+        Dep { name: "sec", caps: [] }
+        Dep { name: "crypt", caps: [] }
+    ]
+}

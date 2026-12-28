@@ -1,0 +1,167 @@
+/// How clients find a domain controller: the DNS records it registers and the LDAP ping
+/// (MS-ADTS section 6.3).
+namespace dc
+
+// DS_FLAG bits this server can honestly set (MS-ADTS section 6.3.1.2).
+priv const DS_FLAGS: u32 = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x1000 | 0x4000 | 0x8000 | 0x1_0000
+priv const DS_CLOSEST: u32 = 0x80
+
+/// The site this server is in.
+pub fn Core.site(c: Core) -> str {
+    let d = c.dit
+    let at = d.heads.dsa
+    // NTDS Settings, server, Servers, site.
+    for _i in 0u64..3 { if d.get(at) is .Some(o) { at = o.parent } }
+    if d.get(at) is .Some(o) { o.rdn.clone() } else { "" }
+}
+
+/// The site whose subnet holds an IPv4 address: the longest matching prefix wins.
+pub fn Core.site_of(c: Core, ip: [u8; 4]) -> Option<str> {
+    let d = c.dit
+    let .Some(sites) = d.child_named(d.heads.config, "Sites") else { return .None }
+    let .Some(subnets) = d.child_named(sites, "Subnets") else { return .None }
+    let addr: u32 = 0
+    for b in ip { addr = (addr << 8) | b.to_u32() }
+    let best: Option<(u64, u64)> = .None
+    for id in d.child_ids(subnets) {
+        let .Some(o) = d.get(id) else { continue }
+        let parts = o.rdn.split("/")
+        if parts.len() != 2 { continue }
+        let net = std.sys.Ipv4Addr.parse(parts[0]) catch { _ => continue }
+        let bits = dir.parse_u64(parts[1]) ?? 99
+        if bits > 32 { continue }
+        let mask: u32 = if bits == 0 { 0 } else { std.u32.MAX << (32 - bits).to_u32() }
+        if addr & mask != net.bits() & mask { continue }
+        let .Some(site) = o.target(dir.A_SITE_OBJECT) else { continue }
+        let wins = if best is .Some(b) { bits > b.0 } else { true }
+        if wins { best = .Some((bits, site)) }
+    }
+    let .Some(b) = best else { return .None }
+    if d.get(b.1) is .Some(o) { .Some(o.rdn.clone()) } else { .None }
+}
+
+/// The records this server registers: name, type and data (MS-ADTS section 6.3.2.3).
+pub fn Core.locator_records(c: Core) -> Vec<(str, dns.Data)> {
+    let d = c.dit
+    let dom = d.dns_domain()
+    let host = c.host_name()
+    let site = dir.fold(c.site())
+    let dsa = if d.get(d.heads.dsa) is .Some(o) { o.guid.text() } else { "" }
+    let domain_guid = if d.get(d.heads.domain) is .Some(o) { o.guid.text() } else { "" }
+    let out: Vec<(str, dns.Data)> = []
+    let l = c.config.ldap_port
+    let k = c.config.kerberos_port
+    let p = c.config.kpasswd_port
+    let g = c.config.gc_port
+    let srv: Vec<(str, u16)> = [
+        ("_ldap._tcp", l), ("_ldap._tcp.$site._sites", l), ("_ldap._tcp.dc._msdcs", l), ("_ldap._tcp.$site._sites.dc._msdcs", l),
+        ("_ldap._tcp.pdc._msdcs", l), ("_ldap._tcp.gc._msdcs", g), ("_ldap._tcp.$site._sites.gc._msdcs", g),
+        ("_ldap._tcp.$domain_guid.domains._msdcs", l), ("_gc._tcp", g), ("_gc._tcp.$site._sites", g),
+        ("_kerberos._tcp", k), ("_kerberos._udp", k), ("_kerberos._tcp.$site._sites", k), ("_kerberos._tcp.dc._msdcs", k),
+        ("_kerberos._tcp.$site._sites.dc._msdcs", k), ("_kpasswd._tcp", p), ("_kpasswd._udp", p),
+        ("_ldap._tcp.domaindnszones", l), ("_ldap._tcp.$site._sites.domaindnszones", l),
+        ("_ldap._tcp.forestdnszones", l), ("_ldap._tcp.$site._sites.forestdnszones", l),
+    ]
+    for s in srv { out.push(("${s.0}.$dom", .Srv { priority: 0, weight: 100, port: s.1, target: host.clone() })) }
+    for ip in c.config.addresses {
+        for n in [dom.clone(), host.clone(), "gc._msdcs.$dom", "domaindnszones.$dom", "forestdnszones.$dom"] { out.push((n.clone(), .A(ip))) }
+    }
+    out.push(("$dsa._msdcs.$dom", .Name(host)))
+    out
+}
+
+/// Answer an LDAP ping (MS-ADTS section 6.3.3). An invalid ping gets an empty success.
+pub fn Core.ping(mut c: Core, request: [u8], from: Option<[u8; 4]>) -> Vec<u8> {
+    let q = ldap.decode_request(request) catch { _ => return [] }
+    let .Search { base, scope, filter, attrs, .. } = q.op else { return [] }
+    let out: Vec<u8> = []
+    if base.is_empty() && scope == 0 {
+        if attrs.any({ a => dir.fold(a) == "netlogon" }) {
+            if c.netlogon(filter, from) is .Some(v) { out.push_bytes(ldap.encode_entry(q.id, "", [("Netlogon", [v])])) }
+        } else {
+            out.push_bytes(ldap.encode_entry(q.id, "", c.root_dse(attrs, dir.Viewer.new(c.dit.anonymous_token(), 0))))
+        }
+    }
+    out.push_bytes(ldap.encode_result(q.id, ldap.R_DONE, ldap.Outcome {}, []))
+    out
+}
+
+/// The value of the Netlogon attribute for a ping filter, or `None` when it names another domain.
+pub fn Core.netlogon(c: Core, f: dir.Filter, from: Option<[u8; 4]>) -> Option<Vec<u8>> {
+    let d = c.dit
+    let tests: Vec<(str, Vec<u8>)> = []
+    gather(f, mut tests)
+    let version: u32 = 0
+    let user: Option<str> = .None
+    let aac: u32 = 0
+    let .Some(head) = d.get(d.heads.domain) else { return .None }
+    for t in tests {
+        match dir.fold(t.0) {
+            "ntver" => if t.1.len() == 4 { version = sec.le32(t.1, 0) } else { return .None }
+            "dnsdomain" => {
+                let name: str = dir.fold(dir.bytes_text(t.1))
+                if name.ends_with(".") { name = name[..name.len() - 1].clone() }
+                if name != d.dns_domain() && !name.is_empty() { return .None }
+            }
+            "domainguid" => if t.1 != head.guid.b.to_vec() { return .None }
+            "domainsid" => if head.sid() is .Some(s) { if s.b != t.1 { return .None } }
+            "user" => user = .Some(dir.bytes_text(t.1))
+            "aac" => if t.1.len() == 4 { aac = sec.le32(t.1, 0) }
+            _ => {}
+        }
+    }
+    // Only the extended reply is implemented. Every client since Windows 2000 asks for it.
+    if version & 0x4 == 0 { return .None }
+    let known = true
+    if user is .Some(u) {
+        if !u.is_empty() {
+            known = false
+            if d.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(u)) is .Some(id) {
+                if d.get(id) is .Some(o) {
+                    let uac = o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
+                    let sam_bits: u32 = if uac & dir.UAC_NORMAL != 0 { 0x10 } else if uac & dir.UAC_WORKSTATION != 0 { 0x80 } else if uac & dir.UAC_SERVER != 0 { 0x100 } else { 0 }
+                    known = uac & dir.UAC_DISABLED == 0 && (aac == 0 || aac & sam_bits != 0)
+                }
+            }
+        }
+    }
+    let mine = c.site()
+    let theirs = if from is .Some(ip) { c.site_of(ip) ?? mine.clone() } else { mine.clone() }
+    let host = c.host_name()
+    let v: Vec<u8> = []
+    // LOGON_SAM_LOGON_RESPONSE_EX, or the variant for an unknown user.
+    v.push_u16_le(if known { 23 } else { 25 })
+    v.push_u16_le(0)
+    v.push_u32_le(DS_FLAGS | (if theirs == mine { DS_CLOSEST } else { 0 }))
+    v.push_bytes(head.guid.b)
+    let dom = d.dns_domain()
+    for n in [dom.clone(), dom.clone(), host.clone(), d.netbios_name(), std.text.upper(host.split(".")[0]), user ?? "", mine.clone(), theirs] {
+        // These are DNS-style labels, but a NetBIOS or site name is one label whatever it holds.
+        put_ping_name(mut v, n)
+    }
+    v.push_u32_le(5)
+    v.push_u16_le(0xffff)
+    v.push_u16_le(0xffff)
+    .Some(v)
+}
+
+priv fn put_ping_name(mut v: Vec<u8>, name: str) {
+    if name.is_empty() {
+        v.push(0)
+        return
+    }
+    for p in name.split(".") {
+        let n = std.num.min(p.len(), 63)
+        v.push(n.to_u8())
+        v.push_bytes(dir.text_bytes(p).view_of()[..n])
+    }
+    v.push(0)
+}
+
+priv fn gather(f: dir.Filter, mut out: Vec<(str, Vec<u8>)>) {
+    match f {
+        .And(list) => for x in list { gather(x, mut out) }
+        .Equal { attr, value } => out.push((attr.clone(), value.clone()))
+        _ => {}
+    }
+}

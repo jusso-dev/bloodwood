@@ -1,0 +1,11 @@
+/// GSS-API tokens: SPNEGO negotiation and the Kerberos mechanism. No host access.
+Package {
+    name: "gss"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "asn1", caps: [] }
+        Dep { name: "crypt", caps: [] }
+        Dep { name: "krb", caps: [] }
+    ]
+}

@@ -1,0 +1,259 @@
+/// Responses: encoding for the server, decoding for the client.
+namespace ldap
+
+// Response tags.
+pub const R_BIND: u8 = 0x61
+pub const R_ENTRY: u8 = 0x64
+pub const R_DONE: u8 = 0x65
+pub const R_MODIFY: u8 = 0x67
+pub const R_ADD: u8 = 0x69
+pub const R_DELETE: u8 = 0x6b
+pub const R_MODIFY_DN: u8 = 0x6d
+pub const R_COMPARE: u8 = 0x6f
+pub const R_REFERENCE: u8 = 0x73
+pub const R_EXTENDED: u8 = 0x78
+
+/// The LDAPResult parts of a reply.
+pub struct Outcome {
+    pub code: u32 = 0
+    pub matched: str = ""
+    pub text: str = ""
+    pub referrals: Vec<str> = []
+}
+
+pub fn Outcome.from_fault(f: dir.Fault) -> Outcome { Outcome { code: f.code, matched: f.matched.clone(), text: f.message() } }
+
+priv fn write_outcome(mut w: asn1.Writer, o: Outcome) {
+    w.int(asn1.ENUM, o.code.to_i64())
+    w.text(asn1.OCTETS, o.matched)
+    w.text(asn1.OCTETS, o.text)
+    if o.referrals.len() > 0 {
+        let m = w.open(0xa3)
+        for r in o.referrals { w.text(asn1.OCTETS, r) }
+        w.close(m)
+    }
+}
+
+/// A plain result with any reply tag.
+pub fn encode_result(id: i64, tag: u8, o: Outcome, controls: Vec<Control>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.SEQ)
+    w.int(asn1.INT, id)
+    let m = w.open(tag)
+    write_outcome(mut w, o)
+    w.close(m)
+    write_controls(mut w, controls)
+    w.close(top)
+    w.finish()
+}
+
+pub fn encode_bind(id: i64, o: Outcome, server_token: Option<Vec<u8>>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.SEQ)
+    w.int(asn1.INT, id)
+    let m = w.open(R_BIND)
+    write_outcome(mut w, o)
+    if server_token is .Some(t) { w.bytes(0x87, t) }
+    w.close(m)
+    w.close(top)
+    w.finish()
+}
+
+pub fn encode_extended(id: i64, o: Outcome, oid: str, value: Option<Vec<u8>>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.SEQ)
+    w.int(asn1.INT, id)
+    let m = w.open(R_EXTENDED)
+    write_outcome(mut w, o)
+    if oid.len() > 0 { w.text(0x8a, oid) }
+    if value is .Some(v) { w.bytes(0x8b, v) }
+    w.close(m)
+    w.close(top)
+    w.finish()
+}
+
+pub fn encode_entry(id: i64, dn: str, attrs: Vec<(str, Vec<Vec<u8>>)>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.SEQ)
+    w.int(asn1.INT, id)
+    let m = w.open(R_ENTRY)
+    w.text(asn1.OCTETS, dn)
+    let list = w.open(asn1.SEQ)
+    for a in attrs {
+        let one = w.open(asn1.SEQ)
+        w.text(asn1.OCTETS, a.0)
+        let set = w.open(asn1.SET)
+        for v in a.1 { w.bytes(asn1.OCTETS, v) }
+        w.close(set)
+        w.close(one)
+    }
+    w.close(list)
+    w.close(m)
+    w.close(top)
+    w.finish()
+}
+
+pub fn encode_reference(id: i64, urls: Vec<str>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.SEQ)
+    w.int(asn1.INT, id)
+    let m = w.open(R_REFERENCE)
+    for u in urls { w.text(asn1.OCTETS, u) }
+    w.close(m)
+    w.close(top)
+    w.finish()
+}
+
+pub enum Reply {
+    Entry { dn: str, attrs: Vec<(str, Vec<Vec<u8>>)> }
+    Reference(Vec<str>)
+    /// Every other reply, with its tag. `value` is the SASL token or extended response value.
+    Result { tag: u8, outcome: Outcome, value: Vec<u8> }
+}
+
+pub struct Response {
+    pub id: i64
+    pub reply: Reply
+    pub controls: Vec<Control>
+}
+
+pub fn decode_response(d: [u8]) -> Response fails { Bad } {
+    read_response(d) catch { asn1.Bad { at } => fail Bad { at } }
+}
+
+priv fn read_response(d: [u8]) -> Response fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let r = top.open(asn1.SEQ)?
+    let id = r.int(asn1.INT)?
+    let e = r.any()?
+    let c = asn1.Reader.new(e.body)
+    let reply: Reply = match e.tag {
+        0x64 => {
+            let dn = c.text(asn1.OCTETS)?
+            let list = c.open(asn1.SEQ)?
+            let attrs: Vec<(str, Vec<Vec<u8>>)> = []
+            while !list.done() {
+                let one = list.open(asn1.SEQ)?
+                let m = decode_attr(mut one, .Add)?
+                attrs.push((m.attr.clone(), m.values.clone()))
+            }
+            .Entry { dn, attrs }
+        }
+        0x73 => {
+            let urls: Vec<str> = []
+            while !c.done() { urls.push(c.text(asn1.OCTETS)?) }
+            .Reference(urls)
+        }
+        _ => {
+            let code = c.int(asn1.ENUM)?.to_u32()
+            let matched = c.text(asn1.OCTETS)?
+            let text = c.text(asn1.OCTETS)?
+            let referrals: Vec<str> = []
+            if c.open_opt(0xa3)? is .Some(list) {
+                let x = asn1.Reader.new(list.rest())
+                while !x.done() { referrals.push(x.text(asn1.OCTETS)?) }
+            }
+            let value: Vec<u8> = []
+            while !c.done() {
+                let part = c.any()?
+                if part.tag == 0x87 || part.tag == 0x8b { value = part.body.to_vec() }
+            }
+            .Result { tag: e.tag, outcome: Outcome { code, matched, text, referrals }, value }
+        }
+    }
+    Response { id, reply, controls: decode_controls(mut r)? }
+}
+
+/// The paged results value (RFC 2696): page size and cookie.
+pub fn encode_paged(size: i64, cookie: [u8]) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let m = w.open(asn1.SEQ)
+    w.int(asn1.INT, size)
+    w.bytes(asn1.OCTETS, cookie)
+    w.close(m)
+    w.finish()
+}
+
+pub fn decode_paged(v: [u8]) -> (i64, Vec<u8>) fails { Bad } {
+    let r = asn1.Reader.new(v)
+    let s = r.open(asn1.SEQ) catch { _ => fail Bad { at: 0 } }
+    let size = s.int(asn1.INT) catch { _ => fail Bad { at: 0 } }
+    let cookie = s.bytes(asn1.OCTETS) catch { _ => fail Bad { at: 0 } }
+    (size, cookie.to_vec())
+}
+
+/// Parse the text form of a filter (RFC 4515), for the command line.
+pub fn parse_filter(s: str) -> dir.Filter fails { Bad } {
+    let b = std.bytes.of_str(s)
+    let at: u64 = 0
+    let f = filter_at(b, mut at, 0)?
+    if at != b.len() { fail Bad { at } }
+    f
+}
+
+priv fn filter_at(b: Vec<u8>, mut at: u64, depth: u64) -> dir.Filter fails { Bad } {
+    if at >= b.len() || b[at] != '(' || depth > MAX_DEPTH { fail Bad { at } }
+    at += 1
+    if at >= b.len() { fail Bad { at } }
+    let kind = b[at]
+    if kind == '&' || kind == '|' {
+        at += 1
+        let list: Vec<dir.Filter> = []
+        while at < b.len() && b[at] == '(' { list.push(filter_at(b, mut at, depth + 1)?) }
+        if at >= b.len() || b[at] != ')' { fail Bad { at } }
+        at += 1
+        return if kind == '&' { .And(list) } else { .Or(list) }
+    }
+    if kind == '!' {
+        at += 1
+        let inner = filter_at(b, mut at, depth + 1)?
+        if at >= b.len() || b[at] != ')' { fail Bad { at } }
+        at += 1
+        return .Not(Box.new(inner))
+    }
+    let from = at
+    while at < b.len() && b[at] != '=' && b[at] != ')' { at += 1 }
+    if at >= b.len() || b[at] != '=' || at == from { fail Bad { at } }
+    let head = std.text.from_utf8_slice(b.view_of()[from..at]) catch { _ => fail Bad { at } }
+    at += 1
+    // Values, split at unescaped asterisks.
+    let parts: Vec<Vec<u8>> = [[]]
+    while at < b.len() && b[at] != ')' {
+        let c = b[at]
+        if c == '*' {
+            parts.push([])
+            at += 1
+            continue
+        }
+        let byte = c
+        if c == '\\' {
+            if at + 2 >= b.len() { fail Bad { at } }
+            let .Some(hi) = std.enc.hex_nibble(b[at + 1]) else { fail Bad { at } }
+            let .Some(lo) = std.enc.hex_nibble(b[at + 2]) else { fail Bad { at } }
+            byte = hi * 16 + lo
+            at += 2
+        }
+        let n = parts.len() - 1
+        parts[n].push(byte)
+        at += 1
+    }
+    if at >= b.len() { fail Bad { at } }
+    at += 1
+    let last = head.byte(head.len() - 1)
+    let name: str = head.clone()
+    if last == '>' || last == '<' || last == '~' || last == ':' { name = head[..head.len() - 1].clone() }
+    if last == ':' {
+        let bits = name.split(":")
+        let dn_attrs = bits.any({ x => x == "dn" })
+        let rule: str = if bits.len() > 1 { bits[bits.len() - 1].clone() } else { "" }
+        return .Extended { rule: if rule == "dn" { "" } else { rule }, attr: bits[0].clone(), value: parts[0].clone(), dn_attrs }
+    }
+    if last == '>' { return .AtLeast { attr: name, value: parts[0].clone() } }
+    if last == '<' { return .AtMost { attr: name, value: parts[0].clone() } }
+    if last == '~' { return .Approx { attr: name, value: parts[0].clone() } }
+    if parts.len() == 1 { return .Equal { attr: name, value: parts[0].clone() } }
+    if parts.len() == 2 && parts[0].is_empty() && parts[1].is_empty() { return .Present(name) }
+    let any: Vec<Vec<u8>> = []
+    for i in 1..parts.len() - 1 { if parts[i].len() > 0 { any.push(parts[i].clone()) } }
+    .Substring { attr: name, initial: parts[0].clone(), any, last: parts[parts.len() - 1].clone() }
+}

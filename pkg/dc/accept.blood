@@ -1,0 +1,124 @@
+/// Accepting Kerberos tickets for this server's own services.
+namespace dc
+
+/// Why a ticket was refused, as a Kerberos error code.
+@derive(Copy, Show)
+pub struct Refused { code: i32 }
+
+pub struct Accepted {
+    /// The account that signed in.
+    pub account: u64
+    pub auth: krb.Authenticator
+    pub ticket: krb.TicketBody
+    /// The key both sides use from here on: the client's subkey, or the session key.
+    pub key: crypt.Key
+    pub options: u32
+}
+
+/// Find the account that owns a service principal name (MS-KILE section 3.3.5.1.1).
+pub fn Core.find_service(c: Core, name: krb.Name) -> Option<u64> {
+    let d = c.dit
+    let text = name.text()
+    if name.parts.len() == 2 && dir.fold(name.parts[0]) == "krbtgt" { return c.krbtgt() }
+    if dir.fold(text) == "kadmin/changepw" { return c.krbtgt() }
+    if name.parts.len() == 1 { return d.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(text.split("@")[0])) }
+    if d.lookup_one(dir.A_SERVICE_PRINCIPAL_NAME, dir.text_bytes(text)) is .Some(id) { return .Some(id) }
+    // HOST stands for a list of service classes, kept in sPNMappings.
+    let class = dir.fold(name.parts[0])
+    if !d.host_covers(class) { return .None }
+    let host = name.clone()
+    host.parts[0] = "host"
+    d.lookup_one(dir.A_SERVICE_PRINCIPAL_NAME, dir.text_bytes(host.text()))
+}
+
+pub fn Core.krbtgt(c: Core) -> Option<u64> { c.dit.by_sid(c.dit.sid_realm().domain.child(502)) }
+
+/// The key that opens a ticket, from the key version it names.
+pub fn Core.ticket_key(c: Core, owner: u64, sealed: krb.Sealed) -> crypt.Key fails { Refused } {
+    let .Some(o) = c.dit.get(owner) else { fail Refused { code: krb.E_NOT_US } }
+    if sealed.etype == crypt.RC4_HMAC && !c.config.allow_rc4 { fail Refused { code: krb.E_ETYPE_NOSUPP } }
+    let .Some(k) = account_key(o, sealed.etype, sealed.kvno) else { fail Refused { code: krb.E_BADKEYVER } }
+    k.0.clone()
+}
+
+pub fn Core.open_ticket(c: Core, owner: u64, t: krb.Ticket) -> krb.TicketBody fails { Refused } {
+    let key = c.ticket_key(owner, t.sealed)?
+    let plain = crypt.decrypt(key, krb.U_TICKET, t.sealed.cipher) catch { _ => fail Refused { code: krb.E_BAD_INTEGRITY } }
+    let body = krb.decode_ticket_body(plain) catch { _ => fail Refused { code: krb.E_MODIFIED } }
+    let now = c.dit.now
+    if body.flags & krb.F_INVALID != 0 || body.start > now + c.config.max_skew { fail Refused { code: krb.E_TKT_NYV } }
+    if body.end + c.config.max_skew < now { fail Refused { code: krb.E_TKT_EXPIRED } }
+    body
+}
+
+/// Check a client's proof that it holds the session key.
+pub fn Core.open_authenticator(c: Core, body: krb.TicketBody, sealed: krb.Sealed, usage: u32) -> krb.Authenticator fails { Refused } {
+    let plain = crypt.decrypt(body.key, usage, sealed.cipher) catch { _ => fail Refused { code: krb.E_BAD_INTEGRITY } }
+    let a = krb.decode_authenticator(plain) catch { _ => fail Refused { code: krb.E_MODIFIED } }
+    if a.cname.text() != body.cname.text() || a.crealm != body.crealm { fail Refused { code: krb.E_BADMATCH } }
+    let off = a.time - c.dit.now
+    if off > c.config.max_skew || off < -c.config.max_skew { fail Refused { code: krb.E_SKEW } }
+    a
+}
+
+/// Accept an AP-REQ for one of this server's services. `class` is the service class it must name.
+pub fn Core.accept(mut c: Core, ap: krb.ApRequest, class: str, usage: u32) -> Accepted fails { Refused } {
+    // Naming the class stops a ticket for one service being replayed to another.
+    if dir.fold(ap.ticket.sname.parts[0]) != class { fail Refused { code: krb.E_NOT_US } }
+    let .Some(owner) = c.find_service(ap.ticket.sname) else { fail Refused { code: krb.E_NOT_US } }
+    if owner != c.dit.heads.computer && c.krbtgt() != .Some(owner) { fail Refused { code: krb.E_NOT_US } }
+    let body = c.open_ticket(owner, ap.ticket)?
+    let auth = c.open_authenticator(body, ap.authenticator, usage)?
+    let tag = std.enc.hex_str(std.crypto.sha256(ap.authenticator.cipher))
+    if !c.first_use(tag) { fail Refused { code: krb.E_REPEAT } }
+    let .Some(account) = c.ticket_account(body, ap.ticket, owner) else { fail Refused { code: krb.E_TGT_REVOKED } }
+    let .Some(o) = c.dit.get(account) else { fail Refused { code: krb.E_TGT_REVOKED } }
+    if c.dit.sign_in_refusal(o, false).is_some() { fail Refused { code: krb.E_CLIENT_REVOKED } }
+    let key = auth.subkey.clone() ?? body.key.clone()
+    if (crypt.key_len(key.etype) ?? 0) != key.bytes.len() { fail Refused { code: krb.E_ETYPE_NOSUPP } }
+    Accepted { account, auth, ticket: body, key, options: ap.options }
+}
+
+/// The ticket as the KDC signed it: its PAC replaced by one zero byte (MS-PAC section 2.8.3).
+pub fn ticket_without_pac(b: krb.TicketBody) -> Vec<u8> {
+    let t = b.clone()
+    let list: Vec<krb.Typed> = []
+    for a in b.auth_data {
+        if a.kind == 1 && krb.find_pac([a.clone()]).is_some() {
+            list.append_move(krb.pac_auth_data([0]))
+        } else {
+            list.push(a.clone())
+        }
+    }
+    t.auth_data = move list
+    krb.encode_ticket_body(t)
+}
+
+/// The account a ticket belongs to, after checking its PAC. The name must still belong to the SID
+/// the ticket was issued to, so a deleted and recreated account cannot use an old ticket.
+pub fn Core.ticket_account(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: u64) -> Option<u64> {
+    let .Some(p) = krb.find_pac(body.auth_data) else { return .None }
+    let server = c.ticket_key(owner, t.sealed) catch { _ => return .None }
+    let .Some(tgt_id) = c.krbtgt() else { return .None }
+    let is_tgt = tgt_id == owner && dir.fold(t.sname.parts[0]) == "krbtgt"
+    let checked: Option<Vec<ndr.Buffer>> = .None
+    let .Some(tgt) = c.dit.get(tgt_id) else { return .None }
+    // The KDC may have changed its key since, so try each one it still has.
+    for g in tgt.generations() {
+        for k in g.keys {
+            if k.etype != crypt.AES256_SHA1 || checked.is_some() { continue }
+            let around: Option<Vec<u8>> = if is_tgt { .None } else { .Some(ticket_without_pac(body)) }
+            checked = .Some(ndr.verify(p, server, .Some(k.clone()), around) catch { _ => continue })
+        }
+    }
+    let .Some(list) = checked else { return .None }
+    let .Some(id) = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(body.cname.text())) else { return .None }
+    let .Some(o) = c.dit.get(id) else { return .None }
+    let .Some(sid) = o.sid() else { return .None }
+    let info = ndr.find(list, ndr.UPN_DNS_INFO) ?? []
+    if info.len() < 20 { return .None }
+    let from = sec.le16(info, 18).to_u64()
+    let size = sec.le16(info, 16).to_u64()
+    if from + size > info.len() || info.slice(from, from + size) != sid.b { return .None }
+    .Some(id)
+}

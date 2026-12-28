@@ -1,0 +1,8 @@
+/// DNS messages (RFC 1035, 2136, 2782, 3645, 6891, 8945) and Active Directory's stored
+/// record format (MS-DNSP). Pure functions: no host access.
+Package {
+    name: "dns"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "sec", caps: [] }]
+}

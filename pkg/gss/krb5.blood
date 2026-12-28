@@ -1,0 +1,155 @@
+/// Kerberos message tokens (RFC 4121 section 4.2) and initial token framing (RFC 2743 section 3.1).
+namespace gss
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+/// 1.2.840.113554.1.2.2
+pub const KRB5: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02]
+/// 1.2.840.48018.1.2.2, an old Windows misprint of the same OID.
+pub const MS_KRB5: [u8; 9] = [0x2a, 0x86, 0x48, 0x82, 0xf7, 0x12, 0x01, 0x02, 0x02]
+/// 1.3.6.1.5.5.2
+pub const SPNEGO: [u8; 6] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x02]
+
+// Token identifiers after the OID.
+pub const TOK_AP_REQ: u16 = 0x0100
+pub const TOK_AP_REP: u16 = 0x0200
+pub const TOK_ERROR: u16 = 0x0300
+
+// Context flags in the authenticator checksum (RFC 4121 section 4.1.1.1).
+pub const C_MUTUAL: u32 = 2
+pub const C_CONF: u32 = 16
+pub const C_INTEG: u32 = 32
+pub const C_DCE_STYLE: u32 = 0x1000
+
+/// Wrap a mechanism token: application tag 0, the OID, then the bytes.
+pub fn frame(oid: [u8], id: Option<u16>, body: [u8]) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let m = w.open(asn1.app(0))
+    w.bytes(asn1.OID, oid)
+    if id is .Some(v) { w.raw([(v >> 8).to_u8(), v.to_u8()]) }
+    w.raw(body)
+    w.close(m)
+    w.finish()
+}
+
+/// Take the OID and the rest out of an initial token.
+pub fn unframe(t: [u8]) -> (Vec<u8>, Vec<u8>) fails { Bad } {
+    let r = asn1.Reader.new(t)
+    let a = r.open(asn1.app(0)) catch { _ => fail Bad { at: 0 } }
+    let oid = a.bytes(asn1.OID) catch { _ => fail Bad { at: 0 } }
+    (oid.to_vec(), a.rest().to_vec())
+}
+
+/// Keys and counters of an established context.
+pub struct Context {
+    pub key: crypt.Key
+    /// Whether the key is a subkey this side, the acceptor, made.
+    pub acceptor_key: bool
+    pub is_acceptor: bool
+    pub send_seq: u64
+    pub recv_seq: u64
+}
+
+// Key usages (RFC 4121 section 2).
+priv const ACCEPTOR_SEAL: u32 = 22
+priv const ACCEPTOR_SIGN: u32 = 23
+priv const INITIATOR_SEAL: u32 = 24
+
+priv fn header(flags: u8, ec: u16, rrc: u16, seq: u64) -> Vec<u8> {
+    let h: Vec<u8> = [5, 4, flags, 0xff]
+    h.push_u16_be(ec)
+    h.push_u16_be(rrc)
+    h.push_u64_be(seq)
+    h
+}
+
+/// Seal a message, or only sign it when `private` is false. `confounder` is fresh random bytes.
+pub fn Context.wrap(mut c: Context, data: [u8], private: bool, confounder: [u8]) -> Vec<u8> fails { crypt.CryptError } {
+    let seq = c.send_seq
+    c.send_seq += 1
+    let flags: u8 = (if c.is_acceptor { 1 } else { 0 }) | (if private { 2 } else { 0 }) | (if c.acceptor_key { 4 } else { 0 })
+    let usage = if c.is_acceptor { ACCEPTOR_SEAL } else { INITIATOR_SEAL }
+    let head = header(flags, 0, 0, seq)
+    if private {
+        let body = data.to_vec()
+        body.push_bytes(head)
+        head.push_bytes(crypt.encrypt(c.key, usage, confounder, body)?)
+        return head
+    }
+    let body = data.to_vec()
+    body.push_bytes(head)
+    let sum = crypt.checksum(c.key, usage, body)?
+    let out = header(flags, sum.len().to_u16(), 0, seq)
+    out.push_bytes(data)
+    out.push_bytes(sum)
+    out
+}
+
+/// Open a message from the other side. Returns the data and whether it was encrypted.
+pub fn Context.unwrap(mut c: Context, token: [u8]) -> (Vec<u8>, bool) fails { Bad, crypt.CryptError } {
+    if token.len() < 16 || token[0] != 5 || token[1] != 4 || token[3] != 0xff { fail Bad { at: 0 } }
+    let flags = token[2]
+    // The sender bit must be the other side's, so a message cannot be reflected.
+    if (flags & 1 != 0) == c.is_acceptor { fail Bad { at: 2 } }
+    if (flags & 4 != 0) != c.acceptor_key { fail Bad { at: 2 } }
+    let ec = (token[4].to_u64() << 8) | token[5].to_u64()
+    let rrc = (token[6].to_u64() << 8) | token[7].to_u64()
+    let seq: u64 = 0
+    for i in 8u64..16 { seq = (seq << 8) | token[i].to_u64() }
+    if seq != c.recv_seq { fail Bad { at: 8 } }
+    let body = unrotate(token[16..], rrc)
+    let usage = if c.is_acceptor { INITIATOR_SEAL } else { ACCEPTOR_SEAL }
+    if flags & 2 != 0 {
+        let plain = crypt.decrypt(c.key, usage, body)?
+        if plain.len() < 16 + ec { fail Bad { at: 16 } }
+        let cut = plain.len() - 16
+        // The inner copy of the header has a rotation count of zero.
+        let want = header(flags, ec.to_u16(), 0, seq)
+        if !std.crypto.ct_eq(plain.view_of()[cut..], want) { fail Bad { at: 16 } }
+        c.recv_seq += 1
+        return (plain.slice(0, cut - ec), true)
+    }
+    if body.len() < ec { fail Bad { at: 16 } }
+    let cut = body.len() - ec
+    let signed = body.slice(0, cut)
+    signed.push_bytes(header(flags, 0, 0, seq))
+    crypt.verify_checksum(c.key, usage, signed, body.view_of()[cut..])?
+    c.recv_seq += 1
+    (body.slice(0, cut), false)
+}
+
+/// Undo a right rotation by `rrc` bytes.
+priv fn unrotate(b: [u8], rrc: u64) -> Vec<u8> {
+    if b.len() == 0 { return [] }
+    let n = rrc % b.len()
+    let out = b[n..].to_vec()
+    out.push_bytes(b[..n])
+    out
+}
+
+/// A detached signature, which SPNEGO uses to protect its mechanism list.
+pub fn Context.mic(mut c: Context, data: [u8]) -> Vec<u8> fails { crypt.CryptError } {
+    let flags: u8 = (if c.is_acceptor { 1 } else { 0 }) | (if c.acceptor_key { 4 } else { 0 })
+    let head: Vec<u8> = [4, 4, flags, 0xff, 0xff, 0xff, 0xff, 0xff]
+    head.push_u64_be(c.send_seq)
+    c.send_seq += 1
+    let body = data.to_vec()
+    body.push_bytes(head)
+    head.push_bytes(crypt.checksum(c.key, if c.is_acceptor { ACCEPTOR_SIGN } else { 25 }, body)?)
+    head
+}
+
+/// Check a detached signature from the other side.
+pub fn Context.check_mic(mut c: Context, data: [u8], token: [u8]) fails { Bad, crypt.CryptError } {
+    if token.len() < 16 || token[0] != 4 || token[1] != 4 { fail Bad { at: 0 } }
+    let flags = token[2]
+    if (flags & 1 != 0) == c.is_acceptor || (flags & 4 != 0) != c.acceptor_key { fail Bad { at: 2 } }
+    let seq: u64 = 0
+    for i in 8u64..16 { seq = (seq << 8) | token[i].to_u64() }
+    if seq < c.recv_seq { fail Bad { at: 8 } }
+    let body = data.to_vec()
+    body.push_bytes(token[..16])
+    crypt.verify_checksum(c.key, if c.is_acceptor { 25 } else { ACCEPTOR_SIGN }, body, token[16..])?
+    c.recv_seq = seq + 1
+}
