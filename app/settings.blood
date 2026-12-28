@@ -6,6 +6,8 @@ pub struct Settings {
     pub ldap_port: u16 = 10389
     pub ldaps_port: u16 = 10636
     pub gc_port: u16 = 13268
+    /// The global catalog over TLS. 0 in an older settings file means the port after `gc_port`.
+    pub gcs_port: u16 = 0
     pub kerberos_port: u16 = 10088
     pub kpasswd_port: u16 = 10464
     pub dns_port: u16 = 10053
@@ -35,6 +37,7 @@ listen = 127.0.0.1
 ldap_port = 10389
 ldaps_port = 10636
 gc_port = 13268
+gcs_port = 13269
 kerberos_port = 10088
 kpasswd_port = 10464
 dns_port = 10053
@@ -93,6 +96,7 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "listen" => s.listen = value
             "ldap_port" => s.ldap_port = port(name, value)?
             "ldaps_port" => s.ldaps_port = port(name, value)?
+            "gcs_port" => s.gcs_port = port(name, value)?
             "gc_port" => s.gc_port = port(name, value)?
             "kerberos_port" => s.kerberos_port = port(name, value)?
             "kpasswd_port" => s.kpasswd_port = port(name, value)?
@@ -126,6 +130,7 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             _ => fail failure("Unknown setting '$name' on line $n")
         }
     }
+    if s.gcs_port == 0 { s.gcs_port = if s.gc_port < 65535 { s.gc_port + 1 } else { 3269 } }
     s
 }
 
@@ -157,7 +162,7 @@ pub fn Settings.config(s: Settings) -> dc.Config {
         allow_cleartext_bind: s.allow_cleartext_bind, allow_unsigned: s.allow_unsigned, allow_rc4: s.allow_rc4,
         legacy: dir.Legacy { nt_hash: s.allow_rc4, channel_hash: s.allow_netlogon }, allow_netlogon: s.allow_netlogon, netlogon_kerberos: s.netlogon_kerberos, ticket_life: s.ticket_hours * 3600, service_life: s.ticket_hours * 3600,
         renew_life: s.renew_days * 86400, max_skew: s.clock_skew_minutes * 60, addresses: s.addresses.clone(), ldap_port: s.ldap_port,
-        kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port, rpc_port: s.rpc_port, web_services: s.web_services,
+        kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port, ldaps_port: s.ldaps_port, rpc_port: s.rpc_port, web_services: s.web_services,
     }
 }
 

@@ -193,12 +193,21 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
         return true
     }
     let o = ldap.Outcome {}
+    let before = c.dit.usn
     if (try c.transact(s.viewer, s.who, [q.op.clone()], opts.how)) is .Err(f) {
         o = ldap.Outcome.from_fault(f)
         if f.code == dir.REFERRAL { o.referrals = c.master_referral(q.op) }
     }
-    out.push_bytes(ldap.encode_result(id, tag, o, []))
+    let extra: Vec<ldap.Control> = if opts.stats { [c.update_stats(before)] } else { [] }
+    out.push_bytes(ldap.encode_result(id, tag, o, extra))
     true
+}
+
+/// The change numbers that an update used, for LDAP_SERVER_UPDATE_STATS_OID.
+pub fn Core.update_stats(c: Core, before: u64) -> ldap.Control {
+    let high: Vec<u8> = []
+    high.push_u64_le(if c.dit.usn > before { c.dit.usn } else { 0 })
+    ldap.Control { oid: C_STATS, value: ldap.encode_pairs([("1.2.840.113556.1.4.2208", high), ("1.2.840.113556.1.4.2209", c.dit.invocation.b.to_vec())]) }
 }
 
 /// The role that a change to the root DSE asks this server to take, when it asks for nothing else.
@@ -287,14 +296,40 @@ priv struct Options {
     view: dir.View = dir.View {}
     sort: Vec<dir.SortKey> = []
     page: Option<(i64, Vec<u8>)> = .None
+    window: Option<dir.Window> = .None
+    through: Option<str> = .None
+    soft_limit: u64 = 0
+    /// Fewest and most entries a search should find.
+    expected: Option<(i64, i64)> = .None
+    /// Tell the client which change numbers its update used.
+    stats: bool = false
 }
 
-priv const CONTROLS: [str; 14] = [
+priv const CONTROLS: [str; 27] = [
     "1.2.840.113556.1.4.319", "1.2.840.113556.1.4.801", "1.2.840.113556.1.4.473", "1.2.840.113556.1.4.417",
     "1.2.840.113556.1.4.2064", "1.2.840.113556.1.4.2065", "1.2.840.113556.1.4.805", "1.2.840.113556.1.4.1339",
     "1.2.840.113556.1.4.1340", "1.2.840.113556.1.4.529", "1.2.840.113556.1.4.1413", "1.2.840.113556.1.4.619",
-    "1.2.840.113556.1.4.1338", "1.2.840.113556.1.4.802",
+    "1.2.840.113556.1.4.1338", "1.2.840.113556.1.4.802", C_VLV, C_VLV_RESULT, C_ASQ, C_STATS,
+    "1.2.840.113556.1.4.1948", "1.2.840.113556.1.4.2066", "1.2.840.113556.1.4.2206", "1.2.840.113556.1.4.2211", "1.2.840.113556.1.4.2239",
+    "1.2.840.113556.1.4.2255", "1.2.840.113556.1.4.2256", "1.2.840.113556.1.4.2330", "1.2.840.113556.1.4.2354",
 ]
+
+priv const C_VLV: str = "2.16.840.1.113730.3.4.9"
+priv const C_VLV_RESULT: str = "2.16.840.1.113730.3.4.10"
+priv const C_ASQ: str = "1.2.840.113556.1.4.1504"
+priv const C_STATS: str = "1.2.840.113556.1.4.2205"
+
+/// Read search hints: only how far to go in a sorted result has any use here.
+priv fn read_hints(mut o: Options, value: Vec<u8>, critical: bool) fails { dir.Fault } {
+    for h in ldap.decode_pairs(value) catch { _ => fail bad_control() } {
+        match h.0 {
+            // Every sort here works without an index.
+            "1.2.840.113556.1.4.2207" => {}
+            "1.2.840.113556.1.4.2210" => o.soft_limit = std.num.max(control_int(h.1)?, 0).to_u64()
+            _ => if critical { fail dir.fault(dir.UNWILLING, 0x57, "Search hint ${h.0} is not supported") }
+        }
+    }
+}
 
 priv fn control_int(v: Vec<u8>) -> i64 fails { dir.Fault } {
     if v.is_empty() { return 0 }
@@ -334,6 +369,19 @@ priv fn read_controls(list: Vec<ldap.Control>) -> Options fails { dir.Fault } {
             }
             "1.2.840.113556.1.4.529" => o.view.extended_dn = .Some(control_int(c.value)? == 1)
             "1.2.840.113556.1.4.1413" => o.how.permissive = true
+            _ if c.oid == C_VLV => o.window = .Some(ldap.decode_vlv(c.value) catch { _ => fail bad_control() })
+            _ if c.oid == C_ASQ => o.through = .Some(ldap.decode_string(c.value) catch { _ => fail bad_control() })
+            _ if c.oid == C_STATS => o.stats = true
+            "1.2.840.113556.1.4.1948" => o.view.range_ok = true
+            "1.2.840.113556.1.4.2239" | "1.2.840.113556.1.4.2066" => o.how.all_rules = control_int(c.value)? == 1
+            "1.2.840.113556.1.4.2206" => read_hints(mut o, c.value, c.critical)?
+            "1.2.840.113556.1.4.2211" => {
+                let n = ldap.decode_ints(c.value, 2) catch { _ => fail bad_control() }
+                o.expected = .Some((n[0], n[1]))
+            }
+            "1.2.840.113556.1.4.2255" => o.how.owner = .Some(sec.Sid.parse(dir.bytes_text(c.value)) catch { _ => fail bad_control() })
+            // There are no quotas to get past, no traces to start, and no log for the client's own id.
+            "1.2.840.113556.1.4.2256" | "1.2.840.113556.1.4.2330" | "1.2.840.113556.1.4.2354" => {}
             // Lazy commit, name verification, range option and deactivated links change nothing here.
             "1.2.840.113556.1.4.619" | "1.2.840.113556.1.4.1338" | "1.2.840.113556.1.4.802" | "1.2.840.113556.1.4.2065" => {}
             _ => if c.critical { fail dir.fault(dir.UNAVAILABLE_CRITICAL, 0x57, "Control ${c.oid} is not supported") }
@@ -419,6 +467,7 @@ priv fn Session.bind(mut s: Session, mut c: Core, id: i64, version: i64, name: s
 
 priv fn Session.simple_bind(mut s: Session, mut c: Core, name: str, password: Vec<u8>) -> ldap.Outcome needs { Store, std.sys.Random } {
     if name.is_empty() && password.is_empty() { return ldap.Outcome {} }
+    if name.contains("=") && name.len() > 255 { return result(dir.INVALID_CREDENTIALS, 0x57, "The name is too long") }
     if password.is_empty() {
         // A name without a password proves nothing (RFC 4513 section 5.1.2).
         return result(dir.UNWILLING, 0x2035, "A bind with a name needs a password")
@@ -427,7 +476,7 @@ priv fn Session.simple_bind(mut s: Session, mut c: Core, name: str, password: Ve
         return result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs encryption or signing for this bind")
     }
     let text = std.text.from_utf8_slice(password) catch { _ => return sign_in_error(.BadPassword) }
-    let .Some(account) = c.dit.find_account(name) else {
+    let .Some(account) = c.bind_name(name) else {
         c.log("sign-in failed for '$name': no such account")
         // Spend the time a real check would, so timing does not reveal which names exist.
         let _ = try crypt.string_to_key(crypt.AES256_SHA1, text, b"none", 0)
@@ -440,6 +489,22 @@ priv fn Session.simple_bind(mut s: Session, mut c: Core, name: str, password: Ve
     }
     s.sign_in(c, account)
     ldap.Outcome {}
+}
+
+/// The account that the name in a simple bind means, trying each form in Active Directory's order
+/// (MS-ADTS section 5.1.1.1.1). A form that fits several objects ends the search.
+priv fn Core.bind_name(c: Core, name: str) -> Option<u64> {
+    if c.dit.find_account(name) is .Some(id) { return .Some(id) }
+    if c.named_object(F_CANONICAL, name) is .Some(id) { return .Some(id) }
+    if name.starts_with("{") && name.ends_with("}") { return if (try sec.Guid.parse(name[1..name.len() - 1].clone())).ok() is .Some(g) { c.dit.by_guid(g) } else { .None } }
+    let shown = c.dit.lookup(dir.A_DISPLAY_NAME, dir.text_bytes(name))
+    if shown.len() > 0 { return if shown.len() == 1 { .Some(shown[0]) } else { .None } }
+    if name.contains("/") { if c.find_service(krb.Name { kind: krb.NT_SRV_INST, parts: name.split("/") }) is .Some(id) { return .Some(id) } }
+    if (try sec.Sid.parse(name)).ok() is .Some(s) {
+        let old = c.dit.lookup(dir.A_SID_HISTORY, s.b)
+        if old.len() == 1 { return .Some(old[0]) }
+    }
+    .None
 }
 
 /// Check a password and count the result. `None` means the account may sign in.

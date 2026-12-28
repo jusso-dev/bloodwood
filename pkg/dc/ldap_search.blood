@@ -43,20 +43,46 @@ pub fn Session.search(
     let capped = size_limit > 0 && size_limit.to_u64() < limit
     if capped { limit = size_limit.to_u64() }
     let how: dir.Scope = match scope { 0 => .Base, 1 => .One, _ => .Subtree }
-    let r = try c.dit.search(mut s.viewer, dir.Query { base: base.clone(), scope: how, filter: filter.clone(), attrs: attrs.clone(), view, sort: opts.sort.clone(), limit, after })
+    let extra: Vec<ldap.Control> = []
+    if opts.window is .Some(w) {
+        // Without an order there is no list to look at, and entry 0 does not exist.
+        let wrong: u32 = if opts.sort.is_empty() { 60 } else if w.from.is_none() && w.count > 0 && w.offset == 0 { 61 } else { 0 }
+        if wrong != 0 {
+            let refused = result(wrong, 0x57, if wrong == 60 { "A list view needs a sort order" } else { "The offset is outside the list" })
+            out.push_bytes(ldap.encode_result(id, ldap.R_DONE, refused, [ldap.Control { oid: C_VLV_RESULT, value: ldap.encode_vlv_result(0, 0, wrong) }]))
+            return
+        }
+    }
+    if opts.through is .Some(name) {
+        let fits = if c.dit.schema.attr_id(name) is .Some(a) { c.dit.schema.attr(a).syntax is .Dn } else { false }
+        let wrong: u32 = if scope != 0 { dir.UNWILLING } else if !fits { dir.INVALID_SYNTAX } else { 0 }
+        extra.push(ldap.Control { oid: C_ASQ, value: ldap.encode_code(wrong) })
+        if wrong != 0 {
+            out.push_bytes(ldap.encode_result(id, ldap.R_DONE, result(wrong, 0x57, "This search needs base scope and an attribute that holds names"), extra))
+            return
+        }
+    }
+    let r = try c.dit.search(mut s.viewer, dir.Query { base: base.clone(), scope: how, filter: filter.clone(), attrs: attrs.clone(), view, sort: opts.sort.clone(), limit, after, through: opts.through.clone(), window: opts.window.clone(), soft_limit: opts.soft_limit })
     match r {
         .Err(f) => out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome.from_fault(f), []))
         .Ok(found) => {
             for e in found.entries { out.push_bytes(ldap.encode_entry(id, e.dn, e.attrs)) }
             for dn in found.referrals { out.push_bytes(ldap.encode_reference(id, ["ldap://${dir.dn_to_dns(dn)}/$dn"])) }
-            let controls: Vec<ldap.Control> = []
+            let controls: Vec<ldap.Control> = extra.clone()
             let outcome = ldap.Outcome {}
             if opts.sort.len() > 0 { controls.push(ldap.Control { oid: "1.2.840.113556.1.4.474", value: [0x30, 3, 0x0a, 1, 0] }) }
+            if opts.window.is_some() { controls.push(ldap.Control { oid: C_VLV_RESULT, value: ldap.encode_vlv_result(found.position, found.total, 0) }) }
+            if opts.stats { controls.push(c.update_stats(c.dit.usn)) }
             if opts.page.is_some() {
                 let cookie: Vec<u8> = if found.next != 0 { dir.id_bytes(found.next) } else { [] }
                 controls.push(ldap.Control { oid: "1.2.840.113556.1.4.319", value: ldap.encode_paged(0, cookie) })
             } else if found.next != 0 {
                 outcome = result(dir.SIZE_LIMIT, 0x2023, "There are more entries than the size limit allows")
+            }
+            if found.cut { outcome = result(dir.SIZE_LIMIT, 0x2023, "There are more entries than the hint asked for") }
+            if opts.expected is .Some(e) {
+                let n = found.entries.len().to_i64()
+                if outcome.code == 0 && (n < e.0 || n > e.1) { outcome = result(dir.CONSTRAINT, 0x57, "The search found $n entries, which is not between ${e.0} and ${e.1}") }
             }
             out.push_bytes(ldap.encode_result(id, ldap.R_DONE, outcome, controls))
         }
@@ -118,8 +144,17 @@ pub fn Core.root_dse(mut c: Core, attrs: Vec<str>, v: dir.Viewer) -> Vec<(str, V
         if a.1.len() > 0 && (star || want.contains(dir.fold(a.0))) { out.push((a.0.clone(), a.1.map({ x => dir.text_bytes(x) }))) }
     }
     if star || want.contains("supportedextension") {
+        // Modify-increment (RFC 4525).
+        out.push(("supportedFeatures", [b"1.3.6.1.1.14"]))
         out.push(("supportedExtension", [b"1.3.6.1.4.1.1466.20037", b"1.3.6.1.4.1.4203.1.11.3"]))
     }
+    // These are only given to clients that name them.
+    let named: Vec<(str, str)> = [
+        ("dsSchemaAttrCount", "${d.schema.attrs.len()}"), ("dsSchemaClassCount", "${d.schema.classes.len()}"),
+        ("msDS-PortLDAP", "${c.config.ldap_port}"), ("msDS-PortSSL", "${c.config.ldaps_port}"), ("schemaIndexUpdateState", "3"),
+        ("approximateHighestInternalObjectID", "${d.next_id}"), ("dsaVersionString", "Bloodwood"),
+    ]
+    for a in named { if want.contains(dir.fold(a.0)) { out.push((a.0.clone(), [dir.text_bytes(a.1)])) } }
     if want.contains("tokengroups") {
         let sids: Vec<Vec<u8>> = v.token.sids.map({ s => s.b.clone() })
         out.push(("tokenGroups", sids))

@@ -2,7 +2,7 @@
 namespace bloodwood
 
 @derive(Copy, Eq)
-pub enum Kind { Ldap, Ldaps, Catalog, Local, Kerberos, Kpasswd, Dns, Smb, Rpc, Web, Partner }
+pub enum Kind { Ldap, Ldaps, Catalog, Catalogs, Local, Kerberos, Kpasswd, Dns, Smb, Rpc, Web, Partner }
 
 /// A connection's transport. Exactly one of the three is set.
 pub struct Wire {
@@ -129,7 +129,7 @@ pub fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fail
 
 /// Open every socket and start watching it. The caller closes `l` if this fails.
 priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_path: str) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll } fails { Failure } {
-    let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port), (.Rpc, s.mapper_port), (.Rpc, s.rpc_port)]
+    let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Catalogs, s.gcs_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port), (.Rpc, s.mapper_port), (.Rpc, s.rpc_port)]
     if s.web_services { tcp.push((.Web, s.web_port)) }
     for t in tcp { l.listeners.push(Listener { kind: t.0, fd: listen_on(s.listen, t.1)? }) }
     let udp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port)]
@@ -299,7 +299,7 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
         }
         let session: Option<dc.Session> = match kind {
             .Ldap | .Ldaps => .Some(dc.Session.new(l.core, .Clear, false))
-            .Catalog => .Some(dc.Session.new(l.core, .Clear, true))
+            .Catalog | .Catalogs => .Some(dc.Session.new(l.core, .Clear, true))
             .Local => .Some(dc.Session.new(l.core, .Local, false))
             _ => .None
         }
@@ -320,7 +320,7 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
     let alive = true
     if c.kind is .Partner && c.step is .Connecting { alive = l.partner_connected(mut c) }
     // LDAPS starts its handshake with the first bytes that arrive.
-    if c.kind is .Ldaps && c.wire.stream.is_none() && c.wire.shake.is_none() { alive = start_tls(mut c.wire, server) }
+    if c.kind is .Ldaps | .Catalogs && c.wire.stream.is_none() && c.wire.shake.is_none() { alive = start_tls(mut c.wire, server) }
     if alive && c.wire.shake.is_some() {
         alive = c.shake()
         if alive && c.wire.stream.is_some() && c.kind is .Partner { l.partner_sign_in(mut c) }

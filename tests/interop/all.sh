@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every client suite, each against its own lab, JOBS of them (3) at a time.
-#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles
+#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles ldap
 # DOCKER names the docker command, such as "docker --context colima".
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.." || exit 1
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
 mkdir -p "$root"
-suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles}
+suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles ldap}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
     local script=$1 extra=
@@ -35,6 +35,11 @@ run() { # suite, offset
         tests/interop/replication.sh "$lab" "$root/lab-second"; local b=$?
         tests/interop/lab.sh stop "$lab"
         return $((a + b))
+    fi
+    if [ "$1" = ldap ]; then
+        tests/interop/ldap.sh "$lab" "$2"; local r=$?
+        tests/interop/lab.sh stop "$lab"
+        return $r
     fi
     # The name lets a run that takes too long be removed.
     $docker run --rm --name "bloodwood-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$2" $extra -v "$PWD/tests/interop:/t:ro" bloodwood-interop bash "/t/linux-$script.sh" &

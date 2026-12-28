@@ -19,6 +19,8 @@ pub struct View {
     pub global: bool = false
     /// Values to return at once from one attribute (MaxValRange).
     pub max_values: u64 = 1500
+    /// A range that starts after the last value gives nothing, rather than an error.
+    pub range_ok: bool = false
 }
 
 pub struct SortKey {
@@ -37,6 +39,23 @@ pub struct Query {
     pub limit: u64 = 1000
     /// Continue after a position that an earlier page returned.
     pub after: u64 = 0
+    /// Search the objects that this attribute of the base names, rather than the base itself.
+    pub through: Option<str> = .None
+    /// Return only part of a sorted result, and say where it lies.
+    pub window: Option<Window> = .None
+    /// Stop a sorted result after this many entries, but not between entries that sort the same.
+    pub soft_limit: u64 = 0
+}
+
+/// Part of a sorted result, around a target entry (LDAP_CONTROL_VLVREQUEST).
+pub struct Window {
+    pub before: u64
+    pub after: u64
+    /// Which entry is the target, out of how many the client believes there are.
+    pub offset: u64 = 0
+    pub count: u64 = 0
+    /// Or: the first entry that sorts no earlier than this value.
+    pub from: Option<Vec<u8>> = .None
 }
 
 pub struct Entry {
@@ -51,6 +70,11 @@ pub struct Found {
     pub referrals: Vec<str>
     /// Where the next page starts, or 0 when this was the last.
     pub next: u64
+    /// For a window: the target's place, and how many entries there are.
+    pub position: u64 = 0
+    pub total: u64 = 0
+    /// The soft limit left entries out.
+    pub cut: bool = false
 }
 
 pub fn Dit.search(d: Dit, mut v: Viewer, q: Query) -> Found fails { Fault } {
@@ -64,7 +88,7 @@ pub fn Dit.search(d: Dit, mut v: Viewer, q: Query) -> Found fails { Fault } {
     let node = d.compile(q.filter)
     let ids: Vec<u64> = []
     match q.scope {
-        .Base => ids.push(base)
+        .Base => if q.through is .Some(name) { ids = d.named_by(mut v, base, name) } else { ids.push(base) }
         .One | .Subtree => {
             if d.candidates(node) is .Some(c) {
                 ids = c.clone()
@@ -111,8 +135,33 @@ pub fn Dit.search(d: Dit, mut v: Viewer, q: Query) -> Found fails { Fault } {
         }
         hits.push(id)
     }
+    let position: u64 = 0
+    let total: u64 = 0
+    let cut = false
     if sorted {
-        d.sort_hits(mut v, mut hits, q.sort)?
+        let keys = d.sort_hits(mut v, mut hits, q.sort)?
+        if q.window is .Some(w) {
+            // Entries without a value sort last, or first in reverse. They do not belong in a window.
+            let some: Vec<u64> = []
+            let some_keys: Vec<Vec<u8>> = []
+            for i in 0..hits.len() {
+                if keys[i][0] != 0 { continue }
+                some.push(hits[i])
+                some_keys.push(keys[i].clone())
+            }
+            hits = some
+            keys = some_keys
+            let with = hits.len()
+            total = with
+            position = d.target_of(w, q.sort, keys, with)
+            let from = if position > w.before + 1 { position - 1 - w.before } else { 0 }
+            hits = hits.slice(std.num.min(from, with), std.num.min(std.num.min(position + w.after, from + q.limit), with))
+        } else if q.soft_limit > 0 && keys.len() > q.soft_limit {
+            let end = q.soft_limit
+            while end < keys.len() && keys[end] == keys[q.soft_limit - 1] { end += 1 }
+            cut = end < keys.len()
+            hits.truncate(end)
+        }
         let from: u64 = std.num.min(q.after, hits.len())
         let to = std.num.min(from + q.limit, hits.len())
         if to < hits.len() { next = to }
@@ -128,7 +177,34 @@ pub fn Dit.search(d: Dit, mut v: Viewer, q: Query) -> Found fails { Fault } {
             if head != nc && fold(d.dn(head)).ends_with(",$my_dn") { referrals.push(d.dn(head)) }
         }
     }
-    Found { entries, referrals, next }
+    Found { entries, referrals, next, position, total, cut }
+}
+
+/// The objects that an attribute of `base` names, as far as the caller may read it.
+priv fn Dit.named_by(d: Dit, mut v: Viewer, base: u64, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(o) = d.get(base) else { return out }
+    let .Some(a) = d.schema.attr_id(name) else { return out }
+    if !v.can_read(d, o, a) { return out }
+    for x in d.read_values(mut v, o, a, View { max_values: 1_000_000 }) { if (try d.resolve(bytes_text(x))).ok() is .Some(id) { out.push(id) } }
+    out
+}
+
+/// The place of a window's target, from 1. One past the end when nothing is far enough along.
+priv fn Dit.target_of(d: Dit, w: Window, sort: Vec<SortKey>, keys: Vec<Vec<u8>>, total: u64) -> u64 {
+    if w.from is .Some(value) {
+        let .Some(k) = sort.get_cloned(0) else { return 1 }
+        let .Some(a) = d.schema.attr_id(k.attr) else { return 1 }
+        let want = match_key(d.schema.attr(a).syntax, value)
+        for i in 0..total {
+            let c = std.slice.cmp(keys[i].view_of()[1..], want.view_of())
+            if c is .Equal || (c is .Greater) != k.reverse { return i + 1 }
+        }
+        return total + 1
+    }
+    // The client's count may be out of date, so its offset is a proportion.
+    let p = if w.count == 0 { w.offset } else { total * w.offset / w.count }
+    std.num.max(1, std.num.min(p, total))
 }
 
 /// Whether the caller may know that an object exists: it and each parent must be listable.
@@ -157,8 +233,9 @@ priv fn Dit.collect(d: Dit, base: u64, global: bool, mut out: Vec<u64>) {
     }
 }
 
-priv fn Dit.sort_hits(d: Dit, mut v: Viewer, mut hits: Vec<u64>, keys: Vec<SortKey>) fails { Fault } {
-    if keys.len() == 0 { return }
+/// Put the hits in order, and return the key of each.
+priv fn Dit.sort_hits(d: Dit, mut v: Viewer, mut hits: Vec<u64>, keys: Vec<SortKey>) -> Vec<Vec<u8>> fails { Fault } {
+    if keys.len() == 0 { return [] }
     let key = keys.get_cloned(0) ?? SortKey { attr: "", reverse: false }
     let .Some(attr) = d.schema.attr_id(key.attr) else {
         fail fault(NO_SUCH_ATTRIBUTE, 0x2089, "Cannot sort by unknown attribute '${key.attr}'")
@@ -187,6 +264,7 @@ priv fn Dit.sort_hits(d: Dit, mut v: Viewer, mut hits: Vec<u64>, keys: Vec<SortK
     } }
     hits.clear()
     for r in rows { hits.push(r.1) }
+    rows.map({ r => r.0.clone() })
 }
 
 /// One requested attribute.
@@ -236,7 +314,7 @@ pub fn Dit.show(d: Dit, mut v: Viewer, o: Obj, p: Picks, view: View) -> Entry fa
     let done: Set<u32> = Set.new()
     for pick in p.list {
         if !done.insert(pick.id) { continue }
-        d.show_attr(mut v, o, pick, view, mut attrs)
+        d.show_attr(mut v, o, pick, view, mut attrs)?
     }
     if p.all {
         let ids: Vec<u32> = [A_OBJECT_CLASS, o.rdn_attr, A_DISTINGUISHED_NAME, A_NAME, A_OBJECT_GUID]
@@ -247,13 +325,13 @@ pub fn Dit.show(d: Dit, mut v: Viewer, o: Obj, p: Picks, view: View) -> Entry fa
         for id in ids {
             if !done.insert(id) { continue }
             let label: str = d.schema.attr(id).name.clone()
-            d.show_attr(mut v, o, Pick { id, label, range: .None }, view, mut attrs)
+            d.show_attr(mut v, o, Pick { id, label, range: .None }, view, mut attrs)?
         }
     }
     Entry { id: o.id, dn: d.show_name(o.id, view.extended_dn), attrs }
 }
 
-priv fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut out: Vec<(str, Vec<Vec<u8>>)>) {
+priv fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut out: Vec<(str, Vec<Vec<u8>>)>) fails { Fault } {
     if !v.can_read(d, o, pick.id) { return }
     let values = d.read_values(mut v, o, pick.id, view)
     if values.len() == 0 { return }
@@ -262,7 +340,11 @@ priv fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut
     let span = pick.range
     if span.is_none() && n > view.max_values { span = .Some((0, .None)) }
     if span is .Some(r) {
-        if r.0 >= n { return }
+        if r.0 >= n {
+            let def = d.schema.attr(pick.id)
+            if view.range_ok || !(def.is_forward_link() || def.is_back_link()) { return }
+            fail fault(OPERATIONS_ERROR, 0x57, "'${def.name}' has $n values, so a range cannot start at ${r.0}")
+        }
         let to = n
         if r.1 is .Some(last) { to = std.num.min(n, last + 1) }
         to = std.num.min(to, r.0 + view.max_values)

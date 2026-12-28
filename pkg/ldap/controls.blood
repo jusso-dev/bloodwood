@@ -1,0 +1,114 @@
+/// The values of LDAP controls (MS-ADTS section 3.1.1.3.4.1).
+namespace ldap
+
+/// A virtual list view: a window of a sorted result.
+pub fn decode_vlv(v: [u8]) -> dir.Window fails { Bad } {
+    let r = asn1.Reader.new(v)
+    try {
+        let s = r.open(asn1.SEQ)?
+        let before = s.int(asn1.INT)?
+        let after = s.int(asn1.INT)?
+        let w = dir.Window { before: size(before)?, after: size(after)? }
+        if s.peek() == 0xa0 {
+            let by = s.open(0xa0)?
+            let offset = by.int(asn1.INT)?
+            let count = by.int(asn1.INT)?
+            w.offset = size(offset)?
+            w.count = size(count)?
+        } else {
+            w.from = .Some(s.bytes(0x81)?.to_vec())
+        }
+        w
+    } catch { asn1.Bad { at } => fail Bad { at } }
+}
+
+priv fn size(n: i64) -> u64 fails { asn1.Bad } { if n < 0 || n > 0x7fff_ffff { fail asn1.Bad { at: 0 } } else { n.to_u64() } }
+
+pub fn encode_vlv_result(position: u64, count: u64, code: u32) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    w.int(asn1.INT, position.to_i64())
+    w.int(asn1.INT, count.to_i64())
+    w.int(asn1.ENUM, code.to_i64())
+    w.close(s)
+    w.finish()
+}
+
+/// A sequence that holds one string.
+pub fn decode_string(v: [u8]) -> str fails { Bad } {
+    let r = asn1.Reader.new(v)
+    try {
+        let s = r.open(asn1.SEQ)?
+        s.text(asn1.OCTETS)?
+    } catch { asn1.Bad { at } => fail Bad { at } }
+}
+
+/// A sequence of whole numbers.
+pub fn decode_ints(v: [u8], n: u64) -> Vec<i64> fails { Bad } {
+    let r = asn1.Reader.new(v)
+    let out: Vec<i64> = []
+    try {
+        let s = r.open(asn1.SEQ)?
+        for _i in 0..n { out.push(s.int(asn1.INT)?) }
+    } catch { asn1.Bad { at } => fail Bad { at } }
+    out
+}
+
+/// A sequence that holds one result code.
+pub fn encode_code(code: u32) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    w.int(asn1.ENUM, code.to_i64())
+    w.close(s)
+    w.finish()
+}
+
+/// Pairs of an OID and a value, which search hints and update statistics share.
+pub fn encode_pairs(list: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    for x in list {
+        let one = w.open(asn1.SEQ)
+        w.text(asn1.OCTETS, x.0)
+        w.bytes(asn1.OCTETS, x.1)
+        w.close(one)
+    }
+    w.close(s)
+    w.finish()
+}
+
+pub fn decode_pairs(v: [u8]) -> Vec<(str, Vec<u8>)> fails { Bad } {
+    let r = asn1.Reader.new(v)
+    let out: Vec<(str, Vec<u8>)> = []
+    try {
+        let s = r.open(asn1.SEQ)?
+        while !s.done() {
+            let one = s.open(asn1.SEQ)?
+            let id = one.text(asn1.OCTETS)?
+            out.push((id, one.bytes(asn1.OCTETS)?.to_vec()))
+        }
+    } catch { asn1.Bad { at } => fail Bad { at } }
+    out
+}
+
+test "control values survive the trip, and damaged ones are refused" {
+    let by_offset: Vec<u8> = [0x30, 14, 2, 1, 1, 2, 1, 2, 0xa0, 6, 2, 1, 5, 2, 1, 9]
+    let w = decode_vlv(by_offset)?
+    assert w.before == 1 && w.after == 2 && w.offset == 5 && w.count == 9 && w.from.is_none()
+    let by_value: Vec<u8> = [0x30, 9, 2, 1, 0, 2, 1, 3, 0x81, 1, 'k']
+    assert decode_vlv(by_value)?.from == .Some([0x6bu8].to_vec())
+    let pairs: Vec<(str, Vec<u8>)> = [("1.2.3", [1, 2]), ("4.5", [])]
+    assert decode_pairs(encode_pairs(pairs))? == pairs
+    assert decode_ints([0x30, 6, 2, 1, 3, 2, 1, 7], 2)? == [3i64, 7].to_vec()
+    for good in [by_offset, by_value] {
+        for n in 0..good.len() { assert (try decode_vlv(good.view_of()[..n])).is_err() }
+        for i in 0..good.len() {
+            let b = good.clone()
+            b[i] = b[i] ^ 0x80
+            let _ = try decode_vlv(b)
+            let _ = try decode_pairs(b)
+            let _ = try decode_ints(b, 2)
+            let _ = try decode_string(b)
+        }
+    }
+}

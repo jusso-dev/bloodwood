@@ -232,6 +232,7 @@ priv fn decode_message(d: [u8]) -> Request fails { asn1.Bad } {
                     0 => .Add
                     1 => .Delete
                     2 => .Replace
+                    3 => .Increment
                     _ => fail asn1.Bad { at: 0 }
                 }
                 let part = one.open(asn1.SEQ)?
@@ -327,7 +328,7 @@ pub fn Request.encode(q: Request) -> Vec<u8> {
             let list = w.open(asn1.SEQ)
             for x in mods {
                 let one = w.open(asn1.SEQ)
-                w.int(asn1.ENUM, match x.kind { .Add => 0, .Delete => 1, .Replace => 2 })
+                w.int(asn1.ENUM, match x.kind { .Add => 0, .Delete => 1, .Replace => 2, .Increment => 3 })
                 write_attr(mut w, x)
                 w.close(one)
             }

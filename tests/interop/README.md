@@ -47,6 +47,8 @@ The `roles` suite runs two servers of one domain and moves the operations master
 between them. It stops and restarts them on the way, so it needs the host as well as the
 container (`roles.sh`).
 
+The `ldap` suite runs OpenLDAP's tools on the host, without a container (`ldap.sh`).
+
 The `web` suite needs a client built on Microsoft's WCF libraries for .NET. Build it
 once with `tests/interop/adws/build.sh`, which needs the .NET 10 SDK. It is a test tool,
 and the only thing here that is not Blood, shell or Python.

@@ -25,7 +25,7 @@ Everything here has been used by software that Bloodwood did not write.
 |---|---|
 | Domain join and machine accounts | Windows Server 2025, `adcli`, Samba `net ads join` |
 | User and group lookup, sign-in through PAM | SSSD (`ad` provider) |
-| LDAP search, add, change, rename, delete, paging, sorting | OpenLDAP tools |
+| LDAP search, add, change, rename, delete, paging, sorting, list views | OpenLDAP tools |
 | LDAPS and StartTLS (TLS 1.3) | OpenLDAP, OpenSSL |
 | Signed and encrypted LDAP with Kerberos (GSSAPI, SPNEGO) | OpenLDAP, `adcli`, SSSD, Impacket |
 | Kerberos tickets with AES-256 and AES-128 | MIT Kerberos, macOS Heimdal |

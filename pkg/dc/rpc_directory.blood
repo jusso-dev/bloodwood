@@ -7,7 +7,7 @@ priv const F_DN: u32 = 1
 priv const F_NT4: u32 = 2
 priv const F_DISPLAY: u32 = 3
 priv const F_GUID: u32 = 6
-priv const F_CANONICAL: u32 = 7
+pub const F_CANONICAL: u32 = 7
 priv const F_UPN: u32 = 8
 priv const F_CANONICAL_EX: u32 = 9
 priv const F_SPN: u32 = 10
@@ -26,7 +26,7 @@ priv fn canonical_ex(name: str) -> str {
 }
 
 /// The object a name stands for.
-priv fn Core.named_object(c: Core, format: u32, name: str) -> Option<u64> {
+pub fn Core.named_object(c: Core, format: u32, name: str) -> Option<u64> {
     let d = c.dit
     match format {
         F_DN => if name.contains("=") { (try d.resolve(name)).ok() } else { .None }

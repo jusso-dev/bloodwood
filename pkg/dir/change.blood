@@ -2,7 +2,7 @@
 namespace dir
 
 @derive(Copy, Eq)
-pub enum ModKind { Add, Delete, Replace }
+pub enum ModKind { Add, Delete, Replace, Increment }
 
 pub struct Mod {
     pub kind: ModKind
@@ -17,6 +17,10 @@ pub struct How {
     pub tree_delete: bool = false
     pub show_deleted: bool = false
     pub sd_flags: Option<u32> = .None
+    /// Hold a password reset to the history and age rules, which otherwise bind only users.
+    pub all_rules: bool = false
+    /// The owner of a new object.
+    pub owner: Option<sec.Sid> = .None
     /// The connection is encrypted, so it may carry a password.
     pub is_private: bool = false
     pub legacy: Legacy = Legacy {}
@@ -382,6 +386,10 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
     }
     let sd = d.new_descriptor(v, parent_id, cls, given)
     if by_quota { sd.owner = .Some(d.sid_realm().domain.child(512)) }
+    if how.owner is .Some(s) {
+        if !v.is_admin() && !v.token.has(s) { fail fault(CONSTRAINT, 0x51b, "You may only make yourself the owner") }
+        sd.owner = .Some(s.clone())
+    }
     o.sd = d.intern(sd)
     d.touch(mut o)
     d.check_unique(o)?
@@ -539,6 +547,7 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
         let base = m.attr.split(";")[0].clone()
         let .Some(a) = d.schema.attr_id(base) else { fail fault(NO_SUCH_ATTRIBUTE, 0x57, "Unknown attribute '${m.attr}'") }
         let ad: AttrDef = d.schema.attr(a).to_owned()
+        if m.kind is .Increment && !(ad.syntax is .Int | .Enumeration | .LargeInt) { fail fault(CONSTRAINT, 0x57, "'${ad.name}' is not a number") }
         if a == A_NT_SECURITY_DESCRIPTOR {
             d.change_descriptor(v, mut o, m, how)?
             sd_changed = true
@@ -549,7 +558,7 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
             if m.kind is .Replace {
                 if !v.may(d, before, sec.CONTROL_ACCESS, [guid_of(R_RESET_PASSWORD)]) { fail denied("you may not reset this password") }
                 let p = d.password_from(a, m.values, how)?
-                d.check_password(o, p, .Reset)?
+                d.check_password(o, p, if how.all_rules { .Change } else { .Reset })?
                 d.set_password(mut o, p, how.legacy)?
                 continue
             }
@@ -642,6 +651,18 @@ priv fn Dit.apply(d: Dit, mut o: Obj, a: u32, ad: AttrDef, m: Mod, how: How) fai
     }
     match m.kind {
         .Replace => have = move given
+        // RFC 4525: add a number to every value.
+        .Increment => {
+            if !(ad.syntax is .Int | .Enumeration | .LargeInt) || m.values.len() != 1 { fail fault(CONSTRAINT, 0x57, "'${ad.name}' cannot be incremented like this") }
+            if have.is_empty() { fail fault(NO_SUCH_ATTRIBUTE, 0x2080, "'${ad.name}' has no value to increment") }
+            let by = parse_i64(m.values[0]) ?? 0
+            let next: Vec<Vec<u8>> = []
+            for x in have {
+                let sum = (parse_i64(x) ?? 0).checked_add(by) ?? fail out_of_range(ad)
+                next.push(d.store_value(a, i64_bytes(sum))?)
+            }
+            have = move next
+        }
         .Add => {
             if given.len() == 0 { fail fault(CONSTRAINT, 0x57, "'${ad.name}' has no value to add") }
             for x in given {
