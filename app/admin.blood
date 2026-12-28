@@ -1,0 +1,664 @@
+/// Admin commands. Each one is an LDAP request to the running server.
+namespace bloodwood
+
+/// Command line words: positions, and `--name value` options.
+pub struct Args {
+    pub words: Vec<str>
+    priv options: Map<str, str>
+}
+
+/// Options that stand alone.
+priv const SWITCHES: [str; 3] = ["disabled", "distribution", "help"]
+
+pub fn Args.parse(list: Vec<str>) -> Args fails { Failure } {
+    let a = Args { words: [], options: Map.new() }
+    let i: u64 = 0
+    while i < list.len() {
+        let w = list[i].clone()
+        i += 1
+        if !w.starts_with("--") {
+            a.words.push(w)
+            continue
+        }
+        let name = w[2..].clone()
+        if SWITCHES.any({ s => s == name }) {
+            a.options.insert(name, "yes")
+            continue
+        }
+        if i >= list.len() { fail failure("--$name needs a value") }
+        a.options.insert(name, list[i].clone())
+        i += 1
+    }
+    a
+}
+
+pub fn Args.option(a: Args, name: str) -> Option<str> { a.options.get_cloned_str(name) }
+
+pub fn Args.word(a: Args, i: u64, what: str) -> str fails { Failure } {
+    let .Some(w) = a.words.get_cloned(i) else { fail failure("Missing $what") }
+    w
+}
+
+pub fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(dir.text_bytes("$line\n")) }
+
+/// The first line of standard input, for passwords. They never go on the command line, where other
+/// users of the machine could see them.
+pub fn read_password() -> str needs { std.sys.Stdio } fails { Failure } {
+    let all = std.sys.Stdio.read_all_bytes(4096) catch { _ => fail failure("Cannot read the password from standard input") }
+    let text = all.to_str() catch { _ => fail failure("The password is not valid UTF-8") }
+    let end = text.find("\n") ?? text.len()
+    let line: str = text[..end].clone()
+    if line.ends_with("\r") { line = line[..line.len() - 1].clone() }
+    if line.is_empty() { fail failure("Give the password on standard input") }
+    line
+}
+
+priv fn equal(attr: str, value: str) -> dir.Filter { .Equal { attr: attr.clone(), value: dir.text_bytes(value) } }
+
+priv fn replace(attr: str, value: str) -> dir.Mod {
+    dir.Mod { kind: .Replace, attr: attr.clone(), values: if value.is_empty() { [] } else { [dir.text_bytes(value)] } }
+}
+
+/// The names every command needs, read from the root DSE.
+priv struct Place {
+    base: str
+    config: str
+}
+
+priv fn Client.place(mut c: Client) -> Place needs { std.sys.Net } fails { Failure } {
+    let r = c.find("", 0, .Present("objectClass"), ["defaultNamingContext", "configurationNamingContext"], [])?
+    if r.len() != 1 { fail failure("The server gave no root entry") }
+    Place { base: r[0].text("defaultNamingContext"), config: r[0].text("configurationNamingContext") }
+}
+
+/// Find one account by name, SID or distinguished name.
+priv fn Client.account(mut c: Client, p: Place, name: str, attrs: Vec<str>) -> Row needs { std.sys.Net } fails { Failure } {
+    let found = if name.contains("=") {
+        c.find(name, 0, .Present("objectClass"), attrs, [])?
+    } else {
+        c.find(p.base, 2, .Or([equal("sAMAccountName", name), equal("sAMAccountName", "$name$$"), equal("userPrincipalName", name)]), attrs, [])?
+    }
+    if found.len() == 0 { fail failure("There is no account called '$name'") }
+    if found.len() > 1 { fail failure("'$name' matches ${found.len()} accounts. Use the distinguished name") }
+    found[0].clone()
+}
+
+priv fn Client.modify(mut c: Client, dn: str, mods: Vec<dir.Mod>) needs { std.sys.Net } fails { Failure } {
+    c.call(.Modify { dn: dn.clone(), mods: mods.clone() }, [])?
+}
+
+priv fn quoted(password: str) -> Vec<u8> { crypt.utf16le("\"$password\"") }
+
+/// Run an admin command. Returns false when the command is not one of these.
+pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let p = c.place()?
+    let noun = a.word(0, "a command")?
+    let verb: str = a.words.get_cloned(1) ?? "list"
+    match noun {
+        "user" => c.users(p, verb, a)?
+        "group" => c.groups(p, verb, a)?
+        "computer" => c.computers(p, verb, a)?
+        "ou" => c.units(p, verb, a)?
+        "policy" => c.policy(p, verb, a)?
+        "pso" => c.password_objects(p, verb, a)?
+        "site" => c.sites(p, verb, a)?
+        "subnet" => c.subnets(p, verb, a)?
+        "dns" => c.names(p, verb, a)?
+        "spn" => c.service_names(p, verb, a)?
+        "trash" => c.trash(p, verb, a)?
+        "feature" => {
+            if verb != "enable" || a.word(2, "a feature name")? != "recycle-bin" { fail failure("Use: feature enable recycle-bin") }
+            c.modify("", [replace("enableOptionalFeature", "CN=Partitions,${p.config}:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")])?
+            say("The Recycle Bin is on. It cannot be turned off again.")
+        }
+        "keytab" => c.keytab(p, a)?
+        "search" => {
+            let f = ldap.parse_filter(a.word(1, "a filter")?) catch { _ => fail failure("The filter is not valid") }
+            let attrs: Vec<str> = a.words.slice(2, std.num.max(2, a.words.len()))
+            let rows = c.find(a.option("base") ?? p.base, 2, f, attrs, [])?
+            for r in rows { show_row(r) }
+            say("# ${rows.len()} entries")
+        }
+        "set" => {
+            let dn = a.word(1, "a distinguished name")?
+            let mods: Vec<dir.Mod> = []
+            for i in 2..a.words.len() { mods.push(assignment(a.words[i])?) }
+            if mods.len() == 0 { fail failure("Give at least one attribute=value") }
+            c.modify(dn, mods)?
+            say("Changed $dn")
+        }
+        "delete" => {
+            let dn = a.word(1, "a distinguished name")?
+            c.call(.Delete { dn: dn.clone() }, [])?
+            say("Deleted $dn")
+        }
+        _ => return false
+    }
+    true
+}
+
+/// `attribute=value`, or `attribute=` to clear it.
+priv fn assignment(s: str) -> dir.Mod fails { Failure } {
+    let eq = s.find("=") catch { _ => fail failure("'$s' is not attribute=value") }
+    replace(s[..eq].clone(), s[eq + 1..].clone())
+}
+
+/// Print an entry the way LDIF does, with binary values in readable forms where there is one.
+priv fn show_row(r: Row) needs { std.sys.Stdio } {
+    say("dn: ${r.dn}")
+    for x in r.attrs {
+        for v in x.1 { say("${x.0}: ${readable_value(x.0, v)}") }
+    }
+    say("")
+}
+
+priv fn readable_value(name: str, v: Vec<u8>) -> str {
+    match dir.fold(name) {
+        "objectsid" | "sidhistory" | "tokengroups" | "ms-ds-creatorsid" => if (try sec.Sid.from_bytes(v)).ok() is .Some(s) { return s.text() }
+        "objectguid" | "invocationid" | "schemaidguid" | "parentguid" => if (try sec.Guid.from_bytes(v)).ok() is .Some(g) { return g.text() }
+        "dnsrecord" => if (try dns.Stored.decode(v)).ok() is .Some(d) { return record_text(d) }
+        _ => {}
+    }
+    for b in v { if b < 0x20 && b != '\n' && b != '\t' { return "0x${std.enc.hex_str(v)}" } }
+    std.text.from_utf8_slice(v) catch { _ => "0x${std.enc.hex_str(v)}" }
+}
+
+/// A FILETIME as a date, or a word for the special values.
+priv fn when(ft: i64) -> str {
+    if ft == 0 { return "never" }
+    if ft == dir.NEVER { return "never" }
+    std.time.format_rfc3339(std.time.Timestamp { ns: dir.from_filetime(ft) * 1_000_000_000 })
+}
+
+priv const USER_ATTRS: [str; 14] = ["sAMAccountName", "displayName", "userPrincipalName", "description", "userAccountControl", "msDS-User-Account-Control-Computed",
+    "pwdLastSet", "msDS-UserPasswordExpiryTimeComputed", "lastLogon", "badPwdCount", "accountExpires", "memberOf", "msDS-ResultantPSO", "objectSid"]
+
+priv fn Client.users(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    match verb {
+        "list" => {
+            let people = dir.Filter.And([equal("objectCategory", "person"), equal("objectClass", "user")])
+            for r in c.find(p.base, 2, people, ["sAMAccountName", "displayName", "userAccountControl"], [])? {
+                let off: str = if r.int("userAccountControl") & dir.UAC_DISABLED != 0 { "  (disabled)" } else { "" }
+                say("${r.text("sAMAccountName")}\t${r.text("displayName")}$off")
+            }
+        }
+        "show" => {
+            let r = c.account(p, a.word(2, "a user name")?, dir.const_strs(USER_ATTRS))?
+            say(r.dn)
+            say("  account          ${r.text("sAMAccountName")}")
+            say("  display name     ${r.text("displayName")}")
+            say("  principal name   ${r.text("userPrincipalName")}")
+            let uac = r.int("userAccountControl")
+            let now = r.int("msDS-User-Account-Control-Computed")
+            say("  enabled          ${if uac & dir.UAC_DISABLED == 0 { "yes" } else { "no" }}")
+            say("  locked           ${if now & dir.UAC_LOCKOUT != 0 { "yes" } else { "no" }}")
+            say("  password set     ${when(r.int("pwdLastSet"))}")
+            say("  password expires ${when(r.int("msDS-UserPasswordExpiryTimeComputed"))}")
+            say("  account expires  ${when(r.int("accountExpires"))}")
+            say("  last sign-in     ${when(r.int("lastLogon"))}")
+            say("  wrong passwords  ${r.int("badPwdCount")}")
+            say("  password policy  ${if r.text("msDS-ResultantPSO").is_empty() { "domain" } else { r.text("msDS-ResultantPSO") }}")
+            for g in r.values("memberOf") { say("  member of        ${dir.bytes_text(g)}") }
+        }
+        "add" => {
+            let name = a.word(2, "a user name")?
+            let password = read_password()?
+            let place = a.option("ou") ?? "CN=Users,${p.base}"
+            let full = a.option("name") ?? name
+            let dn = "CN=${dir.escape_rdn(full)},$place"
+            let attrs: Vec<dir.Mod> = [dir.put("objectClass", "user"), dir.put("sAMAccountName", name), dir.put_bytes("unicodePwd", quoted(password)),
+                dir.put("userAccountControl", if a.option("disabled").is_some() { "514" } else { "512" }), dir.put("displayName", full)]
+            attrs.push(dir.put("userPrincipalName", a.option("upn") ?? "$name@${dir.dn_to_dns(p.base)}"))
+            if a.option("mail") is .Some(m) { attrs.push(dir.put("mail", m)) }
+            if a.option("description") is .Some(d) { attrs.push(dir.put("description", d)) }
+            c.call(.Add { dn: dn.clone(), attrs }, [])?
+            say("Created $dn")
+        }
+        "password" => {
+            let r = c.account(p, a.word(2, "a user name")?, ["sAMAccountName"])?
+            c.modify(r.dn, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [quoted(read_password()?)] }])?
+            say("Password set for ${r.text("sAMAccountName")}")
+        }
+        "must-change" => c.user_change(p, a, [replace("pwdLastSet", "0")], "must change password at next sign-in")?
+        "unlock" => c.user_change(p, a, [replace("lockoutTime", "0")], "unlocked")?
+        "enable" => c.user_flags(p, a, 0, dir.UAC_DISABLED, "enabled")?
+        "disable" => c.user_flags(p, a, dir.UAC_DISABLED, 0, "disabled")?
+        "flag" => {
+            // Every flag an administrator can toggle, by its name in Active Directory tools.
+            let flag: str = a.word(3, "a flag name")?
+            let bit: i64 = match flag {
+                "password-never-expires" => dir.UAC_NEVER_EXPIRES
+                "password-not-required" => dir.UAC_NO_PASSWORD
+                "smartcard-required" => dir.UAC_SMARTCARD
+                "sensitive-not-delegated" => dir.UAC_NOT_DELEGATED
+                "no-preauth" => dir.UAC_NO_PREAUTH
+                "trusted-for-delegation" => dir.UAC_DELEGATE
+                "trusted-to-auth-for-delegation" => dir.UAC_PROTOCOL_TRANSITION
+                "no-auth-data" => dir.UAC_NO_AUTH_DATA
+                _ => fail failure("Unknown flag '$flag'")
+            }
+            match a.word(4, "on or off")? {
+                "on" => c.user_flags(p, a, bit, 0, "$flag on")?
+                "off" => c.user_flags(p, a, 0, bit, "$flag off")?
+                _ => fail failure("Use on or off")
+            }
+        }
+        "set" => {
+            let r = c.account(p, a.word(2, "a user name")?, ["sAMAccountName"])?
+            let mods: Vec<dir.Mod> = []
+            for i in 3..a.words.len() { mods.push(assignment(a.words[i])?) }
+            if mods.len() == 0 { fail failure("Give at least one attribute=value") }
+            c.modify(r.dn, mods)?
+            say("Changed ${r.text("sAMAccountName")}")
+        }
+        "delete" => {
+            let r = c.account(p, a.word(2, "a user name")?, ["sAMAccountName"])?
+            c.call(.Delete { dn: r.dn.clone() }, [])?
+            say("Deleted ${r.dn}")
+        }
+        _ => fail failure("Unknown command 'user $verb'")
+    }
+}
+
+priv fn Client.user_change(mut c: Client, p: Place, a: Args, mods: Vec<dir.Mod>, what: str) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let r = c.account(p, a.word(2, "a user name")?, ["sAMAccountName"])?
+    c.modify(r.dn, mods)?
+    say("${r.text("sAMAccountName")}: $what")
+}
+
+priv fn Client.user_flags(mut c: Client, p: Place, a: Args, on: i64, off: i64, what: str) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let r = c.account(p, a.word(2, "a user name")?, ["sAMAccountName", "userAccountControl"])?
+    let next = (r.int("userAccountControl") | on) & ~off
+    c.modify(r.dn, [replace("userAccountControl", "$next")])?
+    say("${r.text("sAMAccountName")}: $what")
+}
+
+priv fn Client.groups(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    match verb {
+        "list" => for r in c.find(p.base, 2, equal("objectCategory", "group"), ["sAMAccountName", "description"], [])? { say("${r.text("sAMAccountName")}\t${r.text("description")}") }
+        "show" => {
+            let r = c.account(p, a.word(2, "a group name")?, ["groupType", "member", "memberOf"])?
+            let t = r.int("groupType")
+            let scope: str = if t & dir.GROUP_GLOBAL != 0 { "global" } else if t & dir.GROUP_UNIVERSAL != 0 { "universal" } else { "domain local" }
+            say(r.dn)
+            say("  scope      $scope ${if t < 0 { "security" } else { "distribution" }} group")
+            for m in r.values("member") { say("  member     ${dir.bytes_text(m)}") }
+            for m in r.values("memberOf") { say("  member of  ${dir.bytes_text(m)}") }
+        }
+        "add" => {
+            let name = a.word(2, "a group name")?
+            let scope: i64 = match a.option("scope") ?? "global" {
+                "global" => dir.GROUP_GLOBAL
+                "local" => dir.GROUP_LOCAL
+                "universal" => dir.GROUP_UNIVERSAL
+                _ => fail failure("--scope takes global, local or universal")
+            }
+            if a.option("distribution").is_none() { scope = scope | dir.GROUP_SECURITY }
+            let dn = "CN=${dir.escape_rdn(name)},${a.option("ou") ?? "CN=Users,${p.base}"}"
+            let attrs: Vec<dir.Mod> = [dir.put("objectClass", "group"), dir.put("sAMAccountName", name), dir.put("groupType", "$scope")]
+            if a.option("description") is .Some(d) { attrs.push(dir.put("description", d)) }
+            c.call(.Add { dn: dn.clone(), attrs }, [])?
+            say("Created $dn")
+        }
+        "add-member" | "remove-member" => {
+            let g = c.account(p, a.word(2, "a group name")?, ["sAMAccountName"])?
+            let m = c.account(p, a.word(3, "a member name")?, ["sAMAccountName"])?
+            let kind: dir.ModKind = if verb == "add-member" { .Add } else { .Delete }
+            c.modify(g.dn, [dir.Mod { kind, attr: "member", values: [dir.text_bytes(m.dn)] }])?
+            say("${if verb == "add-member" { "Added" } else { "Removed" }} ${m.text("sAMAccountName")}")
+        }
+        "delete" => {
+            let r = c.account(p, a.word(2, "a group name")?, ["sAMAccountName"])?
+            c.call(.Delete { dn: r.dn.clone() }, [])?
+            say("Deleted ${r.dn}")
+        }
+        _ => fail failure("Unknown command 'group $verb'")
+    }
+}
+
+priv fn Client.computers(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    match verb {
+        "list" => for r in c.find(p.base, 2, equal("objectCategory", "computer"), ["sAMAccountName", "dNSHostName", "operatingSystem"], [])? {
+            say("${r.text("sAMAccountName")}\t${r.text("dNSHostName")}\t${r.text("operatingSystem")}")
+        }
+        "add" => {
+            let name = a.word(2, "a computer name")?
+            let dn = "CN=${dir.escape_rdn(std.text.upper(name))},${a.option("ou") ?? "CN=Computers,${p.base}"}"
+            let host = "${dir.fold(name)}.${dir.dn_to_dns(p.base)}"
+            c.call(.Add { dn: dn.clone(), attrs: [dir.put("objectClass", "computer"), dir.put("sAMAccountName", "${std.text.upper(name)}$$"),
+                dir.put("userAccountControl", "4128"), dir.put("dNSHostName", host), dir.put_all("servicePrincipalName", ["HOST/$host", "HOST/${std.text.upper(name)}"])] }, [])?
+            say("Created $dn")
+        }
+        "delete" => {
+            let r = c.account(p, a.word(2, "a computer name")?, ["sAMAccountName"])?
+            c.call(.Delete { dn: r.dn.clone() }, [ldap.Control { oid: "1.2.840.113556.1.4.805", critical: true }])?
+            say("Deleted ${r.dn}")
+        }
+        _ => fail failure("Unknown command 'computer $verb'")
+    }
+}
+
+priv fn Client.units(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    match verb {
+        "list" => for r in c.find(p.base, 2, equal("objectClass", "organizationalUnit"), ["description"], [])? { say("${r.dn}\t${r.text("description")}") }
+        "add" => {
+            let name = a.word(2, "a name or distinguished name")?
+            let dn = if name.contains("=") { name } else { "OU=${dir.escape_rdn(name)},${a.option("in") ?? p.base}" }
+            c.call(.Add { dn: dn.clone(), attrs: [dir.put("objectClass", "organizationalUnit")] }, [])?
+            say("Created $dn")
+        }
+        "delete" => {
+            let dn = a.word(2, "a distinguished name")?
+            c.call(.Delete { dn: dn.clone() }, [])?
+            say("Deleted $dn")
+        }
+        _ => fail failure("Unknown command 'ou $verb'")
+    }
+}
+
+/// Domain password and lockout settings: name on the command line, attribute, and unit.
+priv const POLICY: [(str, str, str); 10] = [
+    ("min-length", "minPwdLength", ""), ("history", "pwdHistoryLength", ""), ("complexity", "pwdProperties", "bit"),
+    ("max-age", "maxPwdAge", "days"), ("min-age", "minPwdAge", "days"), ("lockout-threshold", "lockoutThreshold", ""),
+    ("lockout-duration", "lockoutDuration", "minutes"), ("lockout-window", "lockOutObservationWindow", "minutes"),
+    ("machine-quota", "ms-DS-MachineAccountQuota", ""), ("functional-level", "msDS-Behavior-Version", ""),
+]
+
+/// Matching attributes on a password settings object.
+priv const PSO: [(str, str, str); 9] = [
+    ("precedence", "msDS-PasswordSettingsPrecedence", ""), ("min-length", "msDS-MinimumPasswordLength", ""), ("history", "msDS-PasswordHistoryLength", ""),
+    ("complexity", "msDS-PasswordComplexityEnabled", "bool"), ("max-age", "msDS-MaximumPasswordAge", "days"), ("min-age", "msDS-MinimumPasswordAge", "days"),
+    ("lockout-threshold", "msDS-LockoutThreshold", ""), ("lockout-duration", "msDS-LockoutDuration", "minutes"), ("lockout-window", "msDS-LockoutObservationWindow", "minutes"),
+]
+
+/// `45` days or `none` to the stored negative interval.
+priv fn stored_age(value: str, unit: str) -> str fails { Failure } {
+    if value == "none" { return "${std.i64.MIN}" }
+    let n = dir.parse_i64(dir.text_bytes(value)) ?? -1
+    if n < 0 || n > 100000 { fail failure("'$value' is not a number of $unit") }
+    "${-(n * (if unit == "days" { 86400 } else { 60 }) * dir.TICKS)}"
+}
+
+priv fn shown_age(v: i64, unit: str) -> str {
+    if v == std.i64.MIN { return "none" }
+    "${-v / dir.TICKS / (if unit == "days" { 86400 } else { 60 })} $unit"
+}
+
+priv fn setting_value(row: (str, str, str), value: str) -> str fails { Failure } {
+    match row.2 {
+        "days" | "minutes" => stored_age(value, row.2)?
+        "bit" => if value == "on" { "1" } else if value == "off" { "0" } else { fail failure("complexity takes on or off") }
+        "bool" => if value == "on" { "TRUE" } else if value == "off" { "FALSE" } else { fail failure("complexity takes on or off") }
+        _ => value.clone()
+    }
+}
+
+priv fn show_setting(row: (str, str, str), r: Row) needs { std.sys.Stdio } {
+    let text: str = match row.2 {
+        "days" | "minutes" => shown_age(r.int(row.1), row.2)
+        "bit" => if r.int(row.1) & 1 != 0 { "on" } else { "off" }
+        "bool" => if r.text(row.1) == "TRUE" { "on" } else { "off" }
+        _ => r.text(row.1)
+    }
+    say("  ${row.0} = $text")
+}
+
+priv fn Client.policy(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    if verb == "set" {
+        let mods: Vec<dir.Mod> = []
+        for i in 2..a.words.len() {
+            let eq = a.words[i].find("=") catch { _ => fail failure("Use name=value") }
+            let name = a.words[i][..eq].clone()
+            let value = a.words[i][eq + 1..].clone()
+            let known = false
+            for row in POLICY {
+                if row.0 != name { continue }
+                known = true
+                mods.push(replace(row.1, setting_value(row, value)?))
+            }
+            if !known { fail failure("Unknown setting '$name'") }
+        }
+        if mods.len() == 0 { fail failure("Give at least one name=value") }
+        c.modify(p.base, mods)?
+    } else if verb != "list" && verb != "show" {
+        fail failure("Unknown command 'policy $verb'")
+    }
+    let r = c.find(p.base, 0, .Present("objectClass"), ["*"], [])?
+    say("Policy for ${dir.dn_to_dns(p.base)}")
+    for row in POLICY { show_setting(row, r[0]) }
+}
+
+priv fn Client.password_objects(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let home = "CN=Password Settings Container,CN=System,${p.base}"
+    match verb {
+        "list" => for r in c.find(home, 1, .Present("cn"), ["*"], [])? {
+            say(r.text("cn"))
+            for row in PSO { show_setting(row, r) }
+            for t in r.values("msDS-PSOAppliesTo") { say("  applies to ${dir.bytes_text(t)}") }
+        }
+        "add" => {
+            let name = a.word(2, "a name")?
+            let attrs: Vec<dir.Mod> = [dir.put("objectClass", "msDS-PasswordSettings"), dir.put("msDS-PasswordReversibleEncryptionEnabled", "FALSE")]
+            let start: Vec<(str, str)> = [("precedence", "10"), ("min-length", "14"), ("history", "24"), ("complexity", "on"), ("max-age", "none"), ("min-age", "1"),
+                ("lockout-threshold", "10"), ("lockout-duration", "15"), ("lockout-window", "15")]
+            for d in start {
+                for row in PSO { if row.0 == d.0 { attrs.push(dir.put(row.1, setting_value(row, a.option(d.0) ?? d.1)?)) } }
+            }
+            c.call(.Add { dn: "CN=${dir.escape_rdn(name)},$home", attrs }, [])?
+            say("Created $name")
+        }
+        "apply" | "unapply" => {
+            let who = c.account(p, a.word(3, "a user or group")?, ["sAMAccountName"])?
+            let kind: dir.ModKind = if verb == "apply" { .Add } else { .Delete }
+            c.modify("CN=${dir.escape_rdn(a.word(2, "a policy name")?)},$home", [dir.Mod { kind, attr: "msDS-PSOAppliesTo", values: [dir.text_bytes(who.dn)] }])?
+            say("Done")
+        }
+        "delete" => {
+            c.call(.Delete { dn: "CN=${dir.escape_rdn(a.word(2, "a policy name")?)},$home" }, [])?
+            say("Deleted")
+        }
+        _ => fail failure("Unknown command 'pso $verb'")
+    }
+}
+
+priv fn Client.sites(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let home = "CN=Sites,${p.config}"
+    match verb {
+        "list" => for r in c.find(home, 1, equal("objectClass", "site"), ["cn"], [])? { say(r.text("cn")) }
+        "add" => {
+            let dn = "CN=${dir.escape_rdn(a.word(2, "a site name")?)},$home"
+            c.call(.Add { dn: dn.clone(), attrs: [dir.put("objectClass", "site")] }, [])?
+            c.call(.Add { dn: "CN=Servers,$dn", attrs: [dir.put("objectClass", "serversContainer")] }, [])?
+            c.call(.Add { dn: "CN=NTDS Site Settings,$dn", attrs: [dir.put("objectClass", "nTDSSiteSettings")] }, [])?
+            say("Created $dn")
+        }
+        _ => fail failure("Unknown command 'site $verb'")
+    }
+}
+
+priv fn Client.subnets(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let home = "CN=Subnets,CN=Sites,${p.config}"
+    match verb {
+        "list" => for r in c.find(home, 1, .Present("cn"), ["cn", "siteObject"], [])? { say("${r.text("cn")}\t${r.text("siteObject")}") }
+        "add" => {
+            let site = "CN=${dir.escape_rdn(a.word(3, "a site name")?)},CN=Sites,${p.config}"
+            c.call(.Add { dn: "CN=${dir.escape_rdn(a.word(2, "a subnet such as 10.1.0.0/16")?)},$home", attrs: [dir.put("objectClass", "subnet"), dir.put("siteObject", site)] }, [])?
+            say("Created")
+        }
+        "delete" => {
+            c.call(.Delete { dn: "CN=${dir.escape_rdn(a.word(2, "a subnet")?)},$home" }, [])?
+            say("Deleted")
+        }
+        _ => fail failure("Unknown command 'subnet $verb'")
+    }
+}
+
+priv fn record_text(s: dns.Stored) -> str {
+    let kind: str = match s.kind { 1 => "A", 2 => "NS", 5 => "CNAME", 6 => "SOA", 12 => "PTR", 15 => "MX", 16 => "TXT", 28 => "AAAA", 33 => "SRV", _ => "TYPE${s.kind}" }
+    let data: str = match s.data {
+        .A(ip) => "${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}"
+        .Aaaa(ip) => std.sys.IpAddr.V6(std.sys.Ipv6Addr.from_octets(ip)).text()
+        .Name(n) => n.clone()
+        .Srv { priority, weight, port, target } => "$priority $weight $port $target"
+        .Mx { preference, exchange } => "$preference $exchange"
+        .Soa { primary, mailbox, serial, .. } => "$primary $mailbox $serial"
+        .Txt(parts) => std.text.join(parts.map({ x => "\"${dir.bytes_text(x)}\"" }), " ")
+        .Raw(b) => std.enc.hex_str(b)
+    }
+    "$kind\t${s.ttl}\t$data"
+}
+
+/// The zone objects this server has, with the partition each one is in.
+priv fn Client.zone_dn(mut c: Client, p: Place, zone: str) -> str needs { std.sys.Net } fails { Failure } {
+    for part in ["DomainDnsZones", "ForestDnsZones"] {
+        for r in c.find("CN=MicrosoftDNS,DC=$part,${p.base}", 1, .Present("dc"), ["dc"], [])? { if dir.fold(r.text("dc")) == dir.fold(zone) { return r.dn.clone() } }
+    }
+    fail failure("There is no zone called '$zone'")
+}
+
+priv fn Client.names(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    match verb {
+        "zones" => for part in ["DomainDnsZones", "ForestDnsZones"] {
+            for r in c.find("CN=MicrosoftDNS,DC=$part,${p.base}", 1, .Present("dc"), ["dc"], [])? { say(r.text("dc")) }
+        }
+        "list" => {
+            let zone = c.zone_dn(p, a.words.get_cloned(2) ?? dir.dn_to_dns(p.base))?
+            for r in c.find(zone, 1, .Present("dc"), ["dc", "dnsRecord"], [])? {
+                for v in r.values("dnsRecord") { if (try dns.Stored.decode(v)).ok() is .Some(s) { say("${r.text("dc")}\t${record_text(s)}") } }
+            }
+        }
+        "add-zone" => {
+            let name = dir.fold(a.word(2, "a zone name")?)
+            let zone = "DC=$name,CN=MicrosoftDNS,DC=DomainDnsZones,${p.base}"
+            let r = c.find("", 0, .Present("objectClass"), ["dnsHostName"], [])?
+            let host = r[0].text("dnsHostName")
+            c.call(.Add { dn: zone.clone(), attrs: [dir.put("objectClass", "dnsZone")] }, [])?
+            let soa = dns.Stored { kind: dns.T_SOA, serial: 1, ttl: 3600, hours: 0, data: .Soa { primary: host.clone(), mailbox: "hostmaster.$name", serial: 1, refresh: 900, retry: 600, expire: 86400, minimum: 3600 } }
+            let ns = dns.Stored { kind: dns.T_NS, serial: 1, ttl: 3600, hours: 0, data: .Name(host) }
+            c.call(.Add { dn: "DC=@,$zone", attrs: [dir.put("objectClass", "dnsNode"), dir.Mod { kind: .Add, attr: "dnsRecord", values: [soa.encode(), ns.encode()] }] }, [])?
+            say("Created $name")
+        }
+        "add" | "remove" => {
+            let zone_name = dir.fold(a.word(2, "a zone")?)
+            let zone = c.zone_dn(p, zone_name)?
+            let name = dir.fold(a.word(3, "a name")?)
+            let kind = a.word(4, "a record type")?
+            let value = a.word(5, "record data")?
+            let raw = dns.Stored { kind: dns.kind_of(kind) ?? 0, serial: 1, ttl: 3600, hours: 0, data: parse_data(kind, value, a)? }.encode()
+            let dn = "DC=${dir.escape_rdn(name)},$zone"
+            if verb == "remove" {
+                // Match on type and data: the stored time and lifetime can differ.
+                for r in c.find(dn, 0, .Present("dc"), ["dnsRecord"], [])? {
+                    for v in r.values("dnsRecord") {
+                        let .Ok(s) = (try dns.Stored.decode(v)) else { continue }
+                        let .Ok(w) = (try dns.Stored.decode(raw)) else { continue }
+                        if s.kind == w.kind && s.data.encode() == w.data.encode() {
+                            c.modify(dn, [dir.Mod { kind: .Delete, attr: "dnsRecord", values: [v.clone()] }])?
+                            say("Removed")
+                            return
+                        }
+                    }
+                }
+                fail failure("There is no such record")
+            }
+            let exists = (try c.find(dn, 0, .Present("dc"), ["dc"], [])).is_ok()
+            if exists {
+                c.modify(dn, [dir.Mod { kind: .Add, attr: "dnsRecord", values: [raw] }])?
+            } else {
+                c.call(.Add { dn, attrs: [dir.put("objectClass", "dnsNode"), dir.put_bytes("dnsRecord", raw)] }, [])?
+            }
+            say("Added")
+        }
+        _ => fail failure("Unknown command 'dns $verb'")
+    }
+}
+
+priv fn parse_data(kind: str, value: str, a: Args) -> dns.Data fails { Failure } {
+    match std.text.ascii_upper_str(kind) {
+        "A" => .A((std.sys.Ipv4Addr.parse(value) catch { _ => fail failure("'$value' is not an IPv4 address") }).octets())
+        "AAAA" => .Aaaa((std.sys.Ipv6Addr.parse(value) catch { _ => fail failure("'$value' is not an IPv6 address") }).octets())
+        "CNAME" | "NS" | "PTR" => .Name(dir.fold(value))
+        "TXT" => {
+            if value.len() > 255 { fail failure("A text value can have at most 255 bytes") }
+            .Txt([dir.text_bytes(value)])
+        }
+        "MX" => .Mx { preference: (dir.parse_u64(value) ?? 10).to_u16(), exchange: dir.fold(a.word(6, "a mail host")?) }
+        "SRV" => .Srv { priority: (dir.parse_u64(value) ?? 0).to_u16(), weight: (dir.parse_u64(a.word(6, "a weight")?) ?? 0).to_u16(),
+            port: (dir.parse_u64(a.word(7, "a port")?) ?? 0).to_u16(), target: dir.fold(a.word(8, "a target")?) }
+        _ => fail failure("Record type '$kind' is not supported")
+    }
+}
+
+priv fn Client.service_names(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let r = c.account(p, a.word(2, "an account name")?, ["servicePrincipalName"])?
+    match verb {
+        "list" => for v in r.values("servicePrincipalName") { say(dir.bytes_text(v)) }
+        "add" | "remove" => {
+            let kind: dir.ModKind = if verb == "add" { .Add } else { .Delete }
+            c.modify(r.dn, [dir.Mod { kind, attr: "servicePrincipalName", values: [dir.text_bytes(a.word(3, "a service principal name")?)] }])?
+            say("Done")
+        }
+        _ => fail failure("Unknown command 'spn $verb'")
+    }
+}
+
+priv fn Client.trash(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let show: Vec<ldap.Control> = [ldap.Control { oid: "1.2.840.113556.1.4.417", critical: true }]
+    let gone = dir.Filter.And([equal("isDeleted", "TRUE"), .Present("lastKnownParent")])
+    let rows = c.find(p.base, 2, gone, ["objectGUID", "msDS-LastKnownRDN", "lastKnownParent", "objectClass", "whenChanged"], show)?
+    match verb {
+        "list" => for r in rows { say("${readable_value("objectGUID", r.values("objectGUID")[0])}\t${r.text("msDS-LastKnownRDN")}\t${r.text("lastKnownParent")}\t${r.text("whenChanged")}") }
+        "restore" => {
+            let want = a.word(2, "a GUID from 'trash list'")?
+            for r in rows {
+                if readable_value("objectGUID", r.values("objectGUID")[0]) != want { continue }
+                let rdn: str = r.dn[..r.dn.find("=") ?? 2].clone()
+                let dn = "$rdn=${dir.escape_rdn(r.text("msDS-LastKnownRDN"))},${r.text("lastKnownParent")}"
+                c.call(.Modify { dn: r.dn.clone(), mods: [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, replace("distinguishedName", dn)] }, show)?
+                say("Restored $dn")
+                return
+            }
+            fail failure("There is no deleted object with that GUID")
+        }
+        _ => fail failure("Unknown command 'trash $verb'")
+    }
+}
+
+/// Write an MIT keytab for a service account, as ktpass does. The password comes from standard
+/// input, because the server never gives out keys.
+priv fn Client.keytab(mut c: Client, p: Place, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let spn = a.word(1, "a service principal name")?
+    let .Some(path) = a.option("out") else { fail failure("Give the file to write with --out") }
+    let r = c.account(p, a.option("account") ?? "", ["sAMAccountName", "msDS-KeyVersionNumber", "userAccountControl"])?
+    let password = read_password()?
+    let dns = dir.dn_to_dns(p.base)
+    let realm = std.text.upper(dns)
+    let sam = r.text("sAMAccountName")
+    let salt: str = if r.int("userAccountControl") & (dir.UAC_WORKSTATION | dir.UAC_SERVER) != 0 { "${realm}host${dir.fold(sam).replace("$$", "")}.$dns" } else { "$realm$sam" }
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u32()
+    let kvno = r.int("msDS-KeyVersionNumber").to_u32()
+    let out: Vec<u8> = [5, 2]
+    for e in [18i32, 17, 20, 19] {
+        let k = crypt.string_to_key(e, password, dir.text_bytes(salt), 0) catch { _ => fail failure("Cannot derive the key") }
+        let entry: Vec<u8> = []
+        let parts = spn.split("/")
+        entry.push_u16_be(parts.len().to_u16())
+        entry.push_u16_be(realm.len().to_u16())
+        entry.push_str(realm)
+        for x in parts {
+            entry.push_u16_be(x.len().to_u16())
+            entry.push_str(x)
+        }
+        entry.push_u32_be(1)
+        entry.push_u32_be(now)
+        entry.push(kvno.to_u8())
+        entry.push_u16_be(e.to_u16())
+        entry.push_u16_be(k.bytes.len().to_u16())
+        entry.push_bytes(k.bytes)
+        entry.push_u32_be(kvno)
+        out.push_u32_be(entry.len().to_u32())
+        out.push_bytes(entry)
+    }
+    write_private(path, out)?
+    say("Wrote $path (key version $kvno)")
+}

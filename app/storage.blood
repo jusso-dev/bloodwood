@@ -1,0 +1,72 @@
+/// Durable storage: directory records in a `kv` database, and the key that seals secrets.
+namespace bloodwood
+
+pub struct Failure { pub text: str }
+
+pub fn failure(text: str) -> Failure { Failure { text: text.clone() } }
+
+/// Save each transaction as one synced batch.
+pub layer DiskStore(db: view std.sync.Shared<std.sync.Mutex<kv.KvDb>>): dc.Store needs { std.sys.Fs } {
+    fn save(writes: Vec<dir.Write>) fails { dc.SaveError } {
+        let batch = kv.WriteBatch.with_capacity(4096)
+        for w in writes {
+            if w.value is .Some(v) { batch.put(w.key, v) } else { batch.delete(w.key) }
+        }
+        let ok = std.sync.Shared.with_mutex(db, { mut k => (try k.write_batch(batch)).is_ok() })
+        if !ok { fail dc.SaveError { code: 1 } }
+    }
+}
+
+/// The key for secret attributes lives beside the database, readable only by its owner.
+pub fn record_key(home: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let path = "$home/secrets.key"
+    if std.sys.Fs.exists(path) ?? false {
+        let k = std.sys.Fs.read(path) catch { _ => fail failure("Cannot read $path") }
+        if k.len() != 32 { fail failure("$path is damaged") }
+        return k
+    }
+    let k = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
+    write_private(path, k)?
+    k
+}
+
+/// Write a file that only the owner can read. It is created with that mode.
+pub fn write_private(path: str, data: [u8]) needs { std.sys.Fs } fails { Failure } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data)?
+    } catch { _ => fail failure("Cannot write $path") }
+}
+
+/// Load the whole directory into memory.
+pub fn load(mut db: kv.KvDb, move key: Vec<u8>) -> dir.Dit needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let raws: Vec<dir.RawObj> = []
+    let bad: u64 = 0
+    let _ = db.scan_prefix_each(b"o", { _, value =>
+        match (try dir.decode_raw(value)) {
+            .Ok(r) => raws.push(r.clone())
+            .Err(_) => bad += 1
+        }
+    }) catch { _ => fail failure("Cannot read the database") }
+    if bad > 0 { fail failure("The database has $bad damaged records") }
+    let meta = db.get(dir.META_KEY) catch { _ => fail failure("Cannot read the database") }
+    let .Some(m) = meta else { fail failure("The database is empty. Run 'bloodwood init' first") }
+    let attrs: Vec<dir.AttrDef> = []
+    let classes: Vec<dir.ClassDef> = []
+    raws.sort_by { a, b => a.id.cmp(b.id) }
+    try {
+        for r in raws {
+            if r.class == "attributeSchema" { attrs.push(r.fields().attribute()?) }
+            if r.class == "classSchema" { classes.push(r.fields().class()?) }
+        }
+    } catch { dir.Fault { text, .. } => fail failure("The stored schema is not valid: $text") }
+    let schema = dir.Schema.build(move attrs, move classes) catch { dir.Fault { text, .. } => fail failure("The stored schema is not valid: $text") }
+    let sip = std.crypto.SipKey.random() catch { _ => fail failure("The system has no random bytes") }
+    let d = dir.Dit.new(move schema, sip, move key, sec.Guid { b: [0; 16] })
+    for r in raws { d.load(r) catch { dir.Corrupt { at } => fail failure("Record $at cannot be loaded. Is secrets.key the right one?") } }
+    d.load_meta(m) catch { _ => fail failure("The server state record is damaged") }
+    // Now that the tree is there, find which class each class files its objects under.
+    d.rebuild_schema() catch { dir.Fault { text, .. } => fail failure("The stored schema is not valid: $text") }
+    d
+}

@@ -1,0 +1,117 @@
+/// A small LDAP client for the admin commands. It uses the server's local socket, which only the
+/// server's own user can open, and signs in with SASL EXTERNAL.
+namespace bloodwood
+
+pub linear struct Client {
+    priv fd: std.os.Fd
+    priv rx: Vec<u8>
+    priv next: i64
+}
+
+pub fn Client.connect(home: str) -> Client needs { std.sys.Unix, std.sys.Net } fails { Failure } {
+    let fd = std.sys.Unix.connect("$home/ldapi") catch { _ => fail failure("Cannot reach the server at $home/ldapi. Is it running?") }
+    let c = Client { fd, rx: [], next: 1 }
+    let r = try c.call(.Bind { version: 3, name: "", auth: .Sasl { mechanism: "EXTERNAL", credentials: [] } }, [])
+    if r is .Err(e) {
+        c.close()
+        fail e
+    }
+    c
+}
+
+pub fn Client.close(move c: Client) needs { std.sys.Net } {
+    let Client { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Client.send(mut c: Client, op: ldap.Op, controls: Vec<ldap.Control>) -> i64 needs { std.sys.Net } fails { Failure } {
+    let id = c.next
+    c.next += 1
+    std.sys.Net.send(c.fd, ldap.Request { id, op: op.clone(), controls: controls.clone() }.encode()) catch { _ => fail failure("The server closed the connection") }
+    id
+}
+
+priv fn Client.receive(mut c: Client) -> ldap.Response needs { std.sys.Net } fails { Failure } {
+    loop {
+        let len = ldap.message_len(c.rx) catch { _ => fail failure("The server sent something that is not LDAP") }
+        if len is .Some(n) {
+            if c.rx.len() >= n {
+                let one = c.rx.slice(0, n)
+                c.rx = c.rx.slice(n, c.rx.len())
+                return ldap.decode_response(one) catch { _ => fail failure("The server sent something that is not LDAP") }
+            }
+        }
+        let more: std.bytes.Bytes = std.bytes.Bytes.new()
+        let got = std.sys.Net.recv_upto(c.fd, mut more, 65536) catch { _ => 0 }
+        if got == 0 { fail failure("The server closed the connection") }
+        c.rx.push_bytes(more)
+    }
+}
+
+/// Send one request and return its result. A failure becomes a [[Failure]] with the server's text.
+pub fn Client.call(mut c: Client, op: ldap.Op, controls: Vec<ldap.Control>) needs { std.sys.Net } fails { Failure } {
+    let _ = c.send(op, controls)?
+    loop {
+        let r = c.receive()?
+        if r.reply is .Result { outcome, .. } {
+            if outcome.code != 0 { fail failure(readable(outcome)) }
+            return
+        }
+    }
+}
+
+/// `00000005: Access denied: ...` reads better without the number.
+priv fn readable(o: ldap.Outcome) -> str {
+    let t = o.text
+    let cut = t.find(": ") ?? 0
+    let text: str = if cut == 8 { t[10..].clone() } else { t.clone() }
+    if text.is_empty() { "The server refused with code ${o.code}" } else { text }
+}
+
+pub struct Row {
+    pub dn: str
+    pub attrs: Vec<(str, Vec<Vec<u8>>)>
+}
+
+pub fn Row.values(r: Row, name: str) -> Vec<Vec<u8>> {
+    for a in r.attrs { if dir.fold(a.0) == dir.fold(name) { return a.1.clone() } }
+    []
+}
+
+pub fn Row.text(r: Row, name: str) -> str {
+    let v = r.values(name)
+    if v.len() > 0 { dir.bytes_text(v[0]) } else { "" }
+}
+
+pub fn Row.int(r: Row, name: str) -> i64 { dir.parse_i64(dir.text_bytes(r.text(name))) ?? 0 }
+
+/// Search and gather every page.
+pub fn Client.find(mut c: Client, base: str, scope: i64, filter: dir.Filter, attrs: Vec<str>, controls: Vec<ldap.Control>) -> Vec<Row> needs { std.sys.Net } fails { Failure } {
+    let out: Vec<Row> = []
+    let cookie: Vec<u8> = []
+    loop {
+        let all = controls.clone()
+        all.push(ldap.Control { oid: "1.2.840.113556.1.4.319", critical: true, value: ldap.encode_paged(500, cookie) })
+        let _ = c.send(.Search { base: base.clone(), scope, size_limit: 0, time_limit: 0, types_only: false, filter: filter.clone(), attrs: attrs.clone() }, all)?
+        cookie = []
+        loop {
+            let r = c.receive()?
+            match r.reply {
+                .Entry { dn, attrs } => out.push(Row { dn: dn.clone(), attrs: attrs.clone() })
+                .Reference(_) => {}
+                .Result { outcome, .. } => {
+                    if outcome.code != 0 { fail failure(readable(outcome)) }
+                    for x in r.controls {
+                        if x.oid == "1.2.840.113556.1.4.319" {
+                            let page = ldap.decode_paged(x.value) catch { _ => fail failure("The server sent a page cookie that is not valid") }
+                            cookie = page.1.clone()
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        if cookie.is_empty() { break }
+    }
+    out
+}

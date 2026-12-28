@@ -517,3 +517,8 @@ priv fn change_data(d: [u8]) -> (Vec<u8>, Option<krb.Name>) fails { asn1.Bad } {
     if s.peek() == asn1.ctx(1) { who = .Some(krb.get_name(mut s, 1)?) }
     (password, who)
 }
+
+/// The reply that sends a UDP client to TCP.
+pub fn Core.too_big(c: Core) -> Vec<u8> {
+    krb.encode_error(krb.ErrorInfo { code: krb.E_RESPONSE_TOO_BIG, now: c.dit.now, realm: c.dit.realm(), sname: krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", c.dit.realm()] } })
+}

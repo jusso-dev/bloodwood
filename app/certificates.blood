@@ -1,0 +1,45 @@
+/// A private certificate authority and server certificate for LDAPS, made on first use.
+namespace bloodwood
+
+priv fn random32() -> [u8; 32] needs { std.sys.Random } fails { Failure } {
+    let r = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = r[i] }
+    out
+}
+
+priv fn serial() -> [u8; 16] needs { std.sys.Random } fails { Failure } {
+    let r = random32()?
+    let out: [u8; 16] = [0; 16]
+    for i in 0u64..16 { out[i] = r[i] }
+    // Positive and not zero.
+    out[0] = (out[0] & 0x7f) | 0x40
+    out
+}
+
+/// Write `tls/ca.pem`, `tls/server.pem` and `tls/server.key`. The authority's key is thrown away:
+/// it signs this one certificate and nothing else.
+pub fn make_certificates(home: str, host: str, now: std.time.Timestamp) needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let day: i64 = 86_400_000_000_000
+    let validity = tls.CertValidity { not_before: std.time.Timestamp { ns: now.ns - day }, not_after: std.time.Timestamp { ns: now.ns + 825 * day } }
+    let ca_key = random32()?
+    let leaf_key = random32()?
+    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "Bloodwood lab CA for $host", key: ca_key, serial: serial()?, validity }) catch { _ => fail failure("Cannot make a certificate authority") }
+    let leaf = tls.cert_leaf_p256(host, validity, ca, ca_key, leaf_key, serial()?) catch { _ => fail failure("Cannot make a certificate for $host") }
+    let key_pem = tls.p256_pkcs8_pem(leaf_key) catch { _ => fail failure("Cannot encode the server key") }
+    std.crypto.Wipe.wipe_in_place(mut ca_key)
+    std.crypto.Wipe.wipe_in_place(mut leaf_key)
+    std.sys.Fs.make_dir_all("$home/tls") catch { _ => fail failure("Cannot make $home/tls") }
+    let chain = tls.cert_pem(leaf)
+    chain.push_bytes(tls.cert_pem(ca))
+    write_private("$home/tls/server.key", key_pem)?
+    std.sys.Fs.write("$home/tls/server.pem", chain) catch { _ => fail failure("Cannot write $home/tls/server.pem") }
+    std.sys.Fs.write("$home/tls/ca.pem", tls.cert_pem(ca)) catch { _ => fail failure("Cannot write $home/tls/ca.pem") }
+}
+
+pub fn load_tls(home: str, host: str) -> tls.TlsServer needs { std.sys.Fs } fails { Failure } {
+    let chain = std.sys.Fs.read("$home/tls/server.pem") catch { _ => fail failure("Cannot read $home/tls/server.pem") }
+    let key = std.sys.Fs.read("$home/tls/server.key") catch { _ => fail failure("Cannot read $home/tls/server.key") }
+    let id = tls.ServerIdentity.from_pem(chain, key, [host.clone()]) catch { _ => fail failure("The certificate or key in $home/tls is not valid") }
+    tls.TlsServer.from_config(tls.ServerConfig { identities: [move id], fallback: .Some(0) }) catch { _ => fail failure("The TLS settings are not valid") }
+}

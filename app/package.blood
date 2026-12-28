@@ -1,0 +1,18 @@
+/// The Bloodwood server and its command line.
+Package {
+    name: "bloodwood"
+    version: "0.1.0"
+    entry: "bloodwood.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    deps: [
+        Dep { name: "crypt", caps: [] }
+        Dep { name: "dc", caps: [] }
+        Dep { name: "dir", caps: [] }
+        Dep { name: "dns", caps: [] }
+        Dep { name: "ldap", caps: [] }
+        Dep { name: "sec", caps: [] }
+        Dep { name: "kv", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
