@@ -749,3 +749,25 @@ test "a new server has to say how it is reached" {
         assert (try JoinRequest.decode(bad.encode())).is_err()
     }
 }
+
+test "only a domain controller gets a second opinion, and only a yes says anything" {
+    provide { CountedRandom, std.sys.SystemFs, NoFiles, NoStore } {
+        let c = lab()?
+        c.dit.begin()
+        let quoted = crypt.utf16le("\"New-Gum-Leaf-99\"")
+        let ann = c.dit.add(dir.Viewer.system(), "CN=ann,CN=Users,DC=corp,DC=example,DC=test", [dir.put("objectClass", "user"), dir.put("sAMAccountName", "ann"),
+            dir.put("userAccountControl", "512"), dir.put_bytes("unicodePwd", quoted)], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        let me = dir.Viewer.new(c.dit.token_for(c.dit.heads.computer), c.dit.heads.computer)
+        let her = dir.Viewer.new(c.dit.token_for(ann), ann)
+        let ask: Vec<u8> = [2]
+        ask.push_bytes(c.dit.edit(ann)?.guid.b)
+        let wrong = ask.clone()
+        wrong.push_str("nonsense")
+        ask.push_str("New-Gum-Leaf-99")
+        assert (try c.second_opinion(her, ask)).is_err()
+        assert c.second_opinion(me, ask)? == [1u8].to_vec() && c.second_opinion(me, wrong)?.is_empty()
+        assert (c.dit.edit(ann)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 1
+        for odd in [[1u8].to_vec(), [2u8, 3].to_vec(), [9u8, 9, 9].to_vec(), [1u8, 0x6a, 0x80].to_vec(), Vec.filled(17, 2u8), Vec.filled(40, 0xffu8)] { assert c.second_opinion(me, odd)?.is_empty() }
+    }
+}

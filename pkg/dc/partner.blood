@@ -13,6 +13,8 @@ pub const OP_ROLE: str = "2.25.226789364328980999206227386426424181753.7"
 pub const OP_CONTACT: str = "2.25.226789364328980999206227386426424181753.8"
 /// "Pull from me now."
 pub const OP_NUDGE: str = "2.25.226789364328980999206227386426424181753.9"
+/// "Is this sign-in right?", for the PDC emulator.
+pub const OP_CHECK: str = "2.25.226789364328980999206227386426424181753.10"
 pub const OP_STATUS: str = "2.25.226789364328980999206227386426424181753.4"
 
 /// Replicating Directory Changes, and the right that adds secrets.
@@ -170,6 +172,7 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             c.nudged.push(c.server_host(dsa))
             []
         }
+        _ if oid == OP_CHECK => c.second_opinion(v, value)?
         _ if oid == OP_TRUST => {
             if !v.is_admin() { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only an administrator may manage trusts") }
             let r = TrustRequest.decode(value) catch { _ => fail bad }

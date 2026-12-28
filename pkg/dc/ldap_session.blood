@@ -52,6 +52,8 @@ pub struct Session {
     pub start_tls: bool = false
     /// The client waits for a role that another server has to give. Its later requests wait too.
     pub wish: Option<RoleWish> = .None
+    /// A bind waits for the PDC emulator's opinion, and later requests wait too.
+    pub doubt: Option<DoubtfulBind> = .None
     /// Searches that stay open and hear about changes.
     pub watches: Vec<dir.Watch> = []
 }
@@ -80,7 +82,7 @@ priv fn Session.trim(mut s: Session) {
 pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
     s.input.push_bytes(data)
     s.paused = false
-    if s.wish.is_some() { return true }
+    if s.wish.is_some() || s.doubt.is_some() { return true }
     let handled: u64 = 0
     loop {
         if handled >= BATCH {
@@ -129,7 +131,7 @@ pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -
             s.layer = .Some(l)
         }
         if !go_on || out.len() > MAX_ANSWERS { return false }
-        if s.start_tls || s.wish.is_some() { return true }
+        if s.start_tls || s.wish.is_some() || s.doubt.is_some() { return true }
         handled += 1
     }
 }
@@ -145,7 +147,7 @@ priv fn be32(b: [u8], at: u64) -> u64 {
 }
 
 /// Send an answer, inside the security layer if there is one.
-priv fn Session.send(mut s: Session, reply: [u8], mut out: Vec<u8>) needs { std.sys.Random } fails { crypt.CryptError } {
+pub fn Session.send(mut s: Session, reply: [u8], mut out: Vec<u8>) needs { std.sys.Random } fails { crypt.CryptError } {
     let .Some(l) = s.layer.clone() else {
         out.push_bytes(reply)
         return
@@ -493,7 +495,7 @@ priv fn read_sort(v: Vec<u8>) -> Vec<dir.SortKey> fails { dir.Fault } {
 }
 
 /// The failure text of a bind, in the form Windows clients read the "data" code from.
-priv fn sign_in_error(r: dir.Refusal) -> ldap.Outcome {
+pub fn sign_in_error(r: dir.Refusal) -> ldap.Outcome {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_str("80090308: LdapErr: DSID-0C090400, comment: AcceptSecurityContext error, data ")
     b.push_hex(r.code().to_u64(), 3, .Lower)
@@ -509,7 +511,7 @@ priv fn Session.reset(mut s: Session, c: Core) {
     s.watches = []
 }
 
-priv fn Session.sign_in(mut s: Session, c: Core, account: u64) {
+pub fn Session.sign_in(mut s: Session, c: Core, account: u64) {
     s.viewer = dir.Viewer.new(c.dit.token_for(account), account)
     s.who = c.dit.dn(account)
     s.bound = true
@@ -524,7 +526,7 @@ priv fn Session.bind(mut s: Session, mut c: Core, id: i64, version: i64, name: s
     match auth {
         .Simple(password) => {
             s.sasl = .Idle
-            out.push_bytes(ldap.encode_bind(id, s.simple_bind(mut c, name, password), .None))
+            if s.simple_bind(mut c, id, name, password) is .Some(o) { out.push_bytes(ldap.encode_bind(id, o, .None)) }
         }
         .Sasl { mechanism, credentials } => {
             match std.text.ascii_upper_str(mechanism) {
@@ -550,17 +552,18 @@ priv fn Session.bind(mut s: Session, mut c: Core, id: i64, version: i64, name: s
     }
 }
 
-priv fn Session.simple_bind(mut s: Session, mut c: Core, name: str, password: Vec<u8>) -> ldap.Outcome needs { Store, std.sys.Random } {
-    if name.is_empty() && password.is_empty() { return ldap.Outcome {} }
-    if name.contains("=") && name.len() > 255 { return result(dir.INVALID_CREDENTIALS, 0x57, "The name is too long") }
+/// The outcome of a simple bind, or nothing when it has to wait for a second opinion.
+priv fn Session.simple_bind(mut s: Session, mut c: Core, id: i64, name: str, password: Vec<u8>) -> Option<ldap.Outcome> needs { Store, std.sys.Random } {
+    if name.is_empty() && password.is_empty() { return .Some(ldap.Outcome {}) }
+    if name.contains("=") && name.len() > 255 { return .Some(result(dir.INVALID_CREDENTIALS, 0x57, "The name is too long")) }
     if password.is_empty() {
         // A name without a password proves nothing (RFC 4513 section 5.1.2).
-        return result(dir.UNWILLING, 0x2035, "A bind with a name needs a password")
+        return .Some(result(dir.UNWILLING, 0x2035, "A bind with a name needs a password"))
     }
     if !s.is_private() && !c.config.allow_cleartext_bind {
-        return result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs encryption or signing for this bind")
+        return .Some(result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs encryption or signing for this bind"))
     }
-    let text = std.text.from_utf8_slice(password) catch { _ => return sign_in_error(.BadPassword) }
+    let text = std.text.from_utf8_slice(password) catch { _ => return .Some(sign_in_error(.BadPassword)) }
     let account = c.bind_name(name) ?? 0
     // Names can also lead to groups and deleted users. A wrong password must not count against those.
     let is_user = if c.dit.get(account) is .Some(o) { !o.is_deleted() && c.dit.is_a(o, "user") } else { false }
@@ -568,15 +571,19 @@ priv fn Session.simple_bind(mut s: Session, mut c: Core, name: str, password: Ve
         c.log("sign-in failed for '$name': no such account")
         // Spend the time a real check would, so timing does not reveal which names exist.
         let _ = try crypt.string_to_key(crypt.AES256_SHA1, text, b"none", 0)
-        return sign_in_error(.NoSuchUser)
+        return .Some(sign_in_error(.NoSuchUser))
     }
     let r = c.check_password(account, text)
     if r is .Some(why) {
         c.log("sign-in failed for '$name': $why")
-        return sign_in_error(why)
+        if std.mem.replace(mut c.doubt, .None) is .Some(d) {
+            s.doubt = .Some(DoubtfulBind { id, doubt: d, why, password: text })
+            return .None
+        }
+        return .Some(sign_in_error(why))
     }
     s.sign_in(c, account)
-    ldap.Outcome {}
+    .Some(ldap.Outcome {})
 }
 
 /// The account that the name in a simple bind means, trying each form in Active Directory's order
@@ -600,10 +607,13 @@ pub fn Core.check_password(mut c: Core, account: u64, password: str) -> Option<d
     let .Some(o) = c.dit.get(account) else { return .Some(.NoSuchUser) }
     if c.is_shut_out(o) { return .Some(.LockedOut) }
     if !o.password_is(password) {
-        c.note_sign_in(account, false)
+        c.doubt_or_count(Doubt { account, count: true })
         return .Some(.BadPassword)
     }
-    if c.dit.sign_in_refusal(o, true) is .Some(why) { return .Some(why) }
+    if c.dit.sign_in_refusal(o, true) is .Some(why) {
+        if why is .PasswordExpired | .MustChange { c.doubt_or_count(Doubt { account, count: false }) }
+        return .Some(why)
+    }
     c.note_sign_in(account, true)
     .None
 }

@@ -58,6 +58,10 @@ pub struct Core {
     pub joined: Vec<Partner> = []
     /// Servers that have something this one should pull at once.
     pub nudged: Vec<str> = []
+    /// The server program can ask the PDC emulator about sign-ins that fail here, and the one that has just
+    /// failed.
+    pub asks_pdc: bool = false
+    pub doubt: Option<Doubt> = .None
     /// Wrong passwords that could not be saved, by account: how many, and when the last one was.
     priv unsaved: Map<u64, (i64, i64)> = Map.new()
     /// One line about each partner, kept by the server program.

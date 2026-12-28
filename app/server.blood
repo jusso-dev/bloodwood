@@ -45,6 +45,10 @@ pub struct Conn {
     /// The address and certificate authority in use, for a connection to a partner.
     route: Option<dc.Partner> = .None
     fetched: bool = false
+    /// This connection asks the PDC emulator about sign-ins, and this client waits for such an answer.
+    asks: bool = false
+    checking: bool = false
+    doubts: Vec<(Vec<u8>, dc.Doubt, Vec<u8>)> = []
     /// This connection only tells the partner that there are changes.
     nudge: bool = false
 }
@@ -53,7 +57,7 @@ pub struct Conn {
 pub enum Watched { Nothing, Reads, Writes, Both }
 
 @derive(Copy, Eq)
-pub enum Step { Connecting, SigningIn, Telling, AskingRids, Pulling, Copying, TakingRole, Done }
+pub enum Step { Checking, Connecting, SigningIn, Telling, AskingRids, Pulling, Copying, TakingRole, Done }
 
 /// A partner and when to pull from it next.
 pub struct Pull {
@@ -123,6 +127,13 @@ pub struct Loop {
     wanted: Vec<(u64, u64, dir.Role, bool)> = []
     /// Roles that arrived or did not, for the clients waiting for them, by slot and age.
     settled: Vec<(u64, u64, Option<dir.Fault>)> = []
+    /// Sign-ins that wait for the PDC emulator, its answers by number, the connection to it, and when it
+    /// may be tried again.
+    checks: Vec<Check> = []
+    check_id: i64 = 0
+    verdicts: Vec<(i64, Vec<u8>)> = []
+    check_line: Option<(u64, u64)> = .None
+    check_rest: i64 = 0
 }
 
 priv const MAX_CONNS: u64 = 4000
@@ -223,6 +234,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
         let _ = std.sys.Poll.wait(mut poller, mut events, .Some(if l.again.is_empty() { 1_000_000_000 } else { 0 })) catch { _ => 0 }
         l.core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
         l.tick = (std.sys.Clock.now() / 1_000_000_000).to_i64()
+        l.core.asks_pdc = l.can_check()
         for e in events {
             let raw = e.token.raw
             if raw < T_SIGNAL {
@@ -255,6 +267,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
         }
         for a in std.mem.replace(mut l.wanted, []) { l.fetch_role(mut poller, a.0, a.1, a.2, a.3) }
         l.tend_partners(mut poller)
+        l.tend_checks(mut poller, server)
         for a in std.mem.replace(mut l.settled, []) {
             if a.0 >= l.conns.len() || l.ages[a.0] != a.1 { continue }
             let .Some(c) = std.mem.replace(mut l.conns[a.0], .None) else { continue }
@@ -398,7 +411,7 @@ priv fn Loop.tell_watchers(mut l: Loop, mut poller: std.sys.Poller, server: tls.
 }
 
 /// Move one connection along as far as it will go.
-priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, slot: u64)
+pub fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, slot: u64)
     needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     let taken = std.mem.replace(mut l.conns[slot], .None)
@@ -430,6 +443,10 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
             if l.core.dns_forward(q) is .Some(f) { l.ask(mut poller, q, f.0, f.1, .Stream { slot, age: l.ages[slot] }) }
         }
         // This connection's slot looks free until it is put back, so connecting has to wait.
+        if c.bind_doubt(l.core) is .Some(q) {
+            l.check(q.0, .Bind { slot, age: l.ages[slot] }, q.1, [])
+        }
+        for q in std.mem.replace(mut c.doubts, []) { l.check(q.0, .Stream { slot, age: l.ages[slot] }, q.1, q.2) }
         if c.role_wanted() is .Some(r) { l.wanted.push((slot, l.ages[slot], r, false)) }
         let busy = c.has_work()
         if c.ended && !busy && !c.awaits_role() { c.closing = true }
@@ -503,9 +520,10 @@ priv fn Conn.shake(mut c: Conn) -> bool needs { std.sys.Net } {
 /// Bytes that the client has not taken yet.
 priv fn Conn.unsent(c: Conn) -> u64 { c.tx.len() - c.sent }
 
-/// Whether the client waits for a role, and its later requests with it.
+/// Whether the client waits for a role or a second opinion, and its later requests with it.
 priv fn Conn.awaits_role(c: Conn) -> bool {
-    if c.session is .Some(s) { return s.wish.is_some() }
+    if c.checking { return true }
+    if c.session is .Some(s) { return s.wish.is_some() || s.doubt.is_some() }
     if c.web is .Some(s) { return s.wish.is_some() }
     false
 }
@@ -670,6 +688,16 @@ priv fn Conn.role_wanted(mut c: Conn) -> Option<dir.Role> {
     role
 }
 
+/// The question about this connection's bind, once.
+priv fn Conn.bind_doubt(mut c: Conn, core: dc.Core) -> Option<(Vec<u8>, dc.Doubt)> {
+    let .Some(x) = std.mem.replace(mut c.session, .None) else { return .None }
+    let q = x.bind_doubt(core)
+    let d: Option<dc.Doubt> = if x.doubt is .Some(b) { .Some(b.doubt) } else { .None }
+    c.session = .Some(x)
+    if q is .Some(v) { if d is .Some(e) { return .Some((v.clone(), e)) } }
+    .None
+}
+
 /// Tell this connection's client what became of the role.
 priv fn Conn.role_settled(mut c: Conn, mut core: dc.Core, problem: Option<dir.Fault>) needs { dc.Store, dc.Files, std.sys.Random } {
     let out: Vec<u8> = []
@@ -748,6 +776,11 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
             continue
         }
         let a = l.answer(c.kind, q, 65535)
+        if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
+            c.doubts.push((dc.doubt_request(q), d, a))
+            c.checking = true
+            return
+        }
         if a.is_empty() {
             c.closing = true
             return
@@ -784,6 +817,10 @@ priv fn Loop.one_datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) -
     }
     let from: Option<[u8; 4]> = if info.addr.ip() is .V4(ip) { .Some(ip.octets()) } else { .None }
     let a: Vec<u8> = if kind is .Ldap { l.core.ping(data, from) } else { l.answer(kind, data, 512) }
+    if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
+        l.check(dc.doubt_request(data), .Datagram { index, to: info.addr }, d, a)
+        return true
+    }
     // A reply too big for one datagram sends the client to TCP instead.
     if kind is .Kerberos && a.len() > 1400 { a = l.core.too_big() }
     if a.len() > 0 { let _ = try std.sys.Net.send_to(l.datagrams[index].fd, info.addr, a) }

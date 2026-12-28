@@ -53,6 +53,8 @@ silent strangers, while others have to be served.
 The `changes` suite follows changes with ldap3 (`linux-changes.sh`).
 The `directory` suite checks the directory's rules with ldap3 and samba-tool
 (`linux-directory.sh`).
+The `pdc` suite runs two servers on the host and checks that sign-ins which fail on one are
+tried again on the PDC emulator (`pdc.sh`).
 The `tickets` suite checks ticket rules with MIT Kerberos (`linux-tickets.sh`).
 The `armor` suite signs in with MIT Kerberos on a server that requires armoring
 (`linux-armor.sh`).

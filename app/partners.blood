@@ -39,6 +39,8 @@ priv fn Pull.route(p: Pull, by_file: bool) -> dc.Partner { if by_file { p.file.c
 
 priv fn Pull.has_two_routes(p: Pull) -> bool { if p.file is .Some(f) { f.address != p.partner.address || f.ca_pem != p.partner.ca_pem } else { false } }
 
+pub fn Pull.other_route(mut p: Pull) { p.by_file = !p.by_file && p.has_two_routes() }
+
 /// A partner could not be reached this way, so try the other one next time.
 priv fn Pull.missed(mut p: Pull) {
     p.tried = true
@@ -105,22 +107,22 @@ priv const ERRAND_NS: u64 = 20_000_000_000
 priv const WORK_NS: u64 = 300_000_000_000
 priv const MAX_ROUNDS: u64 = 64
 
-/// Start connecting to partner number `i`. Returns false when that fails at once.
-priv fn Loop.dial(mut l: Loop, mut poller: std.sys.Poller, i: u64, errand: Option<Errand>, nudge: bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// Start connecting to partner number `i`. Returns the slot, or nothing when that fails at once.
+priv fn Loop.dial(mut l: Loop, mut poller: std.sys.Poller, i: u64, errand: Option<Errand>, nudge: bool) -> Option<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let by_file = l.pulls[i].by_file
     if errand is .Some(e) { if e.second { by_file = !by_file } }
     let route = l.pulls[i].route(by_file)
-    let addr = std.sys.SocketAddr.parse(route.address) catch { _ => return false }
-    let started = std.sys.Net.connect_start(addr) catch { _ => return false }
+    let addr = std.sys.SocketAddr.parse(route.address) catch { _ => return .None }
+    let started = std.sys.Net.connect_start(addr) catch { _ => return .None }
     let fd: std.os.Fd = match move started { .Connected { fd } => fd, .InProgress { fd } => fd }
     let slot = l.free_slot()
     let ok = (try std.sys.Poll.register_fd(mut poller, std.os.Fd.borrow(fd), conn_token(slot, l.ages[slot]), std.sys.Interest.of(.Readable).with(.Writable))).is_ok()
     if !ok {
         std.sys.Net.close_quiet(move fd)
-        return false
+        return .None
     }
     l.put_conn(mut poller, slot, Conn { kind: .Partner, wire: Wire { fd: .Some(fd) }, session: .None, tx: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now(), watched: .Both, partner: i, route: .Some(route), errand: errand.clone(), nudge })
-    true
+    .Some(slot)
 }
 
 /// Fetch a role for the client in `slot`, from whichever partner holds it.
@@ -128,7 +130,7 @@ pub fn Loop.fetch_role(mut l: Loop, mut poller: std.sys.Poller, slot: u64, age: 
     let host = if l.core.dit.role_owner(role) is .Some(id) { l.core.server_host(id) } else { "" }
     for i in 0..l.pulls.len() {
         if dir.fold(l.pulls[i].partner.host) != dir.fold(host) { continue }
-        if l.dial(mut poller, i, .Some(Errand { role, slot, age, until_ns: std.sys.Clock.now() + ERRAND_NS, second }), false) { return }
+        if l.dial(mut poller, i, .Some(Errand { role, slot, age, until_ns: std.sys.Clock.now() + ERRAND_NS, second }), false).is_some() { return }
         l.no_contact(i, slot, age, role, second)
         return
     }
@@ -182,8 +184,18 @@ pub fn Loop.pass_news(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.N
         if !p.tell || p.telling || p.retired || p.told == now { continue }
         l.pulls[i].tell = false
         l.pulls[i].told = now
-        l.pulls[i].telling = l.dial(mut poller, i, .None, true)
+        l.pulls[i].telling = l.dial(mut poller, i, .None, true).is_some()
     }
+}
+
+/// Open the connection for questions about sign-ins.
+pub fn Loop.dial_for_checks(mut l: Loop, mut poller: std.sys.Poller, i: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(slot) = l.dial(mut poller, i, .None, false) else { return false }
+    let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return false }
+    c.asks = true
+    l.put_conn(mut poller, slot, move c)
+    l.check_line = .Some((slot, l.ages[slot]))
+    true
 }
 
 pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
@@ -192,7 +204,7 @@ pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys
         if l.pulls[i].busy || l.pulls[i].retired || l.pulls[i].next > now { continue }
         l.pulls[i].next = now + l.interval
         l.pulls[i].again = false
-        if l.dial(mut poller, i, .None, false) {
+        if l.dial(mut poller, i, .None, false).is_some() {
             l.pulls[i].busy = true
         } else {
             l.pulls[i].last = "cannot connect"
@@ -217,7 +229,7 @@ pub fn Loop.partner_connected(mut l: Loop, mut c: Conn) -> bool needs { std.sys.
     true
 }
 
-priv fn queue(mut c: Conn, id: i64, op: ldap.Op) { c.tx.push_bytes(ldap.Request { id, op: op.clone(), controls: [] }.encode()) }
+pub fn queue(mut c: Conn, id: i64, op: ldap.Op) { c.tx.push_bytes(ldap.Request { id, op: op.clone(), controls: [] }.encode()) }
 
 /// Sign in with this server's machine account.
 pub fn Loop.partner_sign_in(l: Loop, mut c: Conn) {
@@ -257,6 +269,19 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             }
             c.closing = true
             return
+        }
+        if c.asks {
+            if c.step is .SigningIn && outcome.code == 0 {
+                c.step = .Checking
+                continue
+            }
+            if !(c.step is .Checking) {
+                c.closing = true
+                return
+            }
+            // An older server refuses, which is no yes either.
+            l.verdicts.push((r.id, if outcome.code == 0 { value } else { [] }))
+            continue
         }
         if outcome.code != 0 && !(c.step is .Telling | .AskingRids) {
             l.pulls[c.partner].last = "refused: ${outcome.text}"
@@ -393,6 +418,7 @@ pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
         l.pulls[c.partner].telling = false
         return
     }
+    if c.asks { return l.checks_ended(c) }
     // An errand that is done has nothing to do with the regular pulls.
     if c.fetched { return }
     l.pulls[c.partner].busy = false

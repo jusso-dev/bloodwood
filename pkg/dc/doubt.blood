@@ -1,0 +1,92 @@
+/// Second opinions from the PDC emulator (MS-ADTS section 6.1.5.4).
+///
+/// A password that was changed elsewhere can reach the PDC emulator before it reaches this server. So
+/// when a password looks wrong or too old here, the PDC emulator checks the same sign-in, and its yes
+/// counts. Its no changes nothing, and neither does silence.
+namespace dc
+
+/// A sign-in that failed here, and may be fine for the PDC emulator.
+@derive(Copy)
+pub struct Doubt {
+    pub account: u64
+    /// The password was wrong, which has to be counted unless the PDC emulator accepts it.
+    pub count: bool
+}
+
+/// A simple bind that waits for a second opinion.
+pub struct DoubtfulBind {
+    /// The message id of the bind.
+    id: i64
+    doubt: Doubt
+    why: dir.Refusal
+    password: str
+    /// The question is on its way.
+    asked: bool = false
+}
+
+priv const KERBEROS: u8 = 1
+priv const PASSWORD: u8 = 2
+
+/// The question for a Kerberos request, which goes to the PDC emulator as it came.
+pub fn doubt_request(request: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [KERBEROS]
+    out.push_bytes(request)
+    out
+}
+
+/// Note a failed sign-in: as a doubt when somebody can be asked, or else as a wrong password.
+pub fn Core.doubt_or_count(mut c: Core, d: Doubt) needs { Store, std.sys.Random } {
+    if c.asks_pdc {
+        c.doubt = .Some(d)
+    } else if d.count {
+        c.note_sign_in(d.account, false)
+    }
+}
+
+/// The question for this session's bind, once.
+pub fn Session.bind_doubt(mut s: Session, c: Core) -> Option<Vec<u8>> {
+    let .Some(b) = s.doubt.clone() else { return .None }
+    if b.asked { return .None }
+    b.asked = true
+    let out: Vec<u8> = [PASSWORD]
+    if c.dit.get(b.doubt.account) is .Some(o) { out.push_bytes(o.guid.b) }
+    out.push_bytes(dir.text_bytes(b.password))
+    s.doubt = .Some(b)
+    .Some(out)
+}
+
+/// The PDC emulator's side. The answer is a ticket for a Kerberos request, one byte for a password,
+/// and nothing at all for a no.
+pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs { Store, std.sys.Random } fails { dir.Fault } {
+    if c.dsa_of(v.account) == 0 { fail dir.fault(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for this") }
+    if !c.is_pdc() { fail dir.fault(dir.UNWILLING, 0x57, "This server is not the PDC emulator") }
+    if value.len() < 2 { return [] }
+    if value[0] == KERBEROS {
+        let a = c.kdc(value[1..])
+        // Application tag 11 is a ticket. Everything else is some error.
+        return if a.len() > 0 && a[0] == 0x6b { a } else { [] }
+    }
+    if value[0] != PASSWORD || value.len() < 17 { return [] }
+    let g = sec.Guid.from_bytes(value[1..17]) catch { _ => return [] }
+    let password = std.text.from_utf8_slice(value[17..]) catch { _ => return [] }
+    let .Some(id) = c.dit.by_guid(g) else { return [] }
+    if c.check_password(id, password) is .None { [1] } else { [] }
+}
+
+/// The PDC emulator has spoken, or stayed silent. Answer the bind, and go on with what the client sent
+/// in the meantime.
+pub fn Session.doubt_settled(mut s: Session, mut c: Core, accepted: bool, mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
+    let .Some(b) = std.mem.replace(mut s.doubt, .None) else { return true }
+    // A password says nothing about an account that has been switched off here.
+    let fine = if c.dit.get(b.doubt.account) is .Some(o) { accepted && c.dit.sign_in_refusal(o, false).is_none() && !c.is_shut_out(o) } else { false }
+    let o = if fine {
+        c.note_sign_in(b.doubt.account, true)
+        s.sign_in(c, b.doubt.account)
+        ldap.Outcome {}
+    } else {
+        if b.doubt.count { c.note_sign_in(b.doubt.account, false) }
+        sign_in_error(b.why)
+    }
+    s.send(ldap.encode_bind(b.id, o, .None), mut out) catch { _ => return false }
+    s.feed(mut c, [], mut out)
+}

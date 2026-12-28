@@ -1,0 +1,146 @@
+/// Asking the PDC emulator for a second opinion on failed sign-ins, over one connection that stays
+/// open between questions. See `pkg/dc/doubt.blood`.
+namespace bloodwood
+
+/// Who waits for the answer.
+pub enum Asker {
+    Datagram { index: u64, to: std.sys.SocketAddr }
+    /// A Kerberos request over TCP, by slot and age.
+    Stream { slot: u64, age: u64 }
+    /// A simple bind, by slot and age.
+    Bind { slot: u64, age: u64 }
+}
+
+pub struct Check {
+    id: i64
+    value: Vec<u8>
+    asker: Asker
+    doubt: dc.Doubt
+    /// The answer for the client if the PDC emulator does not say yes.
+    fallback: Vec<u8>
+    until_ns: u64
+    sent: bool = false
+}
+
+/// How long a client waits for the second opinion.
+priv const CHECK_NS: u64 = 3_000_000_000
+/// Sign-ins that may wait at a time. The rest are answered from here.
+priv const MAX_CHECKS: u64 = 64
+/// Seconds without questions after the PDC emulator could not be reached.
+priv const REST: i64 = 15
+
+/// The partner that holds the PDC emulator role.
+priv fn Loop.pdc_partner(l: Loop) -> Option<u64> {
+    let host = dir.fold(l.core.pdc_host())
+    for i in 0..l.pulls.len() { if !l.pulls[i].retired && dir.fold(l.pulls[i].partner.host) == host { return .Some(i) } }
+    .None
+}
+
+/// Whether failed sign-ins should wait for the PDC emulator.
+pub fn Loop.can_check(l: Loop) -> bool {
+    !l.core.dit.has_role(.Pdc) && l.tick >= l.check_rest && l.checks.len() < MAX_CHECKS && l.pdc_partner().is_some()
+}
+
+/// Queue a question.
+pub fn Loop.check(mut l: Loop, value: Vec<u8>, asker: Asker, doubt: dc.Doubt, fallback: Vec<u8>) needs { std.sys.Clock } {
+    // A client that hears nothing asks again, and that is still one attempt.
+    if asker is .Datagram { .. } { if l.checks.any({ x => x.value == value }) { return } }
+    l.check_id = l.check_id % 1_000_000 + 1
+    l.checks.push(Check { id: l.check_id, value: value.clone(), asker: asker.clone(), doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + CHECK_NS })
+    l.core.asks_pdc = l.can_check()
+}
+
+/// Send new questions, and pass on answers and silences.
+pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer)
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    if l.checks.any({ x => !x.sent }) {
+        if l.check_line is .None {
+            let dialled = if l.pdc_partner() is .Some(i) { l.dial_for_checks(mut poller, i) } else { false }
+            if !dialled {
+                l.check_rest = l.tick + REST
+                for x in l.checks { l.verdicts.push((x.id, [])) }
+            }
+        }
+        if l.check_line is .Some((slot, age)) { l.send_checks(mut poller, server, slot, age) }
+    }
+    let now = std.sys.Clock.now()
+    for x in l.checks { if now >= x.until_ns { l.verdicts.push((x.id, [])) } }
+    for v in std.mem.replace(mut l.verdicts, []) {
+        let at: Option<u64> = .None
+        for i in 0..l.checks.len() { if l.checks[i].id == v.0 { at = .Some(i) } }
+        let .Some(i) = at else { continue }
+        let x = l.checks[i].clone()
+        l.checks.retain({ y => y.id != x.id })
+        l.settle_check(mut poller, server, x, v.1)
+    }
+}
+
+priv fn Loop.send_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, slot: u64, age: u64)
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    if l.ages[slot] != age { return }
+    let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
+    let ready = c.step is .Checking
+    if ready {
+        for i in 0..l.checks.len() {
+            if l.checks[i].sent { continue }
+            l.checks[i].sent = true
+            queue(mut c, l.checks[i].id, .Extended { oid: dc.OP_CHECK, value: l.checks[i].value.clone() })
+        }
+    }
+    l.put_conn(mut poller, slot, move c)
+    if ready { l.drive(mut poller, server, slot) }
+}
+
+/// Give a client its answer. Only a yes from the PDC emulator, which is never empty, changes it.
+priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, x: Check, yes: Vec<u8>)
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    if yes.len() > 0 {
+        // It knows a password that this server lacks.
+        if l.pdc_partner() is .Some(i) { l.core.nudged.push(l.pulls[i].partner.host.clone()) }
+        l.core.log("the PDC emulator accepted a sign-in that failed here")
+    }
+    if x.asker is .Bind { slot, age } {
+        if l.ages[slot] != age { return }
+        let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
+        let out: Vec<u8> = []
+        if std.mem.replace(mut c.session, .None) is .Some(s) {
+            if !s.doubt_settled(mut l.core, yes.len() > 0, mut out) { c.closing = true }
+            c.session = .Some(s)
+        }
+        c.tx.push_bytes(out)
+        l.put_conn(mut poller, slot, move c)
+        l.drive(mut poller, server, slot)
+        return
+    }
+    if yes.is_empty() && x.doubt.count { l.core.note_sign_in(x.doubt.account, false) }
+    let a = if yes.is_empty() { x.fallback.clone() } else { yes.clone() }
+    match x.asker {
+        .Datagram { index, to } => {
+            if a.len() > 1400 { a = l.core.too_big() }
+            let _ = try std.sys.Net.send_to(l.datagrams[index].fd, to, a)
+        }
+        .Stream { slot, age } => {
+            if l.ages[slot] != age { return }
+            let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
+            c.checking = false
+            c.tx.push_u32_be(a.len().to_u32())
+            c.tx.push_bytes(a)
+            l.put_conn(mut poller, slot, move c)
+            l.drive(mut poller, server, slot)
+        }
+        .Bind { .. } => {}
+    }
+}
+
+/// The connection for questions has ended, so nobody will answer the ones under way.
+pub fn Loop.checks_ended(mut l: Loop, c: Conn) {
+    l.check_line = .None
+    if !(c.step is .Checking) {
+        l.check_rest = l.tick + REST
+        l.pulls[c.partner].other_route()
+    }
+    for x in l.checks { if x.sent || !(c.step is .Checking) { l.verdicts.push((x.id, [])) } }
+}

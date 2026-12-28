@@ -423,7 +423,7 @@ This file inventories how Active Directory decides what an authenticated identit
 | POL-350 | lockoutTime | Records when an account was locked. | [MS-ADA1 2.373](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/aaf0570e-2e1c-4697-882f-719b5f391df4); [MS-SAMR 3.1.1.8.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-samr/85edb873-7549-401f-9108-01c128b875cb) | partial | Implemented, but no test covers it yet |
 | POL-351 | Lockout enforcement and reset | Decides whether an account is locked and clears it after the duration. | [MS-SAMR 3.1.5.14.5](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-samr/9a859446-f921-410d-bcc1-8a8c3dac751e) | working | |
 | POL-352 | Lockout state maintenance | Updates counts after success and failure. | [MS-SAMR 3.1.5.14.6](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-samr/11b31f55-f447-4a63-bbf7-be4c4853c23e) | partial | Implemented, but no test covers it yet |
-| POL-353 | Bad password check at the PDC | Asks the PDC emulator before treating a password as wrong. | [MS-ADTS 6.1.5.4](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/f96ff8ec-c660-4d6c-924f-c0dbbcac1527) | not started | Lockout is also processed there. |
+| POL-353 | Bad password check at the PDC | Asks the PDC emulator before treating a password as wrong. | [MS-ADTS 6.1.5.4](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/f96ff8ec-c660-4d6c-924f-c0dbbcac1527) | client-tested | MIT Kerberos and OpenLDAP with two Bloodwood servers. For wrong, expired and must-change passwords in Kerberos sign-ins and simple binds. A server that is already sure of a lockout does not ask. |
 
 ## Fine-grained password policies
 

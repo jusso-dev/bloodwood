@@ -192,7 +192,7 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
             key = k.0.clone()
         }
         let plain = crypt.decrypt(key, usage, sealed.cipher) catch { _ => {
-            c.note_sign_in(client_id, false)
+            c.doubt_or_count(Doubt { account: client_id, count: true })
             c.log("sign-in failed for '${cname.text()}': wrong password")
             fail Deny { code: krb.E_PREAUTH_FAILED, hints }
         } }
@@ -208,7 +208,10 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     }
     // A password that has run out still works for changing it.
     if !is_change {
-        if c.dit.sign_in_refusal(client, true) is .Some(r) { fail refusal_error(r) }
+        if c.dit.sign_in_refusal(client, true) is .Some(r) {
+            if proof.is_some() && r is .PasswordExpired | .MustChange { c.doubt_or_count(Doubt { account: client_id, count: false }) }
+            fail refusal_error(r)
+        }
     }
     if proof.is_some() { c.note_sign_in(client_id, true) }
 
