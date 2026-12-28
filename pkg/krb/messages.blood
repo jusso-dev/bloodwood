@@ -16,6 +16,10 @@ pub struct KdcRequest {
     pub tickets: Vec<Ticket>
     /// The request body as sent, which the TGS checksum covers.
     pub body: Vec<u8>
+    /// Set when the request came inside FAST armor.
+    pub armor: Option<Armor> = .None
+    /// The whole message as it arrived.
+    pub wire: Vec<u8> = []
 }
 
 pub fn decode_kdc_request(d: [u8]) -> KdcRequest fails { Bad } { kdc_request(d) catch { asn1.Bad { at } => fail Bad { at } } }
@@ -32,6 +36,11 @@ priv fn kdc_request(d: [u8]) -> KdcRequest fails { asn1.Bad } {
         padata = get_padata(mut pr)?
     }
     let raw = s.bytes(asn1.ctx(4))?.to_vec()
+    kdc_request_body(kind, padata, raw)?
+}
+
+/// The part of a request that armor can carry on its own.
+priv fn kdc_request_body(kind: i64, padata: Vec<Typed>, move raw: Vec<u8>) -> KdcRequest fails { asn1.Bad } {
     let br = asn1.Reader.new(raw)
     let b = br.open(asn1.SEQ)?
     let options = get_flags(mut b, 0)?
@@ -61,7 +70,7 @@ priv fn kdc_request(d: [u8]) -> KdcRequest fails { asn1.Bad } {
         let q = t.open(asn1.SEQ)?
         while !q.done() { tickets.push(get_ticket(mut q)?) }
     }
-    KdcRequest { kind, padata, options, cname, realm, sname, till, renew, nonce, etypes, enc_auth_data, tickets, body: raw }
+    KdcRequest { kind, padata: padata.clone(), options, cname, realm, sname, till, renew, nonce, etypes, enc_auth_data, tickets, body: raw }
 }
 
 pub fn encode_ticket_body(t: TicketBody) -> Vec<u8> {

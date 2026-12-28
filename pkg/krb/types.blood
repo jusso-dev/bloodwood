@@ -23,6 +23,14 @@ pub const U_AP_REQ_CHECKSUM: u32 = 10
 pub const U_AP_REQ_AUTH: u32 = 11
 pub const U_AP_REP: u32 = 12
 pub const U_PRIV: u32 = 13
+// Armoring (RFC 6113) and protected replies (RFC 6806 section 11).
+pub const U_FAST_REQ_CHECKSUM: u32 = 50
+pub const U_FAST_REQ: u32 = 51
+pub const U_FAST_REP: u32 = 52
+pub const U_FAST_FINISHED: u32 = 53
+pub const U_CHALLENGE_CLIENT: u32 = 54
+pub const U_CHALLENGE_KDC: u32 = 55
+pub const U_AS_REQ_CHECKSUM: u32 = 56
 /// PAC signatures and PA-FOR-USER (MS-SFU section 2.2.1).
 pub const U_KERB_NON_KERB_CKSUM: u32 = 17
 
@@ -33,6 +41,11 @@ pub const PA_ETYPE_INFO2: i32 = 19
 pub const PA_PAC_REQUEST: i32 = 128
 pub const PA_FOR_USER: i32 = 129
 pub const PA_S4U_X509_USER: i32 = 130
+/// Lets a client keep state between tries. This KDC needs none, but clients look for it.
+pub const PA_FX_COOKIE: i32 = 133
+pub const PA_FX_FAST: i32 = 136
+pub const PA_FX_ERROR: i32 = 137
+pub const PA_ENCRYPTED_CHALLENGE: i32 = 138
 pub const PA_REQ_ENC_PA_REP: i32 = 149
 pub const PA_SUPPORTED_ENCTYPES: i32 = 165
 pub const PA_PAC_OPTIONS: i32 = 167
@@ -86,6 +99,7 @@ pub const E_INAPP_CKSUM: i32 = 50
 pub const E_RESPONSE_TOO_BIG: i32 = 52
 pub const E_GENERIC: i32 = 60
 pub const E_WRONG_REALM: i32 = 68
+pub const E_UNKNOWN_FAST_OPTION: i32 = 93
 
 // Name types.
 pub const NT_PRINCIPAL: i32 = 1

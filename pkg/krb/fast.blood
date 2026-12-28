@@ -1,0 +1,156 @@
+/// FAST armor: Kerberos requests and replies inside a second layer of encryption (RFC 6113).
+///
+/// Someone who listens cannot then guess at a password from what a sign-in sends, and cannot forge
+/// an error. The key comes from another ticket, usually the computer's own.
+namespace krb
+
+/// What protects one request and its reply.
+pub struct Armor {
+    pub key: crypt.Key
+    /// The client asked for its name to be left out of what everyone can read.
+    pub hide: bool = false
+}
+
+pub struct ArmoredRequest {
+    /// The kind of armor and its value. Only a request for a further ticket may leave it out.
+    pub armor: Option<Typed>
+    pub checksum: Typed
+    pub sealed: Sealed
+}
+
+pub fn decode_armored_request(d: [u8]) -> ArmoredRequest fails { Bad } { armored_request(d) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn armored_request(d: [u8]) -> ArmoredRequest fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let a = top.open(asn1.ctx(0))?
+    let s = a.open(asn1.SEQ)?
+    let armor: Option<Typed> = .None
+    if s.open_opt(asn1.ctx(0))? is .Some(m) {
+        let mm = asn1.Reader.new(m.rest())
+        let q = mm.open(asn1.SEQ)?
+        armor = .Some(Typed { kind: get_int(mut q, 0)?.to_i32(), data: get_octets(mut q, 1)? })
+    }
+    let c = s.open(asn1.ctx(1))?
+    let q = c.open(asn1.SEQ)?
+    let checksum = Typed { kind: get_int(mut q, 0)?.to_i32(), data: get_octets(mut q, 1)? }
+    let e = s.open(asn1.ctx(2))?
+    ArmoredRequest { armor, checksum, sealed: get_sealed(mut e)? }
+}
+
+/// The request inside the armor, with its FAST options.
+pub fn decode_inner_request(kind: i64, d: [u8]) -> (u32, KdcRequest) fails { Bad } { inner_request(kind, d) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn inner_request(kind: i64, d: [u8]) -> (u32, KdcRequest) fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let s = top.open(asn1.SEQ)?
+    let options = get_flags(mut s, 0)?
+    let p = s.open(asn1.ctx(1))?
+    let padata = get_padata(mut p)?
+    let raw = s.bytes(asn1.ctx(2))?.to_vec()
+    (options, kdc_request_body(kind, padata, raw)?)
+}
+
+/// `PA-FX-FAST-REPLY` around an encrypted response.
+pub fn encode_armored_reply(sealed: Sealed) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let a = w.open(asn1.ctx(0))
+    let s = w.open(asn1.SEQ)
+    let e = w.open(asn1.ctx(0))
+    put_sealed(mut w, sealed)
+    w.close(e)
+    w.close(s)
+    w.close(a)
+    w.finish()
+}
+
+/// What ends a successful exchange: it binds the ticket to the armor.
+pub struct Finished {
+    pub time: i64
+    pub crealm: str
+    pub cname: Name
+    /// Over the ticket, with the armor key.
+    pub checksum: Typed
+}
+
+pub struct ArmoredResponse {
+    pub padata: Vec<Typed>
+    /// Mixed into the reply key.
+    pub strengthen: Option<crypt.Key> = .None
+    pub finished: Option<Finished> = .None
+    pub nonce: i64
+}
+
+pub fn encode_armored_response(r: ArmoredResponse) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    let p = w.open(asn1.ctx(0))
+    w.raw(encode_padata(r.padata))
+    w.close(p)
+    if r.strengthen is .Some(k) { put_key(mut w, 1, k) }
+    if r.finished is .Some(f) {
+        let m = w.open(asn1.ctx(2))
+        let q = w.open(asn1.SEQ)
+        put_time(mut w, 0, f.time)
+        w.ctx_int(1, 0)
+        put_text(mut w, 2, f.crealm)
+        put_name(mut w, 3, f.cname)
+        let c = w.open(asn1.ctx(4))
+        w.raw(encode_checksum(f.checksum))
+        w.close(c)
+        w.close(q)
+        w.close(m)
+    }
+    w.ctx_int(3, r.nonce)
+    w.close(s)
+    w.finish()
+}
+
+/// `Checksum`.
+pub fn encode_checksum(c: Typed) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, c.kind.to_i64())
+    w.ctx_octets(1, c.data)
+    w.close(s)
+    w.finish()
+}
+
+/// `EncryptedData` on its own.
+pub fn encode_sealed(e: Sealed) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    put_sealed(mut w, e)
+    w.finish()
+}
+
+/// `PA-ENC-TS-ENC`: the time.
+pub fn encode_timestamp(t: i64) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    put_time(mut w, 0, t)
+    w.ctx_int(1, 0)
+    w.close(s)
+    w.finish()
+}
+
+/// A ticket on its own, for the checksum in [[Finished]].
+pub fn encode_ticket(t: Ticket) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    put_ticket(mut w, t)
+    w.finish()
+}
+
+test "damaged armor is refused, never a crash" {
+    let good: Vec<u8> = [0xa0, 47, 0x30, 45, 0xa0, 13, 0x30, 11, 0xa0, 3, 2, 1, 1, 0xa1, 4, 4, 2, 7, 7, 0xa1, 13, 0x30, 11, 0xa0, 3, 2, 1, 16, 0xa1, 4, 4, 2, 9, 9,
+        0xa2, 13, 0x30, 11, 0xa0, 3, 2, 1, 18, 0xa2, 4, 4, 2, 5, 5]
+    let a = decode_armored_request(good)?
+    assert a.armor is .Some(_) && a.checksum.kind == 16 && a.sealed.cipher == [5u8, 5].to_vec()
+    for n in 0..good.len() { assert (try decode_armored_request(good.view_of()[..n])).is_err() }
+    for i in 0..good.len() {
+        for bit in 0u8..8 {
+            let b = good.clone()
+            b[i] = b[i] ^ (1u8 << bit)
+            let _ = try decode_armored_request(b)
+            let _ = try decode_inner_request(AS_REQ, b)
+        }
+    }
+}

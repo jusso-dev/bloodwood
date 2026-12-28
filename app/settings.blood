@@ -20,6 +20,7 @@ pub struct Settings {
     pub allow_cleartext_bind: bool = false
     pub allow_unsigned: bool = false
     pub allow_rc4: bool = false
+    pub kerberos_armoring: dc.Armoring = .Supported
     pub allow_netlogon: bool = false
     pub netlogon_kerberos: bool = false
     pub ticket_hours: i64 = 10
@@ -58,6 +59,9 @@ addresses = 127.0.0.1
 ticket_hours = 10
 renew_days = 7
 clock_skew_minutes = 5
+# Kerberos armoring (FAST) hides sign-ins inside a ticket that the client already has, usually
+# its computer's. off, supported or required. Computers themselves never need it.
+kerberos_armoring = supported
 
 # How often to pull changes from other servers.
 replicate_seconds = 15
@@ -116,6 +120,12 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             }
             "allow_cleartext_bind" => s.allow_cleartext_bind = yes(name, value)?
             "allow_unsigned" => s.allow_unsigned = yes(name, value)?
+            "kerberos_armoring" => s.kerberos_armoring = match value {
+                "off" => .Off
+                "supported" => .Supported
+                "required" => .Required
+                _ => fail failure("'$name' on line $n takes off, supported or required")
+            }
             "allow_rc4" => s.allow_rc4 = yes(name, value)?
             "netlogon_kerberos" => s.netlogon_kerberos = yes(name, value)?
             "allow_netlogon" => s.allow_netlogon = yes(name, value)?
@@ -159,7 +169,7 @@ pub fn Settings.reach(s: Settings) -> Option<str> {
 
 pub fn Settings.config(s: Settings) -> dc.Config {
     dc.Config {
-        allow_cleartext_bind: s.allow_cleartext_bind, allow_unsigned: s.allow_unsigned, allow_rc4: s.allow_rc4,
+        allow_cleartext_bind: s.allow_cleartext_bind, allow_unsigned: s.allow_unsigned, allow_rc4: s.allow_rc4, armoring: s.kerberos_armoring,
         legacy: dir.Legacy { nt_hash: s.allow_rc4, channel_hash: s.allow_netlogon }, allow_netlogon: s.allow_netlogon, netlogon_kerberos: s.netlogon_kerberos, ticket_life: s.ticket_hours * 3600, service_life: s.ticket_hours * 3600,
         renew_life: s.renew_days * 86400, max_skew: s.clock_skew_minutes * 60, addresses: s.addresses.clone(), ldap_port: s.ldap_port,
         kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port, ldaps_port: s.ldaps_port, rpc_port: s.rpc_port, web_services: s.web_services,

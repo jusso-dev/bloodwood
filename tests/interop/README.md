@@ -49,6 +49,8 @@ container (`roles.sh`).
 
 The `ldap` suite runs OpenLDAP's tools on the host, without a container (`ldap.sh`).
 The `changes` suite follows changes with ldap3 (`linux-changes.sh`).
+The `armor` suite signs in with MIT Kerberos on a server that requires armoring
+(`linux-armor.sh`).
 
 The `web` suite needs a client built on Microsoft's WCF libraries for .NET. Build it
 once with `tests/interop/adws/build.sh`, which needs the .NET 10 SDK. It is a test tool,

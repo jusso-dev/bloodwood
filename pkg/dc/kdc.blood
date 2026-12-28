@@ -4,9 +4,11 @@ namespace dc
 /// An error reply on its way to the client.
 priv struct Deny {
     code: i32
-    /// Pre-authentication hints, or a Windows status in the form clients expect.
+    /// A Windows status in the form clients expect.
     data: Vec<u8> = []
     text: str = ""
+    /// Ways to prove a password that the client could use.
+    hints: Vec<krb.Typed> = []
 }
 
 priv fn deny(code: i32) -> Deny { Deny { code } }
@@ -20,8 +22,8 @@ priv const PREFERENCE: [i32; 5] = [18, 17, 20, 19, 23]
 /// Answer one Kerberos message. An empty result means there is nothing sensible to say.
 pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, std.sys.Random } {
     let q = krb.decode_kdc_request(request) catch { _ => return [] }
-    let r: Result<Vec<u8>, Deny> = if q.kind == krb.AS_REQ { try c.authenticate(q) } else { try c.grant(q) }
-    match r {
+    q.wire = request.to_vec()
+    match (try c.answer(mut q)) {
         .Ok(b) => b.clone()
         .Err(e) => {
             let sname = q.sname ?? krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", c.dit.realm()] }
@@ -29,9 +31,23 @@ pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, std.sys.Ra
                 let who = if q.cname is .Some(n) { n.text() } else { "?" }
                 c.log("Kerberos request from '$who' for '${sname.text()}' refused with error ${e.code}${if e.text.is_empty() { "" } else { ": ${e.text}" }}")
             }
-            krb.encode_error(krb.ErrorInfo { code: e.code, now: c.dit.now, realm: c.dit.realm(), sname, text: e.text.clone(), data: e.data.clone() })
+            let info = krb.ErrorInfo { code: e.code, now: c.dit.now, realm: c.dit.realm(), sname, text: e.text.clone(), data: e.data.clone() }
+            if q.armor is .Some(a) { return armored_error(a, info, e.hints, q.nonce) }
+            if e.hints.len() > 0 { info.data = krb.encode_padata(e.hints) }
+            krb.encode_error(info)
         }
     }
+}
+
+/// Take off any armor, which leaves the real request in `q`, and answer it.
+priv fn Core.answer(mut c: Core, mut q: krb.KdcRequest) -> Vec<u8> needs { Store, std.sys.Random } fails { Deny } {
+    if q.kind == krb.AS_REQ {
+        c.unwrap_sign_in(mut q)?
+        return c.authenticate(q)?
+    }
+    let s = c.shown_ticket(q)?
+    c.unwrap_ticket_request(mut q, s)?
+    if s.visitor is .Some(v) { c.grant_visitor(q, s, v.0, v.1)? } else { c.grant(q, s)? }
 }
 
 /// The error that matches a refusal, with the NT status Windows clients show (MS-KILE section 2.2.1).
@@ -154,24 +170,40 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
 
     let uac = client.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
     let flags = krb.F_INITIAL
-    let proof = krb.find_typed(q.padata, krb.PA_ENC_TIMESTAMP)
+    let hints: Vec<krb.Typed> = [krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }]
+    if q.armor is .Some(_) { hints.push(krb.Typed { kind: krb.PA_ENCRYPTED_CHALLENGE, data: [] }) }
+    if c.config.armoring is .Required && q.armor.is_none() && !c.dit.is_a(client, "computer") {
+        fail Deny { code: krb.E_POLICY, text: "This domain only takes sign-ins inside FAST armor" }
+    }
+    // Inside armor there is a proof that also tells the client that the server knows its password.
+    let proof = krb.find_typed(q.padata, if q.armor.is_some() { krb.PA_ENCRYPTED_CHALLENGE } else { krb.PA_ENC_TIMESTAMP })
     if proof is .Some(p) {
         let sealed = krb.decode_sealed(p) catch { _ => fail deny(krb.E_PREAUTH_FAILED) }
-        if sealed.etype == crypt.RC4_HMAC && (!c.config.allow_rc4 || protected) { fail deny(krb.E_ETYPE_NOSUPP) }
-        let .Some(k) = account_key(client, sealed.etype, .None) else { fail deny(krb.E_ETYPE_NOSUPP) }
-        let plain = crypt.decrypt(k.0, krb.U_PA_TIMESTAMP, sealed.cipher) catch { _ => {
+        let key = mine.0.clone()
+        let usage = krb.U_PA_TIMESTAMP
+        if q.armor is .Some(a) {
+            key = crypt.combine(a.key, mine.0, "clientchallengearmor", "challengelongterm") catch { _ => fail deny(krb.E_ETYPE_NOSUPP) }
+            usage = krb.U_CHALLENGE_CLIENT
+            if sealed.etype != key.etype { fail deny(krb.E_PREAUTH_FAILED) }
+        } else {
+            if sealed.etype == crypt.RC4_HMAC && (!c.config.allow_rc4 || protected) { fail deny(krb.E_ETYPE_NOSUPP) }
+            let .Some(k) = account_key(client, sealed.etype, .None) else { fail deny(krb.E_ETYPE_NOSUPP) }
+            key = k.0.clone()
+        }
+        let plain = crypt.decrypt(key, usage, sealed.cipher) catch { _ => {
             c.note_sign_in(client_id, false)
             c.log("sign-in failed for '${cname.text()}': wrong password")
-            fail Deny { code: krb.E_PREAUTH_FAILED, data: krb.encode_padata([krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }]) }
+            fail Deny { code: krb.E_PREAUTH_FAILED, hints }
         } }
         let at = krb.decode_timestamp(plain) catch { _ => fail deny(krb.E_PREAUTH_FAILED) }
         if at > now + c.config.max_skew || at < now - c.config.max_skew { fail deny(krb.E_SKEW) }
         flags = flags | krb.F_PRE_AUTHENT
     } else if uac & dir.UAC_NO_PREAUTH == 0 {
-        fail Deny { code: krb.E_PREAUTH_REQUIRED, data: krb.encode_padata([
-            krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) },
-            krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: [] },
-        ]) }
+        if q.armor.is_none() {
+            hints.push(krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: [] })
+            if !(c.config.armoring is .Off) { hints.push(krb.Typed { kind: krb.PA_FX_FAST, data: [] }) }
+        }
+        fail Deny { code: krb.E_PREAUTH_REQUIRED, hints }
     }
     // A password that has run out still works for changing it.
     if !is_change {
@@ -200,6 +232,9 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
         krb.Name { kind: krb.NT_PRINCIPAL, parts: [client.text(dir.A_SAM_ACCOUNT_NAME)] }
     } else { cname.clone() }
     let served = if is_tgt { krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", realm.clone()] } } else { sname.clone() }
+    // A client that asks gets proof that nobody changed its request, and hears about armor there.
+    let wants_proof = krb.find_typed(q.padata, krb.PA_REQ_ENC_PA_REP).is_some()
+    if wants_proof && is_tgt { flags = flags | krb.F_ENC_PA_REP }
     let body = krb.TicketBody { flags, key: new_key(st)?, crealm: realm.clone(), cname: name.clone(), auth_time: now, start: now, end, renew_till }
     let wants_pac = if krb.find_typed(q.padata, krb.PA_PAC_REQUEST) is .Some(x) { krb.decode_pac_request(x) } else { true }
     let ticket = c.issue(body, client, service, tk, served, is_tgt, wants_pac)?
@@ -207,10 +242,19 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
         kind: krb.AS_REP, key: body.key.clone(), nonce: q.nonce, flags, auth_time: now, start: now, end, renew_till, srealm: realm.clone(), sname: served.clone(),
         key_expires: expiry(c.dit.password_expiry(client)),
     }
-    let sealed = seal(mine.0, krb.U_AS_REP, krb.encode_reply_body(reply), .Some(mine.1))?
-    let pa: Vec<krb.Typed> = [krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }]
+    let out = Envelope { key: mine.0.clone(), padata: [krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }], crealm: realm.clone(), cname: name.clone() }
+    if q.armor is .Some(a) {
+        if proof.is_some() { out.padata.push(krb.Typed { kind: krb.PA_ENCRYPTED_CHALLENGE, data: kdc_challenge(a.key, mine.0, now)? }) }
+        out.wrap(a, ticket, q.nonce, now)?
+    }
+    if wants_proof {
+        let sum = crypt.checksum(out.key, krb.U_AS_REQ_CHECKSUM, q.wire) catch { _ => fail deny(krb.E_GENERIC) }
+        reply.padata.push(krb.Typed { kind: krb.PA_REQ_ENC_PA_REP, data: krb.encode_checksum(krb.Typed { kind: crypt.checksum_type(out.key.etype) ?? 0, data: sum }) })
+        if !(c.config.armoring is .Off) { reply.padata.push(krb.Typed { kind: krb.PA_FX_FAST, data: [] }) }
+    }
+    let sealed = seal(out.key, krb.U_AS_REP, krb.encode_reply_body(reply), .Some(mine.1))?
     c.log("ticket for '${name.text()}' to '${served.text()}'")
-    krb.encode_kdc_reply(krb.AS_REP, pa, realm, name, ticket, sealed)
+    krb.encode_kdc_reply(krb.AS_REP, out.padata, out.crealm, out.cname, ticket, sealed)
 }
 
 priv fn expiry(ft: i64) -> Option<i64> { if ft == dir.NEVER || ft <= 0 { .None } else { .Some(dir.from_filetime(ft)) } }
@@ -284,19 +328,42 @@ pub fn Core.pac_buffers(c: Core, o: dir.Obj, body: krb.TicketBody, with_local: b
     ]
 }
 
-/// The ticket-granting exchange: show a ticket, get another.
-priv fn Core.grant(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, std.sys.Random } fails { Deny } {
-    let now = c.dit.now
-    let realm = c.dit.realm()
+/// A ticket that came with a request for another, opened, with proof that it is the client's.
+pub struct Shown {
+    ap: krb.ApRequest
+    tgt: krb.TicketBody
+    auth: krb.Authenticator
+    /// For a user of a trusted forest: the trust, and the key that signed the PAC.
+    visitor: Option<(crypt.Key, Trust)> = .None
+}
+
+priv fn Core.shown_ticket(c: Core, q: krb.KdcRequest) -> Shown fails { Deny } {
     let .Some(raw) = krb.find_typed(q.padata, krb.PA_TGS_REQ) else { fail deny(krb.E_PREAUTH_REQUIRED) }
     let ap = krb.decode_ap_request(raw) catch { _ => fail deny(krb.E_GENERIC) }
     let .Some(tgt_id) = c.krbtgt() else { fail deny(krb.E_GENERIC) }
     if ap.ticket.sname.parts.len() != 2 || dir.fold(ap.ticket.sname.parts[0]) != "krbtgt" { fail deny(krb.E_NOT_US) }
-    if dir.fold(ap.ticket.realm) != c.dit.dns_domain() { return c.grant_visitor(q, ap)? }
-    let tgt = c.open_ticket(tgt_id, ap.ticket) catch { Refused { code } => fail deny(code) }
-    if tgt.end < now && q.options & krb.O_RENEW == 0 { fail deny(krb.E_TKT_EXPIRED) }
+    let visitor: Option<(crypt.Key, Trust)> = .None
+    let tgt: krb.TicketBody = if dir.fold(ap.ticket.realm) != c.dit.dns_domain() {
+        let (body, key, t) = c.open_referral(ap.ticket) catch { Refused { code } => fail deny(code) }
+        visitor = .Some((key, t))
+        body
+    } else {
+        c.open_ticket(tgt_id, ap.ticket) catch { Refused { code } => fail deny(code) }
+    }
     let auth = c.open_authenticator(tgt, ap.authenticator, krb.U_TGS_REQ_AUTH) catch { Refused { code } => fail deny(code) }
     check_request(q, tgt.key, auth)?
+    Shown { ap, tgt, auth, visitor }
+}
+
+/// The ticket-granting exchange: show a ticket, get another.
+priv fn Core.grant(mut c: Core, q: krb.KdcRequest, s: Shown) -> Vec<u8> needs { Store, std.sys.Random } fails { Deny } {
+    let now = c.dit.now
+    let realm = c.dit.realm()
+    let .Some(tgt_id) = c.krbtgt() else { fail deny(krb.E_GENERIC) }
+    let ap = s.ap.clone()
+    let tgt = s.tgt.clone()
+    let auth = s.auth.clone()
+    if tgt.end < now && q.options & krb.O_RENEW == 0 { fail deny(krb.E_TKT_EXPIRED) }
     let .Some(caller_id) = c.ticket_account(tgt, ap.ticket, tgt_id) else { fail deny(krb.E_TGT_REVOKED) }
     let caller: dir.Obj = c.dit.edit(caller_id) catch { _ => fail deny(krb.E_TGT_REVOKED) }
     if c.dit.sign_in_refusal(caller, false) is .Some(r) { fail refusal_error(r) }
@@ -408,13 +475,16 @@ priv fn Core.reply_to(mut c: Core, q: krb.KdcRequest, tgt: krb.TicketBody, auth:
         kind: krb.TGS_REP, key: body.key.clone(), nonce: q.nonce, flags: body.flags, auth_time: body.auth_time, start: body.start, end: body.end, renew_till: body.renew_till,
         srealm: c.dit.realm(), sname: ticket.sname.clone(),
     }
-    let sealed = if auth.subkey is .Some(k) {
-        seal(k.clone(), krb.U_TGS_REP_SUBKEY, krb.encode_reply_body(reply), .None)?
-    } else {
-        seal(tgt.key, krb.U_TGS_REP_SESSION, krb.encode_reply_body(reply), .None)?
+    let out = Envelope { key: tgt.key.clone(), padata: [], crealm: tgt.crealm.clone(), cname: body.cname.clone() }
+    let usage = krb.U_TGS_REP_SESSION
+    if auth.subkey is .Some(k) {
+        out.key = k.clone()
+        usage = krb.U_TGS_REP_SUBKEY
     }
+    if q.armor is .Some(a) { out.wrap(a, ticket, q.nonce, c.dit.now)? }
+    let sealed = seal(out.key, usage, krb.encode_reply_body(reply), .None)?
     c.log("ticket for '${body.cname.text()}' of ${tgt.crealm} to '${ticket.sname.text()}'")
-    krb.encode_kdc_reply(krb.TGS_REP, [], tgt.crealm, body.cname, ticket, sealed)
+    krb.encode_kdc_reply(krb.TGS_REP, out.padata, out.crealm, out.cname, ticket, sealed)
 }
 
 /// Whether a request asks for more than a plain ticket. Delegation and renewal stay inside a forest.
@@ -437,10 +507,9 @@ priv fn Core.grant_referral(mut c: Core, q: krb.KdcRequest, tgt: krb.TicketBody,
 }
 
 /// Give a user of a trusted forest a ticket to a service here.
-priv fn Core.grant_visitor(mut c: Core, q: krb.KdcRequest, ap: krb.ApRequest) -> Vec<u8> needs { std.sys.Random } fails { Deny } {
-    let (tgt, key, t) = c.open_referral(ap.ticket) catch { Refused { code } => fail deny(code) }
-    let auth = c.open_authenticator(tgt, ap.authenticator, krb.U_TGS_REQ_AUTH) catch { Refused { code } => fail deny(code) }
-    check_request(q, tgt.key, auth)?
+priv fn Core.grant_visitor(mut c: Core, q: krb.KdcRequest, s: Shown, key: crypt.Key, t: Trust) -> Vec<u8> needs { std.sys.Random } fails { Deny } {
+    let tgt = s.tgt.clone()
+    let auth = s.auth.clone()
     if is_special(q) { fail deny(krb.E_BADOPTION) }
     let who = c.referred_user(tgt, key, t) catch { Refused { code } => fail deny(code) }
     let .Some(sname) = q.sname else { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }

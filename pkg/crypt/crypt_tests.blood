@@ -103,6 +103,15 @@ test "every profile round trips and refuses a changed byte" {
     }
 }
 
+test "RFC 6113 KRB-FX-CF2 vectors for AES128 and RC4" {
+    let a = string_to_key(AES128_SHA1, "key1", std.bytes.of_str("key1"), 0)?
+    let b = string_to_key(AES128_SHA1, "key2", std.bytes.of_str("key2"), 0)?
+    assert combine(a, b, "a", "b")?.bytes == hex("97df97e4b798b29eb31ed7280287a92a")
+    let c = string_to_key(RC4_HMAC, "key1", std.bytes.of_str("key1"), 0)?
+    let d = string_to_key(RC4_HMAC, "key2", std.bytes.of_str("key2"), 0)?
+    assert combine(c, d, "a", "b")?.bytes == hex("24d7f6b6bae4e5c00d2082c5ebab3672")
+}
+
 test "RFC 6113 KRB-FX-CF2 vector for AES256" {
     let a = string_to_key(AES256_SHA1, "key1", std.bytes.of_str("key1"), 0)?
     let b = string_to_key(AES256_SHA1, "key2", std.bytes.of_str("key2"), 0)?

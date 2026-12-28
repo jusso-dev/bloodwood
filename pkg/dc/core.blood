@@ -9,6 +9,7 @@ pub struct Config {
     pub allow_unsigned: bool = false
     /// Issue and accept RC4 Kerberos tickets. Also needs [[dir.Legacy.nt_hash]].
     pub allow_rc4: bool = false
+    pub armoring: Armoring = .Supported
     /// Let member computers open a Netlogon secure channel. Also needs [[dir.Legacy.channel_hash]].
     pub allow_netlogon: bool = false
     /// Let computers use Kerberos in place of the Netlogon channel's own protection. This form needs no

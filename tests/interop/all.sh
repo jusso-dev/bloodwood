@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every client suite, each against its own lab, JOBS of them (3) at a time.
-#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles ldap changes
+#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor
 # DOCKER names the docker command, such as "docker --context colima".
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -8,13 +8,14 @@ cd "$(dirname "$0")/../.." || exit 1
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
 mkdir -p "$root"
-suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles ldap changes}
+suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
     local script=$1 extra=
     case $1 in
         winbind | policy) settings=allow_netlogon=true ;;
         # The same client, with its secure channel resting on Kerberos and the older one switched off.
+        armor) settings=kerberos_armoring=required ;;
         channel) settings=netlogon_kerberos=true script=winbind extra="-e KERBEROS_CHANNEL=1" ;;
     esac
     LAB_OFFSET=$2 LAB_SETTINGS=$settings tests/interop/lab.sh start "$lab" || return 1

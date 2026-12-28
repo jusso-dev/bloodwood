@@ -1,0 +1,108 @@
+/// FAST armor on the KDC's side (RFC 6113, MS-KILE section 3.3.5.4).
+///
+/// A sign-in is armored with a ticket that the client already has, usually its computer's. A
+/// request for a further ticket is armored with the ticket it shows anyway.
+namespace dc
+
+@derive(Copy, Eq)
+pub enum Armoring {
+    Off
+    Supported
+    /// Only computers may sign in without it, since they have no ticket to begin with.
+    Required
+}
+
+/// FX_FAST_ARMOR_AP_REQUEST: the armor is a ticket.
+priv const ARMOR_TICKET: i32 = 1
+priv const HIDE_NAMES: u32 = 0x4000_0000
+/// Options that a KDC must understand or refuse.
+priv const CRITICAL: u32 = 0xffff_0000
+
+priv fn broken(text: str) -> Deny { Deny { code: krb.E_PREAUTH_FAILED, text: text.clone() } }
+
+/// Take the armor off a sign-in, if it has any.
+pub fn Core.unwrap_sign_in(c: Core, mut q: krb.KdcRequest) fails { Deny } {
+    if c.config.armoring is .Off { return }
+    let .Some(raw) = krb.find_typed(q.padata, krb.PA_FX_FAST) else { return }
+    let r = krb.decode_armored_request(raw) catch { _ => fail broken("The armor is damaged") }
+    let .Some(a) = r.armor else { fail broken("The armor names no ticket") }
+    if a.kind != ARMOR_TICKET { fail broken("Armor of type ${a.kind} is not supported") }
+    let ap = krb.decode_ap_request(a.data) catch { _ => fail broken("The armor's ticket is damaged") }
+    let .Some(tgt_id) = c.krbtgt() else { fail deny(krb.E_GENERIC) }
+    let name = ap.ticket.sname
+    if name.parts.len() != 2 || dir.fold(name.parts[0]) != "krbtgt" || dir.fold(ap.ticket.realm) != c.dit.dns_domain() { fail deny(krb.E_NOT_US) }
+    let ticket = c.open_ticket(tgt_id, ap.ticket) catch { Refused { code } => fail deny(code) }
+    let auth = c.open_authenticator(ticket, ap.authenticator, krb.U_AP_REQ_AUTH) catch { Refused { code } => fail deny(code) }
+    let .Some(owner) = c.ticket_account(ticket, ap.ticket, tgt_id) else { fail deny(krb.E_TGT_REVOKED) }
+    if c.dit.get(owner) is .Some(o) { if c.dit.sign_in_refusal(o, false).is_some() { fail deny(krb.E_TGT_REVOKED) } }
+    let covered = q.body.clone()
+    open_armor(mut q, r, ticket.key, auth, covered)?
+}
+
+/// Take the armor off a request for a further ticket. The ticket in the request is the armor.
+pub fn Core.unwrap_ticket_request(c: Core, mut q: krb.KdcRequest, s: Shown) fails { Deny } {
+    if c.config.armoring is .Off { return }
+    let .Some(raw) = krb.find_typed(q.padata, krb.PA_FX_FAST) else { return }
+    let r = krb.decode_armored_request(raw) catch { _ => fail broken("The armor is damaged") }
+    // A second ticket would say which computer the user sits at. Nothing here uses that.
+    if r.armor.is_some() { fail broken("Compound identity is not supported") }
+    let covered = krb.find_typed(q.padata, krb.PA_TGS_REQ) ?? []
+    open_armor(mut q, r, s.tgt.key, s.auth, covered)?
+}
+
+/// Put the inner request in place of the outer one, which could have been changed on its way.
+priv fn open_armor(mut q: krb.KdcRequest, r: krb.ArmoredRequest, session: crypt.Key, auth: krb.Authenticator, covered: Vec<u8>) fails { Deny } {
+    let .Some(subkey) = auth.subkey else { fail broken("The armor has no key of its own") }
+    let key = crypt.combine(subkey, session, "subkeyarmor", "ticketarmor") catch { _ => fail deny(krb.E_ETYPE_NOSUPP) }
+    if (crypt.checksum_type(key.etype) ?? 0) != r.checksum.kind { fail deny(krb.E_SUMTYPE_NOSUPP) }
+    crypt.verify_checksum(key, krb.U_FAST_REQ_CHECKSUM, covered, r.checksum.data) catch { _ => fail deny(krb.E_MODIFIED) }
+    let plain = crypt.decrypt(key, krb.U_FAST_REQ, r.sealed.cipher) catch { _ => fail deny(krb.E_BAD_INTEGRITY) }
+    let (options, inner) = krb.decode_inner_request(q.kind, plain) catch { _ => fail broken("The request inside the armor is damaged") }
+    inner.wire = q.wire.clone()
+    inner.armor = .Some(krb.Armor { key, hide: options & HIDE_NAMES != 0 })
+    q = inner
+    if options & CRITICAL & ~HIDE_NAMES != 0 { fail deny(krb.E_UNKNOWN_FAST_OPTION) }
+}
+
+/// The parts of a reply that armor changes.
+pub struct Envelope {
+    /// What seals the client's part.
+    pub key: crypt.Key
+    pub padata: Vec<krb.Typed>
+    pub crealm: str
+    pub cname: krb.Name
+}
+
+/// Put a reply in armor: what it said in the clear goes inside, and a new key is mixed into its key.
+pub fn Envelope.wrap(mut e: Envelope, a: krb.Armor, ticket: krb.Ticket, nonce: i64, now: i64) needs { std.sys.Random } fails { Deny } {
+    let extra = new_key(e.key.etype)?
+    let sum = crypt.checksum(a.key, krb.U_FAST_FINISHED, krb.encode_ticket(ticket)) catch { _ => fail deny(krb.E_GENERIC) }
+    let done = krb.Finished { time: now, crealm: e.crealm.clone(), cname: e.cname.clone(), checksum: krb.Typed { kind: crypt.checksum_type(a.key.etype) ?? 0, data: sum } }
+    let inside = krb.ArmoredResponse { padata: e.padata.clone(), strengthen: .Some(extra.clone()), finished: .Some(done), nonce }
+    e.key = crypt.combine(extra, e.key, "strengthenkey", "replykey") catch { _ => fail deny(krb.E_GENERIC) }
+    e.padata = [armored(a, inside)?]
+    if a.hide {
+        e.crealm = "WELLKNOWN:ANONYMOUS"
+        e.cname = krb.Name { kind: 11, parts: ["WELLKNOWN", "ANONYMOUS"] }
+    }
+}
+
+priv fn armored(a: krb.Armor, r: krb.ArmoredResponse) -> krb.Typed needs { std.sys.Random } fails { Deny } {
+    krb.Typed { kind: krb.PA_FX_FAST, data: krb.encode_armored_reply(seal(a.key, krb.U_FAST_REP, krb.encode_armored_response(r), .None)?) }
+}
+
+/// Shows the client that this KDC knows its password as well.
+priv fn kdc_challenge(armor: crypt.Key, long: crypt.Key, now: i64) -> Vec<u8> needs { std.sys.Random } fails { Deny } {
+    let k = crypt.combine(armor, long, "kdcchallengearmor", "challengelongterm") catch { _ => fail deny(krb.E_GENERIC) }
+    krb.encode_sealed(seal(k, krb.U_CHALLENGE_KDC, krb.encode_timestamp(now), .None)?)
+}
+
+/// An error whose real content only the client can read.
+priv fn armored_error(a: krb.Armor, e: krb.ErrorInfo, hints: Vec<krb.Typed>, nonce: i64) -> Vec<u8> needs { std.sys.Random } {
+    let list: Vec<krb.Typed> = [krb.Typed { kind: krb.PA_FX_ERROR, data: krb.encode_error(e) }]
+    for h in hints { list.push(h.clone()) }
+    if hints.len() > 0 { list.push(krb.Typed { kind: krb.PA_FX_COOKIE, data: b"bloodwood" }) }
+    let outer = krb.ErrorInfo { code: e.code, now: e.now, realm: e.realm.clone(), sname: e.sname.clone() }
+    if (try armored(a, krb.ArmoredResponse { padata: list, nonce })).ok() is .Some(p) { outer.data = krb.encode_padata([p]) }
+    krb.encode_error(outer)
+}
