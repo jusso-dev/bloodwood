@@ -145,3 +145,12 @@ pub fn template_with(offset: i64) -> str {
     }
     out
 }
+
+/// A settings file that listens on, and gives out, one address of this machine.
+pub fn at_address(text: str, address: str) -> str {
+    let out: str = ""
+    for line in text.lines() {
+        if line.starts_with("listen = ") { out.push("listen = $address\n") } else if line.starts_with("addresses = ") { out.push("addresses = $address\n") } else { out.push("$line\n") }
+    }
+    out
+}

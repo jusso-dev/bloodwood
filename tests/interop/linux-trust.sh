@@ -1,16 +1,10 @@
 #!/bin/bash
 # Runs inside the client container, once for each stage of trust.sh. The first forest,
-# corp.example.test, is on 127.0.0.1 and the second, wattle.example.test, on 127.0.0.2.
+# corp.example.test, is on 127.0.0.1 and the second, wattle.example.test, on 127.0.0.2. Clients know
+# only the first one's DNS server, and find the second through its conditional forwarder.
 . "$(dirname "$0")/linux-common.sh"
 forward_lab 127.0.0.2 "$SECOND_OFFSET" 2>/dev/null
 sleep 0.5
-echo "127.0.0.2 dc1.wattle.example.test" >> /etc/hosts
-cat >> /etc/krb5.conf <<CONF
-[realms]
-  WATTLE.EXAMPLE.TEST = {
-    kdc = 127.0.0.2
-  }
-CONF
 FAR=dc1.wattle.example.test NEAR=dc1.corp.example.test
 K=--use-kerberos=required
 export FAR NEAR K
@@ -24,6 +18,12 @@ before)
     check "without a trust there is no ticket to the other forest" bash -c "! kvno ldap/$FAR 2>/dev/null"
     ;;
 trusted)
+    check "names in the other forest are found through the forwarder" bash -c "dig +short dc1.wattle.example.test | grep -qx 127.0.0.2 && dig +tcp +short _ldap._tcp.dc._msdcs.wattle.example.test SRV | grep -q dc1.wattle && dig nothing.wattle.example.test | grep -q 'status: NXDOMAIN'"
+    check "a forwarded answer says it is second hand" bash -c "dig dc1.wattle.example.test | grep 'flags:' | grep -v ' aa' | grep -q ' ra'"
+    check "a dead server is passed over for the next" bash -c "dig +time=6 +tries=1 +short a.spare.example.test | grep -qx 10.9.8.7"
+    check "with every server dead the client is told so" bash -c "dig +time=8 +tries=1 a.dead.example.test | grep -q 'status: SERVFAIL'"
+    check "two servers that forward to each other do not loop" bash -c "dig +time=9 +tries=1 a.loop.example.test | grep -q 'status: SERVFAIL' && dig +short dc1.wattle.example.test | grep -qx 127.0.0.2"
+    check "many questions at once all get answers" bash -c "for i in \$(seq 1 150); do echo n\$i.many.wattle.example.test; done > /tmp/q; dig +time=5 -f /tmp/q | grep -c 'status: NXDOMAIN' | grep -qx 150"
     as ann New-Gum-Leaf-99
     check "a user gets a ticket to a service in the other forest" bash -c "kvno ldap/$FAR && klist | grep -q 'Ticket server: ldap/$FAR@WATTLE.EXAMPLE.TEST'"
     check "LDAP there knows who they are" bash -c "who $FAR | grep -qi '^u:CORP.ann'"

@@ -554,6 +554,30 @@ priv fn Client.names(mut c: Client, p: Place, verb: str, a: Args) needs { std.sy
             c.call(.Add { dn: "DC=@,$zone", attrs: [dir.put("objectClass", "dnsNode"), dir.Mod { kind: .Add, attr: "dnsRecord", values: [soa.encode(), ns.encode()] }] }, [])?
             say("Created $name")
         }
+        "forward" => {
+            let name = dir.fold(a.word(2, "a domain name")?)
+            let servers: Vec<dns.Server> = []
+            for x in a.words.slice(3, std.num.max(3, a.words.len())) {
+                let parts = x.split(":")
+                let ip = std.sys.Ipv4Addr.parse(parts[0]) catch { _ => fail failure("'$x' is not an IPv4 address") }
+                let port = if parts.len() == 2 { dir.parse_u64(parts[1]) ?? 0 } else { 53 }
+                if port == 0 || port > 65535 { fail failure("'$x' has no valid port") }
+                servers.push(dns.Server { address: ip.octets(), port: port.to_u16() })
+            }
+            if servers.is_empty() { fail failure("Give at least one server address") }
+            let kind = dns.Property { id: dns.ZONE_TYPE, data: [4, 0, 0, 0] }.encode()
+            let list = dns.Property { id: dns.MASTER_SERVERS, data: dns.encode_servers(servers) }.encode()
+            c.call(.Add { dn: "DC=$name,CN=MicrosoftDNS,DC=DomainDnsZones,${p.base}", attrs: [dir.put("objectClass", "dnsZone"), dir.Mod { kind: .Add, attr: "dNSProperty", values: [kind, list] }] }, [])?
+            say("Questions about $name now go to ${servers.len()} other server(s)")
+        }
+        "unforward" => {
+            let zone = c.zone_dn(p, dir.fold(a.word(2, "a domain name")?))?
+            let r = c.find(zone, 0, .Present("dc"), ["dNSProperty"], [])?
+            let forwarder = r[0].values("dNSProperty").any({ v => if (try dns.Property.decode(v)).ok() is .Some(x) { x.id == dns.ZONE_TYPE && x.data == [4, 0, 0, 0] } else { false } })
+            if !forwarder { fail failure("That zone has records of its own, so it is not a forwarder") }
+            c.call(.Delete { dn: zone }, [])?
+            say("Removed")
+        }
         "add" | "remove" => {
             let zone_name = dir.fold(a.word(2, "a zone")?)
             let zone = c.zone_dn(p, zone_name)?

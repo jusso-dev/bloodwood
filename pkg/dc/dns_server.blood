@@ -17,6 +17,31 @@ pub fn DnsKeys.new() -> DnsKeys { DnsKeys { list: Map.new() } }
 priv struct Zone {
     id: u64
     name: str
+    /// Where to send questions, for a zone that is only a conditional forwarder.
+    servers: Vec<dns.Server>
+}
+
+/// The servers of a conditional forwarder, or nothing for a zone with records of its own.
+priv fn forwards_to(o: dir.Obj) -> Vec<dns.Server> {
+    let forwarder = false
+    let list: Vec<dns.Server> = []
+    for v in o.values(dir.A_DNS_PROPERTY) {
+        let p = dns.Property.decode(v) catch { _ => continue }
+        if p.id == dns.ZONE_TYPE && p.data.len() >= 4 { forwarder = sec.le32(p.data, 0) == dns.FORWARDER }
+        if p.id == dns.MASTER_SERVERS { list = dns.decode_servers(p.data) }
+    }
+    if forwarder { list } else { [] }
+}
+
+/// The question in a message and the servers to send it to, when it is about a partner's name.
+pub fn Core.dns_forward(c: Core, request: [u8]) -> Option<(dns.Question, Vec<dns.Server>)> {
+    let q = dns.Message.decode(request) catch { _ => return .None }
+    // Without "recursion desired" the client wants only what this server knows itself.
+    if q.response || q.opcode != dns.OP_QUERY || !q.recurse || q.questions.len() != 1 { return .None }
+    let ask: dns.Question = q.questions[0].clone()
+    if ask.kind == dns.T_TKEY || ask.kind == dns.T_AXFR || ask.class != dns.C_IN { return .None }
+    let .Some(z) = c.zone_for(ask.name) else { return .None }
+    if z.0.servers.is_empty() { .None } else { .Some((ask, z.0.servers.clone())) }
 }
 
 /// Every zone this server holds.
@@ -28,7 +53,7 @@ priv fn Core.zones(c: Core) -> Vec<Zone> {
         let .Some(top) = at else { continue }
         let .Some(box) = d.child_named(top, "MicrosoftDNS") else { continue }
         for id in d.child_ids(box) {
-            if d.get(id) is .Some(o) { if d.is_a(o, "dnsZone") { out.push(Zone { id, name: dir.fold(o.rdn) }) } }
+            if d.get(id) is .Some(o) { if d.is_a(o, "dnsZone") { out.push(Zone { id, name: dir.fold(o.rdn), servers: forwards_to(o) }) } }
         }
     }
     out
@@ -93,7 +118,7 @@ pub fn Core.dns(mut c: Core, mut keys: DnsKeys, request: [u8], max: u64) -> Vec<
         r.code = dns.REFUSED
         return c.fit(q, r, max)
     }
-    if ask.kind == dns.T_AXFR || ask.class != dns.C_IN {
+    if ask.kind == dns.T_AXFR || ask.class != dns.C_IN || !found.0.servers.is_empty() {
         r.code = dns.REFUSED
         return c.fit(q, r, max)
     }
@@ -349,7 +374,7 @@ priv fn Core.apply_update(mut c: Core, who: dir.Viewer, q: dns.Message) -> u8 ne
     if q.questions.len() != 1 || q.questions[0].kind != dns.T_SOA { return dns.FORMERR }
     let zone_name = q.questions[0].name.clone()
     let zone: Option<u64> = .None
-    for z in c.zones() { if z.name == zone_name { zone = .Some(z.id) } }
+    for z in c.zones() { if z.name == zone_name && z.servers.is_empty() { zone = .Some(z.id) } }
     let .Some(zid) = zone else { return dns.NOTAUTH }
     let rel_of: Vec<Option<str>> = q.answers.map({ x => relative(x.name, zone_name) })
     for i in 0..q.answers.len() {

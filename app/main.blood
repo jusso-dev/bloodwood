@@ -5,6 +5,7 @@ const USAGE: str = r"Bloodwood: a lab directory server compatible with Active Di
 
 Set up and run:
   init --domain corp.example.test [--netbios CORP] [--host dc1] [--site NAME] [--port-offset 1000]
+       [--address 127.0.0.1]
        Create a forest. The administrator password comes from standard input.
   serve                          Run the server until it is interrupted.
   join --server HOST --address IP:PORT --ca FILE --host dc2 [--port-offset 1000] [--user NAME]
@@ -22,6 +23,7 @@ Administer a running server:
   policy    show | set name=value...
   pso       list | add NAME [--precedence N] [--min-length N]... | apply NAME WHO | unapply NAME WHO | delete NAME
   dns       zones | list [ZONE] | add-zone ZONE | add ZONE NAME TYPE DATA | remove ZONE NAME TYPE DATA
+            forward DOMAIN ADDRESS[:PORT]... | unforward DOMAIN
   site      list | add NAME
   subnet    list | add 10.1.0.0/16 SITE | delete SUBNET
   spn       list NAME | add NAME SPN | remove NAME SPN
@@ -147,7 +149,7 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
     let rights = read_share("$share/rights.tsv")?
     let password = read_password()?
     let host = dir.fold(a.option("host") ?? "dc1")
-    let settings = template_with(dir.parse_i64(dir.text_bytes(a.option("port-offset") ?? "0")) ?? 0)
+    let settings = at_address(template_with(dir.parse_i64(dir.text_bytes(a.option("port-offset") ?? "0")) ?? 0), a.option("address") ?? "127.0.0.1")
     let s = read_settings(settings)?
     let now = std.sys.Clock.wall()
     make_home(home)?

@@ -1,0 +1,78 @@
+/// Zone properties as the directory stores them in dNSProperty (MS-DNSP section 2.3.2.1).
+namespace dns
+
+pub const ZONE_TYPE: u32 = 0x1
+pub const MASTER_SERVERS: u32 = 0x91
+
+/// A zone whose questions go to other servers.
+pub const FORWARDER: u32 = 4
+
+pub struct Property {
+    pub id: u32
+    pub data: Vec<u8>
+}
+
+pub fn Property.encode(p: Property) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_le(p.data.len().to_u32())
+    // The length of a name that nothing uses, a flag, and the version.
+    b.push_u32_le(1)
+    b.push_u32_le(0)
+    b.push_u32_le(1)
+    b.push_u32_le(p.id)
+    b.push_bytes(p.data)
+    b.push(0)
+    b
+}
+
+pub fn Property.decode(b: [u8]) -> Property fails { Bad } {
+    if b.len() < 20 { fail Bad { at: 0 } }
+    let n = sec.le32(b, 0).to_u64()
+    if sec.le32(b, 12) != 1 || n > b.len() - 20 { fail Bad { at: 0 } }
+    Property { id: sec.le32(b, 16), data: b[20..20 + n].to_vec() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Server {
+    pub address: [u8; 4]
+    pub port: u16
+}
+
+/// DNS_ADDR_ARRAY (MS-DNSP section 2.2.3.2.3): a 32-byte header, then 64 bytes for each server.
+pub fn encode_servers(list: Vec<Server>) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_le(list.len().to_u32())
+    b.push_u32_le(list.len().to_u32())
+    while b.len() < 32 { b.push(0) }
+    for s in list {
+        let end = b.len() + 64
+        // sockaddr_in, whose port is most significant byte first.
+        b.push_u16_le(2)
+        b.push_u16_be(s.port)
+        b.push_bytes(s.address)
+        while b.len() < end { b.push(0) }
+    }
+    b
+}
+
+/// The IPv4 servers of a list. Port 0 means the usual one.
+pub fn decode_servers(b: [u8]) -> Vec<Server> {
+    let out: Vec<Server> = []
+    if b.len() < 32 { return out }
+    for i in 0..std.num.min(sec.le32(b, 4).to_u64(), (b.len() - 32) / 64) {
+        let at = 32 + i * 64
+        if sec.le16(b, at) != 2 { continue }
+        let port = (b[at + 2].to_u16() << 8) | b[at + 3].to_u16()
+        out.push(Server { address: [b[at + 4], b[at + 5], b[at + 6], b[at + 7]], port: if port == 0 { 53 } else { port } })
+    }
+    out
+}
+
+test "server lists survive storage" {
+    let list: Vec<Server> = [Server { address: [10, 1, 2, 3], port: 53 }, Server { address: [127, 0, 0, 1], port: 11553 }]
+    let p = Property { id: MASTER_SERVERS, data: encode_servers(list) }.encode()
+    let q = Property.decode(p)?
+    assert q.id == MASTER_SERVERS && decode_servers(q.data) == list
+    for n in 0..p.len() { let _ = try Property.decode(p.view_of()[..n]) }
+    assert decode_servers([0xff; 40]).is_empty()
+}

@@ -16,6 +16,15 @@ expect() { local name=$1; shift; if "$@" > /dev/null 2>&1; then echo "ok    $nam
 no() { ! "$@"; }
 add() { echo "$2" | $bw trust add "$3" --netbios "$4" --sid "$5" --home "$1"; }
 SA=$(sid "$A") SB=$(sid "$B")
+# In the container the second forest is at 127.0.0.2, so that is what its DNS should say.
+$bw dns add wattle.example.test dc1 A 127.0.0.2 --home "$B" > /dev/null && $bw dns remove wattle.example.test dc1 A 127.0.0.1 --home "$B" > /dev/null
+da=127.0.0.1:$((10053 + OA)) db=127.0.0.1:$((10053 + OB)) dead=127.0.0.1:9
+{
+    $bw dns forward wattle.example.test $db --home "$A" && $bw dns forward corp.example.test $da --home "$B"
+    $bw dns forward spare.example.test $dead $db --home "$A" && $bw dns add-zone spare.example.test --home "$B" && $bw dns add spare.example.test a A 10.9.8.7 --home "$B"
+    $bw dns forward dead.example.test $dead --home "$A"
+    $bw dns forward loop.example.test $db --home "$A" && $bw dns forward loop.example.test $da --home "$B"
+} > /dev/null || bad=1
 stage before
 expect "a short trust password is refused" no add "$A" short wattle.example.test WATTLE "$SB"
 expect "a domain cannot trust itself" no add "$A" Two-Forest-Handshake corp.example.test CORP "$SA"

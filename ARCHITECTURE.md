@@ -130,6 +130,14 @@ SYSVOL has one owner, the PDC emulator. The other servers send it a list of thei
 files with hashes, and it answers with what to change. They refuse writes
 themselves, because the next copy would undo them.
 
+## DNS forwarding (`app/forward.blood`)
+
+A zone can be a conditional forwarder: questions about its names go to other servers.
+The event loop never waits for them. Each question has its own socket, port and
+number, and an answer counts only if all of them match. Clients with the same question
+share one answer, which also stops two servers that forward to each other from
+passing a question round for ever.
+
 ## Trusts (`pkg/dc/trust.blood`)
 
 A trust is one password that both forests know. The KDC in a user's forest seals a

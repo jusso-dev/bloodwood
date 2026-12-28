@@ -1,0 +1,172 @@
+/// Conditional forwarding: questions about a partner's names go to the partner's DNS servers.
+///
+/// Each question leaves from its own socket on a random port with a random number, and only an
+/// answer that matches the server, the number and the question is passed on. A second client with the
+/// same question waits for the first answer. That also stops two servers that forward to each other
+/// from passing a question round for ever.
+namespace bloodwood
+
+/// Who is waiting: a datagram's sender, or a TCP connection by slot and age.
+pub enum Back {
+    Datagram { index: u64, to: std.sys.SocketAddr }
+    Stream { slot: u64, age: u64 }
+}
+
+pub struct Waiter {
+    back: Back
+    /// The number the client gave its question.
+    id: u16
+}
+
+pub struct Ask {
+    fd: std.os.Fd
+    question: dns.Question
+    query: Vec<u8>
+    servers: Vec<dns.Server>
+    /// Which server has been asked.
+    at: u64 = 0
+    id: u16
+    until_ns: u64
+    waiters: Vec<Waiter>
+}
+
+/// Tokens for these sockets sit between the datagram sockets and the connections.
+pub const T_ASK: u64 = 2000
+priv const MAX_ASKS: u64 = 256
+priv const MAX_WAITERS: u64 = 64
+/// How long each server gets to answer.
+priv const PATIENCE_NS: u64 = 2_000_000_000
+
+priv fn server_address(s: dns.Server) -> Option<std.sys.SocketAddr> {
+    .Some(std.sys.SocketAddr.parse("${s.address[0]}.${s.address[1]}.${s.address[2]}.${s.address[3]}:${s.port}") catch { _ => return .None })
+}
+
+/// Send a client's question to a partner, or join someone who is already waiting for the answer.
+pub fn Loop.ask(mut l: Loop, mut poller: std.sys.Poller, query: Vec<u8>, question: dns.Question, servers: Vec<dns.Server>, back: Back) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
+    let me = Waiter { back: back.clone(), id: (query[0].to_u16() << 8) | query[1].to_u16() }
+    let spare: Option<u64> = .None
+    for i in 0..l.asks.len() {
+        if l.asks[i] is .Some(a) {
+            if a.query.len() != query.len() || !std.slice.eq(a.query.view_of()[2..], query.view_of()[2..]) { continue }
+            if a.waiters.len() < MAX_WAITERS { l.join(i, me) } else { l.fail_waiter(query, me) }
+            return
+        }
+        if spare.is_none() { spare = .Some(i) }
+    }
+    if spare.is_none() && l.asks.len() >= MAX_ASKS { return l.fail_waiter(query, me) }
+    let r = std.sys.Random.bytes(2) catch { _ => return l.fail_waiter(query, me) }
+    // Port 0 lets the system pick, which it does at random.
+    let fd = datagram_on("0.0.0.0", 0) catch { _ => return l.fail_waiter(query, me) }
+    let slot = spare ?? l.asks.len()
+    if (try std.sys.Poll.register_fd(mut poller, std.os.Fd.borrow(fd), std.sys.Token { raw: T_ASK + slot }, std.sys.Interest.of(.Readable))).is_err() {
+        std.sys.Net.close_quiet(move fd)
+        return l.fail_waiter(query, me)
+    }
+    let a = Ask { fd, question: question.clone(), query: query.clone(), servers: servers.clone(), id: (r[0].to_u16() << 8) | r[1].to_u16(), until_ns: std.sys.Clock.now() + PATIENCE_NS, waiters: [me] }
+    a.send()
+    if slot == l.asks.len() { l.asks.push(.Some(a)) } else { l.put_ask(slot, move a) }
+}
+
+priv fn Loop.join(mut l: Loop, slot: u64, w: Waiter) needs { std.sys.Net } {
+    let .Some(a) = std.mem.replace(mut l.asks[slot], .None) else { return }
+    a.waiters.push(w.clone())
+    l.put_ask(slot, move a)
+}
+
+priv fn Loop.put_ask(mut l: Loop, slot: u64, move a: Ask) needs { std.sys.Net } {
+    if std.mem.replace(mut l.asks[slot], .Some(a)) is .Some(old) {
+        let Ask { fd, .. } = move old
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn Ask.send(a: Ask) needs { std.sys.Net } {
+    let q = a.query.clone()
+    q[0] = (a.id >> 8).to_u8()
+    q[1] = (a.id & 0xff).to_u8()
+    if server_address(a.servers[a.at]) is .Some(to) { let _ = try std.sys.Net.send_to(a.fd, to, q) }
+}
+
+/// Something arrived on a forwarding socket.
+pub fn Loop.ask_answered(mut l: Loop, mut poller: std.sys.Poller, slot: u64) needs { std.sys.Net, std.sys.Poll } {
+    if slot >= l.asks.len() { return }
+    let good: Option<Vec<u8>> = .None
+    if l.asks[slot] is .Some(a) {
+        for _i in 0u64..16 {
+            let data: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+            let info = std.sys.Net.recv_from(a.fd, mut data, 65535) catch { _ => break }
+            let b: Vec<u8> = data.into_vec()
+            if server_address(a.servers[a.at]) != .Some(info.addr) { continue }
+            let m = dns.Message.decode(b) catch { _ => continue }
+            if m.id != a.id || !m.response || m.questions.len() != 1 { continue }
+            if m.questions[0].name != a.question.name || m.questions[0].kind != a.question.kind || m.questions[0].class != a.question.class { continue }
+            good = .Some(b)
+            break
+        }
+    }
+    if good is .Some(b) {
+        // This server did not make the answer: it is not authoritative, and it did look elsewhere.
+        b[2] = b[2] & 0xfb
+        b[3] = b[3] | 0x80
+        l.finish_ask(mut poller, slot, b)
+    }
+}
+
+/// Move on from servers that have not answered in time.
+pub fn Loop.tend_asks(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if l.asks.is_empty() { return }
+    let now = std.sys.Clock.now()
+    for i in 0..l.asks.len() {
+        let late = if l.asks[i] is .Some(a) { now >= a.until_ns } else { false }
+        if !late { continue }
+        let .Some(a) = std.mem.replace(mut l.asks[i], .None) else { continue }
+        let more = a.at + 1 < a.servers.len()
+        let apology = servfail(a.query)
+        if more {
+            a.at += 1
+            a.until_ns = now + PATIENCE_NS
+            a.send()
+        }
+        l.put_ask(i, move a)
+        if !more { l.finish_ask(mut poller, i, apology) }
+    }
+}
+
+/// The question with an apology.
+priv fn servfail(query: Vec<u8>) -> Vec<u8> {
+    let m = dns.Message.decode(query) catch { _ => return [] }
+    dns.Message { id: m.id, response: true, recurse: m.recurse, can_recurse: true, code: dns.SERVFAIL, questions: m.questions.clone() }.encode()
+}
+
+priv fn Loop.fail_waiter(mut l: Loop, query: Vec<u8>, w: Waiter) needs { std.sys.Net } { l.deliver(w, servfail(query)) }
+
+/// Give the answer to everyone who waits for it, and close the socket.
+priv fn Loop.finish_ask(mut l: Loop, mut poller: std.sys.Poller, slot: u64, answer: Vec<u8>) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(done) = std.mem.replace(mut l.asks[slot], .None) else { return }
+    let Ask { fd, waiters, .. } = move done
+    let _ = try std.sys.Poll.deregister_fd(mut poller, std.os.Fd.borrow(fd))
+    std.sys.Net.close_quiet(move fd)
+    for w in waiters { l.deliver(w, answer) }
+}
+
+priv fn Loop.deliver(mut l: Loop, w: Waiter, answer: Vec<u8>) needs { std.sys.Net } {
+    if answer.len() < 12 { return }
+    let b = answer.clone()
+    b[0] = (w.id >> 8).to_u8()
+    b[1] = (w.id & 0xff).to_u8()
+    match w.back {
+        .Datagram { index, to } => { let _ = try std.sys.Net.send_to(l.datagrams[index].fd, to, b) }
+        // The event loop sends these once it is done with the event at hand.
+        .Stream { slot, age } => l.answers.push((slot, age, b))
+    }
+}
+
+/// Close every forwarding socket.
+pub fn close_asks(move list: Vec<Option<Ask>>) needs { std.sys.Net } {
+    for x in move list {
+        if move x is .Some(a) {
+            let Ask { fd, .. } = move a
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}

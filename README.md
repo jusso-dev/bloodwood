@@ -40,6 +40,7 @@ Everything here has been used by software that Bloodwood did not write.
 | Member servers with a Netlogon secure channel (off by default) | Samba winbind |
 | Trust between two forests: sign-in, file access and group membership across it | MIT Kerberos, OpenLDAP, Samba |
 | DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
+| Conditional DNS forwarding, so that trusted forests find each other | `dig`, MIT Kerberos |
 | DNS updates signed with Kerberos | BIND `nsupdate -g` |
 
 Several servers can share a domain. Each takes changes and pulls the others'

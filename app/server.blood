@@ -26,6 +26,8 @@ pub struct Conn {
     last_ns: u64
     writable: bool = false
     /// For a connection this server opened: which partner, and how far it has got.
+    /// DNS questions from this connection that another server has to answer.
+    questions: Vec<Vec<u8>> = []
     partner: u64 = 0
     step: Step = .Connecting
 }
@@ -67,6 +69,9 @@ pub struct Loop {
     interval: i64
     /// The change number when policy folders were last checked.
     policies_at: u64 = 0
+    asks: Vec<Option<Ask>> = []
+    /// Forwarded answers for TCP connections, by slot and age.
+    answers: Vec<(u64, u64, Vec<u8>)> = []
 }
 
 priv const MAX_CONNS: u64 = 4000
@@ -90,7 +95,7 @@ priv fn listen_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fails
     fd
 }
 
-priv fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fails { Failure } {
+pub fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fails { Failure } {
     let addr = std.sys.SocketAddr.parse_ip(host, port) catch { _ => fail failure("'$host' is not an IP address") }
     let fd = std.sys.Net.socket(addr.family(), .Datagram) catch { _ => fail failure("Cannot make a UDP socket") }
     let ok = try { std.sys.Net.bind(fd, addr)?; std.sys.Net.set_nonblocking(fd, true)?; true } catch { _ => false }
@@ -152,12 +157,21 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
             } else if raw < T_DATAGRAM {
                 continue
             } else if raw < T_CONN {
-                l.datagram(raw - T_DATAGRAM)
+                if raw >= T_ASK { l.ask_answered(mut poller, raw - T_ASK) } else { l.datagram(mut poller, raw - T_DATAGRAM) }
             } else {
                 let slot = (raw - T_CONN) & 0xff_ffff
                 let age = (raw - T_CONN) >> 24
                 if slot < l.conns.len() && l.ages[slot] & 0xffff_ffff == age { l.drive(mut poller, server, slot) }
             }
+        }
+        l.tend_asks(mut poller)
+        for a in std.mem.replace(mut l.answers, []) {
+            if a.0 >= l.conns.len() || l.ages[a.0] != a.1 { continue }
+            let .Some(c) = std.mem.replace(mut l.conns[a.0], .None) else { continue }
+            c.tx.push_u16_be(a.2.len().to_u16())
+            c.tx.push_bytes(a.2)
+            l.put_conn(mut poller, a.0, move c)
+            l.drive(mut poller, server, a.0)
         }
         if l.core.dit.now >= next_chore {
             l.sweep(mut poller)
@@ -180,7 +194,8 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
 
 /// Close every socket.
 priv fn Loop.close(move l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
-    let Loop { listeners, datagrams, conns, .. } = move l
+    let Loop { listeners, datagrams, conns, asks, .. } = move l
+    close_asks(move asks)
     for x in move listeners { std.sys.Net.close_quiet(move x.fd) }
     for x in move datagrams { std.sys.Net.close_quiet(move x.fd) }
     for x in move conns { if move x is .Some(c) { c.close(mut poller) } }
@@ -269,6 +284,9 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
         l.data.clear()
         let open = c.receive(mut l.data)
         if l.data.len() > 0 && !c.closing { l.process(mut c) }
+        for q in std.mem.replace(mut c.questions, []) {
+            if l.core.dns_forward(q) is .Some(f) { l.ask(mut poller, q, f.0, f.1, .Stream { slot, age: l.ages[slot] }) }
+        }
         if !open { c.closing = true }
         alive = c.send()
         // Whoever asks and does not read must not fill the memory.
@@ -470,6 +488,10 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
         if c.rx.len() < head + n { return }
         let q = c.rx.slice(head, head + n)
         c.rx = c.rx.slice(head + n, c.rx.len())
+        if c.kind is .Dns && l.core.dns_forward(q).is_some() {
+            c.questions.push(q)
+            continue
+        }
         let a = l.answer(c.kind, q, 65535)
         if a.is_empty() {
             c.closing = true
@@ -489,15 +511,22 @@ priv fn Loop.answer(mut l: Loop, kind: Kind, q: [u8], max: u64) -> Vec<u8> needs
     }
 }
 
-priv fn Loop.datagram(mut l: Loop, index: u64) needs { dc.Store, dc.Files, std.sys.Net, std.sys.Random } {
-    for _i in 0u64..64 { if !l.one_datagram(index) { return } }
+priv fn Loop.datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
+    for _i in 0u64..64 { if !l.one_datagram(mut poller, index) { return } }
 }
 
 /// Answer one datagram. Returns false when none is waiting.
-priv fn Loop.one_datagram(mut l: Loop, index: u64) -> bool needs { dc.Store, dc.Files, std.sys.Net, std.sys.Random } {
+priv fn Loop.one_datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) -> bool needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
     let kind = l.datagrams[index].kind
     let data: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
     let info = std.sys.Net.recv_from(l.datagrams[index].fd, mut data, 65535) catch { _ => return false }
+    if kind is .Dns {
+        let q: Vec<u8> = data.view_of().to_vec()
+        if l.core.dns_forward(q) is .Some(f) {
+            l.ask(mut poller, q, f.0, f.1, .Datagram { index, to: info.addr })
+            return true
+        }
+    }
     let from: Option<[u8; 4]> = if info.addr.ip() is .V4(ip) { .Some(ip.octets()) } else { .None }
     let a: Vec<u8> = if kind is .Ldap { l.core.ping(data, from) } else { l.answer(kind, data, 512) }
     // A reply too big for one datagram sends the client to TCP instead.

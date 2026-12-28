@@ -7,6 +7,7 @@ cd "$(dirname "$0")/../.." || exit 1
 [ -x build/bloodwood ] || { echo "build/bloodwood is missing. Build it first" >&2; exit 1; }
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
+mkdir -p "$root"
 suites=${*:-host smb rpc join kerberos winbind policy trust}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
