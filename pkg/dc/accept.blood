@@ -55,7 +55,8 @@ pub fn Core.open_ticket(c: Core, owner: u64, t: krb.Ticket) -> krb.TicketBody fa
 pub fn Core.open_authenticator(c: Core, body: krb.TicketBody, sealed: krb.Sealed, usage: u32) -> krb.Authenticator fails { Refused } {
     let plain = crypt.decrypt(body.key, usage, sealed.cipher) catch { _ => fail Refused { code: krb.E_BAD_INTEGRITY } }
     let a = krb.decode_authenticator(plain) catch { _ => fail Refused { code: krb.E_MODIFIED } }
-    if a.cname.text() != body.cname.text() || a.crealm != body.crealm { fail Refused { code: krb.E_BADMATCH } }
+    // Active Directory compares names and realms without case.
+    if dir.fold(a.cname.text()) != dir.fold(body.cname.text()) || dir.fold(a.crealm) != dir.fold(body.crealm) { fail Refused { code: krb.E_BADMATCH } }
     let off = a.time - c.dit.now
     if off > c.config.max_skew || off < -c.config.max_skew { fail Refused { code: krb.E_SKEW } }
     a
@@ -113,13 +114,15 @@ pub fn Core.ticket_account(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: 
         }
     }
     let .Some(list) = checked else { return .None }
-    let .Some(id) = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(body.cname.text())) else { return .None }
-    let .Some(o) = c.dit.get(id) else { return .None }
-    let .Some(sid) = o.sid() else { return .None }
+    // The SID in the signed PAC says who this is.
     let info = ndr.find(list, ndr.UPN_DNS_INFO) ?? []
     if info.len() < 20 { return .None }
     let from = sec.le16(info, 18).to_u64()
     let size = sec.le16(info, 16).to_u64()
-    if from + size > info.len() || info.slice(from, from + size) != sid.b { return .None }
+    if from + size > info.len() { return .None }
+    let sid = sec.Sid.from_bytes(info.view_of()[from..from + size]) catch { _ => return .None }
+    let .Some(id) = c.dit.by_sid(sid) else { return .None }
+    // The name in the ticket must still lead to the same account.
+    if c.find_client(body.cname) != .Some(id) { return .None }
     .Some(id)
 }

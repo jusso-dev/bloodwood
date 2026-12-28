@@ -65,7 +65,7 @@ priv fn status_data(status: u32) -> Vec<u8> {
 }
 
 /// Turn the client name in a request into an account.
-priv fn Core.find_client(c: Core, n: krb.Name) -> Option<u64> {
+pub fn Core.find_client(c: Core, n: krb.Name) -> Option<u64> {
     let d = c.dit
     let text = n.text()
     if n.kind == krb.NT_ENTERPRISE || (n.parts.len() == 1 && text.contains("@")) { return d.find_account(text) }
@@ -329,7 +329,7 @@ priv fn Core.grant(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, std
         let trusted = (caller.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & dir.UAC_PROTOCOL_TRANSITION != 0
         let plain_service = !caller.has(dir.A_MSDS_ALLOWED_TO_DELEGATE_TO)
         flags = krb.F_PRE_AUTHENT
-        if (trusted || plain_service) && c.may_be_delegated(subject) && tgt.flags & krb.F_FORWARDABLE != 0 { flags = flags | krb.F_FORWARDABLE }
+        if (trusted || plain_service) && c.may_be_delegated(subject) { flags = flags | krb.F_FORWARDABLE }
         auth_time = now
     } else if q.options & krb.O_CNAME_IN_ADDL_TKT != 0 {
         let e = c.on_behalf_of_client(q, caller, service, sname)?
@@ -373,7 +373,9 @@ priv fn Core.grant(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, std
         if tgt.flags & krb.F_FORWARDABLE == 0 { fail deny(krb.E_BADOPTION) }
         flags = flags | krb.F_FORWARDED
     }
-    if q.options & krb.F_FORWARDABLE == 0 && !is_tgt && q.options & krb.O_CNAME_IN_ADDL_TKT == 0 { flags = flags & ~krb.F_FORWARDABLE }
+    // For delegation the KDC decides this flag. Otherwise the client has to ask for it.
+    let acting = krb.find_typed(q.padata, krb.PA_FOR_USER).is_some() || q.options & krb.O_CNAME_IN_ADDL_TKT != 0
+    if q.options & krb.F_FORWARDABLE == 0 && !is_tgt && !acting { flags = flags & ~krb.F_FORWARDABLE }
     if q.options & (krb.O_VALIDATE | krb.F_POSTDATED | krb.F_MAY_POSTDATE) != 0 { fail deny(krb.E_BADOPTION) }
     if end <= now { fail deny(krb.E_NEVER_VALID) }
     // Tell clients which services they may forward a ticket to.

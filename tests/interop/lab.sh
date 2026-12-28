@@ -25,6 +25,20 @@ start)
         echo 'Blue-Gum-Leaf-88' | $bin user add bob --name 'Bob Tan'
         $bin group add staff
         $bin group add-member staff ann
+        # A web front end that may pass users on to a file server, and accounts that must be refused.
+        echo 'Front-Door-Lamp-71' | $bin user add web
+        $bin spn add web HTTP/web.corp.example.test
+        echo 'Paper-Cabinet-Key-72' | $bin user add files
+        $bin spn add files cifs/files.corp.example.test
+        $bin user flag web trusted-to-auth-for-delegation on
+        $bin user set web msDS-AllowedToDelegateTo=cifs/files.corp.example.test
+        echo 'Snow-Gum-Bark-55' | $bin user add vip
+        $bin group add-member 'Protected Users' vip
+        echo 'New-Gum-Leaf-99' | $bin user add off
+        $bin user disable off
+        mkdir -p tests/interop/work
+        rm -f tests/interop/work/web.keytab
+        echo 'Front-Door-Lamp-71' | $bin keytab HTTP/web.corp.example.test --account web --out tests/interop/work/web.keytab
         # Clients on this machine reach the server by address.
         $bin spn add 'DC1$' ldap/127.0.0.1
     } > /dev/null
