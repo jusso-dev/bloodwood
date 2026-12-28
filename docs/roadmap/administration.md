@@ -303,7 +303,7 @@ This file lists the tools administrators use to manage Active Directory: PowerSh
 | ADM-285 | Backup-GPO | Backs up one GPO or every GPO in a domain. | [backup-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/backup-gpo) | not started |  |
 | ADM-286 | Copy-GPO | Copies a GPO, within or between domains. | [copy-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/copy-gpo) | not started |  |
 | ADM-287 | Get-GPInheritance | Shows the GPO links and inheritance block that affect a domain or OU. | [get-gpinheritance](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/get-gpinheritance) | not started |  |
-| ADM-288 | Get-GPO | Reads one GPO or every GPO in a domain. | [get-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/get-gpo) | not started |  |
+| ADM-288 | Get-GPO | Reads one GPO or every GPO in a domain. | [get-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/get-gpo) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 | ADM-289 | Get-GPOReport | Writes an XML or HTML report of a GPO's settings. | [get-gporeport](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/get-gporeport) | not started |  |
 | ADM-290 | Get-GPPermission | Reads who has which permission level on a GPO. | [get-gppermission](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/get-gppermission) | not started |  |
 | ADM-291 | Get-GPPrefRegistryValue | Reads registry preference items from a GPO. | [get-gpprefregistryvalue](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/get-gpprefregistryvalue) | not started |  |
@@ -312,8 +312,8 @@ This file lists the tools administrators use to manage Active Directory: PowerSh
 | ADM-294 | Get-GPStarterGPO | Reads starter GPOs. | [get-gpstartergpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/get-gpstartergpo) | not started |  |
 | ADM-295 | Import-GPO | Loads settings from a backup into an existing GPO. | [import-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/import-gpo) | not started |  |
 | ADM-296 | Invoke-GPUpdate | Schedules a policy refresh on a remote computer. | [invoke-gpupdate](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/invoke-gpupdate) | not started |  |
-| ADM-297 | New-GPLink | Links a GPO to a site, domain or OU. | [new-gplink](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/new-gplink) | not started |  |
-| ADM-298 | New-GPO | Creates a GPO. | [new-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/new-gpo) | not started |  |
+| ADM-297 | New-GPLink | Links a GPO to a site, domain or OU. | [new-gplink](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/new-gplink) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
+| ADM-298 | New-GPO | Creates a GPO. | [new-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/new-gpo) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 | ADM-299 | New-GPStarterGPO | Creates a starter GPO. | [new-gpstartergpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/new-gpstartergpo) | not started |  |
 | ADM-300 | Remove-GPLink | Removes a GPO link. | [remove-gplink](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/remove-gplink) | not started |  |
 | ADM-301 | Remove-GPO | Deletes a GPO. | [remove-gpo](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/remove-gpo) | not started |  |
@@ -325,7 +325,7 @@ This file lists the tools administrators use to manage Active Directory: PowerSh
 | ADM-307 | Set-GPLink | Changes a link's order, enabled state or enforcement. | [set-gplink](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/set-gplink) | not started |  |
 | ADM-308 | Set-GPPermission | Gives a principal a permission level on one or all GPOs. | [set-gppermission](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/set-gppermission) | not started |  |
 | ADM-309 | Set-GPPrefRegistryValue | Sets a registry preference item in a GPO. | [set-gpprefregistryvalue](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/set-gpprefregistryvalue) | not started |  |
-| ADM-310 | Set-GPRegistryValue | Sets registry policy values in a GPO. | [set-gpregistryvalue](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/set-gpregistryvalue) | not started |  |
+| ADM-310 | Set-GPRegistryValue | Sets registry policy values in a GPO. | [set-gpregistryvalue](https://learn.microsoft.com/en-us/powershell/module/grouppolicy/set-gpregistryvalue) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 
 ## ADDSDeployment module
 
@@ -465,7 +465,7 @@ This file lists the tools administrators use to manage Active Directory: PowerSh
 | ADM-417 | netdom move | Moves a computer to another domain. | [netdom move](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-move) | not started |  |
 | ADM-418 | netdom movent4bdc | Renames a Windows NT 4.0 backup DC after a domain rename. | [netdom movent4bdc](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-movent4bdc) | not started | Legacy. |
 | ADM-419 | netdom query | Lists domain members, DCs, trusts and role holders. | [netdom query](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-query) | not started |  |
-| ADM-420 | netdom remove | Removes a computer from the domain. | [netdom remove](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-remove) | not started |  |
+| ADM-420 | netdom remove | Removes a computer from the domain. | [netdom remove](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-remove) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 | ADM-421 | netdom renamecomputer | Renames a domain computer and its account. | [netdom renamecomputer](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-renamecomputer) | not started |  |
 | ADM-422 | netdom reset | Resets the secure channel between a computer and a DC. | [netdom reset](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-reset) | not started |  |
 | ADM-423 | netdom resetpwd | Resets the local DC's machine account password. | [netdom resetpwd](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-resetpwd) | not started |  |
@@ -473,11 +473,11 @@ This file lists the tools administrators use to manage Active Directory: PowerSh
 | ADM-425 | netdom verify | Checks the secure channel between a computer and a DC. | [netdom verify](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netdom-verify) | not started |  |
 | ADM-426 | nltest /sc_query | Shows the secure channel's last known state. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
 | ADM-427 | nltest /sc_reset | Rebuilds the secure channel. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
-| ADM-428 | nltest /sc_verify | Checks the secure channel and repairs it if it is broken. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
-| ADM-429 | nltest /sc_change_pwd | Changes a trust account's password. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
+| ADM-428 | nltest /sc_verify | Checks the secure channel and repairs it if it is broken. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
+| ADM-429 | nltest /sc_change_pwd | Changes a trust account's password. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 | ADM-430 | nltest /dclist | Lists a domain's DCs. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
 | ADM-431 | nltest /dcname | Names a domain's PDC emulator. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
-| ADM-432 | nltest /dsgetdc | Runs DC locator with chosen flags. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
+| ADM-432 | nltest /dsgetdc | Runs DC locator with chosen flags. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 | ADM-433 | nltest /dnsgetdc | Asks DNS for a domain's DCs. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
 | ADM-434 | nltest /dsgetfti | Shows a forest trust's name information. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
 | ADM-435 | nltest /dsgetsite | Shows the computer's site. | [Nltest](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc731935%28v=ws.11%29) | not started |  |
@@ -520,7 +520,7 @@ This file lists the tools administrators use to manage Active Directory: PowerSh
 
 | ID | Item | What it does | Source | Status | Notes |
 |---|---|---|---|---|---|
-| ADM-465 | setspn | Reads, adds, removes and checks service principal names. | [setspn](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/setspn) | not started | Options are not split out: the page is listed in the contents but could not be fetched. |
+| ADM-465 | setspn | Reads, adds, removes and checks service principal names. | [setspn](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/setspn) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 | ADM-466 | ktpass | Creates a keytab and maps a Kerberos principal to an AD account. | [ktpass](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/ktpass) | not started |  |
 | ADM-467 | ktpass /princ | Names the principal, including its realm. | [ktpass](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/ktpass) | not started |  |
 | ADM-468 | ktpass /mapuser and /mapop | Choose the account to map, and whether to add or replace the mapping. | [ktpass](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/ktpass) | not started |  |
@@ -545,8 +545,8 @@ This file lists the tools administrators use to manage Active Directory: PowerSh
 | ADM-487 | dsacls | Shows and changes access control entries on directory objects. | [Dsacls](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc771151%28v=ws.11%29) | not started |  |
 | ADM-488 | dsacls /S and /T | Restore an object's, or a whole tree's, schema default security. | [Dsacls](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc771151%28v=ws.11%29) | not started |  |
 | ADM-489 | dcgpofix | Recreates the Default Domain and Default Domain Controllers policies. | [dcgpofix](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/dcgpofix) | not started |  |
-| ADM-490 | gpupdate | Refreshes local and domain policy on a computer. | [gpupdate](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpupdate) | not started | Options are not split out: the page is listed in the contents but could not be fetched. |
-| ADM-491 | gpresult | Reports the resultant set of policy for a user or computer. | [gpresult](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpresult) | not started |  |
+| ADM-490 | gpupdate | Refreshes local and domain policy on a computer. | [gpupdate](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpupdate) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
+| ADM-491 | gpresult | Reports the resultant set of policy for a user or computer. | [gpresult](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpresult) | client-tested | Microsoft's tool works against Bloodwood. Client: Windows Server 2025 |
 | ADM-492 | gpresult /x and /h | Save the report as XML or HTML. | [gpresult](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpresult) | not started |  |
 | ADM-493 | gpfixup | Repairs names in GPOs and links after a domain rename. | [gpfixup](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpfixup) | not started |  |
 | ADM-494 | redircmp | Changes the default container for new computer accounts. | [Redircmp](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/cc770619%28v=ws.11%29) | not started |  |

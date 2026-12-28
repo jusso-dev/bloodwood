@@ -116,6 +116,11 @@ Over TCP nothing outside the connection says who the client is. It can ask for a
 port or a domain controller, and set up a secure channel. Everything else needs a
 Kerberos sign-in that signs or encrypts each message (`rpc_shield.blood`).
 
+Windows needs a few more doors than other clients. `rpc_directory.blood` looks names
+up for a machine that is joining, `dfs.blood` turns `\\domain\SYSVOL` into a server's
+name, and `rpc_machine.blood` answers the questions that administration tools ask
+about the server itself.
+
 A policy's folder in SYSVOL has no permissions of its own. They are worked out from
 the policy's directory object every time (`share_access.blood`), so the two cannot
 drift apart. A client may set permissions that match, or that are wider. Stricter ones

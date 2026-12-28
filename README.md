@@ -23,7 +23,7 @@ Everything here has been used by software that Bloodwood did not write.
 
 | Feature | Tested with |
 |---|---|
-| Domain join and machine accounts | `adcli`, Samba `net ads join` |
+| Domain join and machine accounts | Windows Server 2025, `adcli`, Samba `net ads join` |
 | User and group lookup, sign-in through PAM | SSSD (`ad` provider) |
 | LDAP search, add, change, rename, delete, paging, sorting | OpenLDAP tools |
 | LDAPS and StartTLS (TLS 1.3) | OpenLDAP, OpenSSL |
@@ -35,9 +35,9 @@ Everything here has been used by software that Bloodwood did not write.
 | SYSVOL and NETLOGON shares over SMB 2.1 to 3.1.1, always signed | Samba `smbclient` |
 | Remote procedure calls for users, groups, names and shares (SAMR, LSA, SRVSVC) | Samba `rpcclient` and `net rpc`, Impacket |
 | The same calls over TCP, signed or encrypted with Kerberos, with an endpoint mapper | Samba `rpcclient`, Impacket |
-| Group Policy: create, edit, link, delete, filter and delegate policies | `samba-tool gpo` |
-| A member applying a policy | `samba-gpupdate` |
-| Member servers with a Netlogon secure channel (off by default) | Samba winbind |
+| Group Policy: create, edit, link, delete, filter and delegate policies | `samba-tool gpo`, Microsoft's GroupPolicy module |
+| A member applying a policy | Windows Server 2025, `samba-gpupdate` |
+| Member servers with a Netlogon secure channel (off by default) | Windows Server 2025, Samba winbind |
 | Trust between two forests: sign-in, file access and group membership across it | MIT Kerberos, OpenLDAP, Samba |
 | DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
 | Conditional DNS forwarding, so that trusted forests find each other | `dig`, MIT Kerberos |
@@ -53,13 +53,41 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, restoring deleted objects, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 590 work and
+with sources and an honest status for each. Of 6,342 items, about 620 work and
 have tests, about 720 are partial, and **the rest are not started**. The large
 missing pieces are trusts with Windows domains, replication with Windows servers,
 NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
-**No Windows computer has been tested yet.** The calls that Windows makes to join
-a domain are mostly here and work with Samba, but that is not proof.
+## Tested with real Windows
+
+Windows Server 2025 joined a Bloodwood domain on 28 December 2026, in a private
+network on Azure that was deleted afterwards. The machine ran Microsoft's own image
+and tools, and the server ran commit `3ed9d2f` with a new forest.
+
+**A member of the domain.** Windows finds the domain controller and trusts its
+secure channel.
+
+![A Windows Server 2025 desktop. nltest reports that the domain controller was found and that the secure channel is verified.](docs/assets/windows/member.png)
+
+**Microsoft's own console.** Active Directory Users and Computers shows the
+accounts and groups in Bloodwood's directory.
+
+![Active Directory Users and Computers showing the Users container of corp.example.test.](docs/assets/windows/users-and-computers.png)
+
+**Group Policy, both ways.** Microsoft's tools created the policy "Windows proof" on
+Bloodwood, and Windows applied it.
+
+![Group Policy Management listing the policy Windows proof, enabled and linked to corp.example.test.](docs/assets/windows/policy-console.png)
+
+![A registry value reads "Set by Group Policy from Bloodwood", and gpresult says the policy came from dc1.corp.example.test.](docs/assets/windows/group-policy.png)
+
+**An ordinary user.** Ann signs in with an AES-256 Kerberos ticket, can read SYSVOL
+and cannot write to it.
+
+![An ordinary user lists the policies in SYSVOL and is refused when writing a file there.](docs/assets/windows/ordinary-user.png)
+
+[docs/windows-test.md](docs/windows-test.md) says how the test was done, what else was
+checked and what did not work.
 
 ## Try it
 
