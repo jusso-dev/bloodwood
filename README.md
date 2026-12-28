@@ -1,0 +1,113 @@
+<p align="center"><img src="docs/assets/banner.svg" alt="Bloodwood: an open-source alternative to Active Directory, written in Blood" width="100%"></p>
+
+Bloodwood is a directory server that Active Directory clients can use: LDAP,
+Kerberos, DNS and password changes over one directory, with an admin command
+line. It is written entirely in the [Blood](https://blood-lang.org) programming
+language.
+
+> [!WARNING]
+> **Bloodwood is for labs only. Do not put real accounts or real networks behind it.**
+>
+> Blood is pre-alpha. Its cryptography and TLS have not been audited, and its
+> ownership checker is documented as accepting some unsafe programs. Bloodwood
+> adds its own unaudited AES, Kerberos and access control code on top. It is an
+> experiment in what the language can do.
+
+It is an early release. Linux machines can join a domain and sign users in.
+**Windows machines cannot join yet**, because that needs SMB and several RPC
+services that are not written.
+
+## What works, and with which clients
+
+Everything here has been used by software that Bloodwood did not write.
+
+| Feature | Tested with |
+|---|---|
+| Domain join and machine accounts | `adcli` |
+| User and group lookup, sign-in through PAM | SSSD (`ad` provider) |
+| LDAP search, add, change, rename, delete, paging, sorting | OpenLDAP tools |
+| LDAPS and StartTLS (TLS 1.3) | OpenLDAP, OpenSSL |
+| Signed and encrypted LDAP with Kerberos (GSSAPI, SPNEGO) | OpenLDAP, `adcli`, SSSD, Impacket |
+| Kerberos tickets with AES-256 and AES-128 | MIT Kerberos, macOS Heimdal |
+| PAC with user, group and signature data | Samba `net ads kerberos pac dump` |
+| Constrained delegation and protocol transition | MIT `kvno` |
+| Password changes that explain which rule failed | MIT `kpasswd`, `adcli` |
+| DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
+| DNS updates signed with Kerberos | BIND `nsupdate -g` |
+
+It also has password and lockout policies, fine-grained password policies,
+access control lists with inheritance, AdminSDHolder protection, Protected
+Users, tombstones, restoring deleted objects, and schema extension over LDAP.
+
+The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
+with sources and an honest status for each. **Most of it is not started.**
+
+## Try it
+
+You need Blood 0.0.25 and Clang 16 or later. See the
+[Blood install instructions](https://github.com/anomalyco/blood#install).
+
+```sh
+git clone https://github.com/jusso-dev/bloodwood && cd bloodwood
+blood build bloodwood.main -o build/bloodwood
+
+# Create a forest. The administrator's password is read from standard input.
+echo 'Red-Gum-Sap-2027' | build/bloodwood init --domain corp.example.test --home lab
+
+# Run the server on loopback, on high ports. It needs no root access.
+build/bloodwood serve --home lab
+```
+
+In another terminal:
+
+```sh
+echo 'New-Gum-Leaf-99' | build/bloodwood user add ann --name 'Ann Lee' --home lab
+build/bloodwood group add staff --home lab
+build/bloodwood group add-member staff ann --home lab
+
+ldapsearch -x -H ldap://127.0.0.1:10389 -b '' -s base defaultNamingContext
+dig @127.0.0.1 -p 10053 _ldap._tcp.dc._msdcs.corp.example.test SRV
+```
+
+`build/bloodwood help` lists every command. To use Kerberos clients without
+touching your system's settings, point `KRB5_CONFIG` at a file of your own, as
+[tests/interop/host.sh](tests/interop/host.sh) does.
+
+## Security defaults
+
+Weak options exist only as switches, and they all start off. `lab/bloodwood.conf`
+holds the ones for protocols:
+
+| Setting | Default | What it allows |
+|---|---|---|
+| `allow_cleartext_bind` | `false` | Passwords over connections without encryption |
+| `allow_unsigned` | `false` | LDAP sessions without signing |
+| `allow_rc4` | `false` | NT hashes and RC4 Kerberos tickets |
+
+A new domain needs 14-character passwords, remembers 24, and locks an account
+for 15 minutes after 10 wrong guesses. Ordinary users cannot add computers.
+Secrets are encrypted on disk with a key in `lab/secrets.key`.
+
+## How it is built
+
+Protocol code is pure. The packages that parse untrusted input have no
+permission to open files or sockets, and the Blood compiler enforces that. One
+program owns the sockets and the disk.
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the design.
+
+```sh
+blood test                              # unit, property and fuzz tests
+tests/interop/lab.sh start /tmp/lab     # a lab with test accounts
+tests/interop/host.sh /tmp/lab          # clients on this machine
+```
+
+The Linux tests run in a container. [tests/interop/README.md](tests/interop/README.md)
+explains how.
+
+## Licence and trademarks
+
+Bloodwood is under the [MIT licence](LICENSE). It is written from public
+specifications and contains no code from Samba or any other GPL project.
+
+Bloodwood is not affiliated with, endorsed by or supported by Microsoft. Active
+Directory and Windows are trademarks of Microsoft Corporation.

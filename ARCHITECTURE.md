@@ -1,0 +1,97 @@
+# Architecture
+
+Bloodwood has one program and a set of packages. The packages hold all the
+protocol and directory logic and cannot touch the outside world. The program
+owns the sockets, the clock and the disk.
+
+```text
+               app (bloodwood)
+     event loop, TLS, storage, admin CLI
+                    |
+                    dc
+   LDAP sessions, KDC, kpasswd, DNS, locator
+     |        |       |       |        |
+   ldap      krb     gss     ndr      dns       wire formats
+     |        |       |       |        |
+     +--------+--- asn1 ------+--------+
+                    |
+                   dir
+  schema, object tree, search, updates, accounts
+          |                    |
+         sec                 crypt
+   SIDs, ACLs, SDDL     AES, Kerberos profiles
+```
+
+## Rules
+
+**Parsers have no permissions.** Every package under `pkg/` declares `caps: []`,
+and the compiler refuses code there that opens a file or socket. A bug in a
+parser can produce a wrong answer, but it has no direct way to reach the system.
+Each parser has a test that feeds it damaged input.
+
+**Protocol code does no I/O.** An LDAP session takes bytes in and puts bytes
+out. The KDC, the DNS server and the password service each take one message and
+return one. Tests call them directly, with a chosen clock and random bytes.
+
+**One thread owns the directory.** The event loop handles one event at a time,
+so there are no locks and no half-made changes for another client to see. A
+slow request delays the others, which is acceptable in a lab.
+
+## The directory (`pkg/dir`)
+
+Every object is in memory. `put` replaces a whole object and updates the
+indexes: by name, GUID, attribute value and link target.
+
+- **Names.** An attribute that refers to another object stores its internal id.
+  Renaming or moving an object therefore never leaves an old name behind.
+- **Transactions.** `begin` starts one, and the first old version of each
+  changed object is kept. The caller saves the result of `writes` as one atomic
+  batch, then calls `commit`. If the save fails, `abort` puts everything back.
+- **Replication stamps.** Each attribute records its version, time, originating
+  server and update number, as MS-ADTS section 3.1.1.1.9 describes. Conflict
+  resolution needs these, so they were there from the start.
+- **Schema.** A new forest is made from the tables in `share/schema`. After that
+  the schema comes from the directory's own objects, so clients can extend it.
+- **Access.** `Viewer` is the caller's identity. Reads, filters and writes all
+  check it. A filter on an attribute the caller cannot read is undefined rather
+  than false, so searches cannot be used to guess hidden values.
+- **Secrets.** Credential attributes are never returned by a read or matched by
+  a filter, whoever asks.
+
+## Storage (`app/storage.blood`)
+
+Records go in Blood's `kv` package, one per object plus one for server state.
+Each transaction is one synced batch. Secret attributes are sealed with
+AES-256-GCM, bound to their object and attribute, under a key that is kept in a
+separate file.
+
+## Cryptography (`pkg/crypt`)
+
+Hashes, HMAC, PBKDF2 and GCM come from Blood's standard library. The standard
+library does not expose the AES block cipher that Kerberos needs, so
+`pkg/crypt/aes.blood` has one. It computes S-boxes instead of looking them up,
+so that memory access does not depend on secrets. MD4, RC4 and HMAC-MD5 exist
+for old clients and stay unused unless `allow_rc4` is on. The exception is the
+S4U2Self request checksum, which MS-SFU fixes as HMAC-MD5.
+
+## Growing to cover the roadmap
+
+| Area | Where it goes |
+|---|---|
+| Multi-server replication | `dir` already keeps the stamps. A replication package will exchange changes and will be model checked. |
+| RPC services such as SAMR, LSA and Netlogon | `ndr` grows into a full marshaller, with one package per interface. |
+| SMB for SYSVOL and named pipes | A new `smb` package with the same bytes-in, bytes-out shape. |
+| Trusts | Accounts and referrals in `dc`, using keys kept in `dir`. |
+| AD LDS | The same `dir` package without the account rules. |
+| AD CS, AD FS and AD RMS | Separate programs that use `dir` through LDAP. |
+
+## Differences from Windows
+
+- The KDC works out group membership for each service ticket again, instead of
+  copying it from the ticket-granting ticket. Changes take effect sooner.
+- The built-in Administrator account is never locked out.
+- Ticket requests must carry the checksum that RFC 4120 requires. Windows
+  accepts requests without it.
+- A bind with a name and an empty password is refused. Windows treats it as
+  anonymous.
+- String comparison ignores case but not accents. Windows ignores both.
