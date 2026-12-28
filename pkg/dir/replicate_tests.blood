@@ -292,6 +292,10 @@ test "a second server joins, gets its own RIDs, and both keep working" {
         assert second.fingerprint() == first.fingerprint()
         assert second.dn(second.heads.computer) == "CN=DC2,OU=Domain Controllers,DC=corp,DC=example,DC=test"
         assert !second.is_rid_master() && first.is_rid_master()
+        // The hourly protection of administrators has nothing left to correct on either side.
+        second.begin()
+        assert second.protect_admins()? == 0
+        let _ = second.commit()
         // New accounts on each side get RIDs from separate blocks.
         first.begin()
         let a = new_user(mut first, "ann", "Blue-Gum-Leaf-88")?

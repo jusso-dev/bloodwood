@@ -1,0 +1,43 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: 0.0.25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          set -eu
+          base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/dl" "$HOME/.local/blood"
+          cd "$RUNNER_TEMP/dl"
+          curl -fsSL --retry 5 -O "$base/$archive" -O "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: Install test clients
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ldap-utils libsasl2-modules-gssapi-mit krb5-user dnsutils openssl
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      - run: blood build bloodwood.main -o build/bloodwood
+      - name: Real clients
+        run: |
+          tests/interop/lab.sh start "$RUNNER_TEMP/lab"
+          tests/interop/host.sh "$RUNNER_TEMP/lab"
+          tests/interop/replication.sh "$RUNNER_TEMP/lab" "$RUNNER_TEMP/lab2"
+          tests/interop/lab.sh stop "$RUNNER_TEMP/lab"
+      - name: Roadmap statuses are valid
+        run: tools/roadmap-summary.sh && git diff --exit-code ROADMAP.md

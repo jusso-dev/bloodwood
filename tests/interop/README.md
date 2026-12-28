@@ -7,6 +7,7 @@ settings, and no real domain is involved.
 | Script | Where it runs | Clients |
 |---|---|---|
 | `host.sh LAB` | This machine | OpenLDAP, MIT Kerberos, OpenSSL, `dig`, macOS Heimdal |
+| `replication.sh LAB NEW_DIR` | This machine | Two Bloodwood servers, MIT Kerberos, `dig` |
 | `linux-join.sh` | Container | `adcli`, SSSD, PAM, `nsupdate`, Samba `net` |
 | `linux-kerberos.sh` | Container | MIT `kinit` and `kvno`, Samba, Impacket |
 
@@ -14,6 +15,7 @@ settings, and no real domain is involved.
 blood build bloodwood.main -o build/bloodwood
 tests/interop/lab.sh start /tmp/bloodwood-lab
 tests/interop/host.sh /tmp/bloodwood-lab
+tests/interop/replication.sh /tmp/bloodwood-lab /tmp/bloodwood-lab2
 
 docker build -t bloodwood-interop tests/interop
 docker run --rm --hostname client1 -v "$PWD/tests/interop:/t:ro" bloodwood-interop /t/linux-join.sh

@@ -35,12 +35,19 @@ Everything here has been used by software that Bloodwood did not write.
 | DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
 | DNS updates signed with Kerberos | BIND `nsupdate -g` |
 
+Several servers can share a domain. Each takes changes and pulls the others'
+changes over TLS, and conflicts settle the same way everywhere. This uses
+Bloodwood's own protocol, so a Windows domain controller cannot take part.
+
 It also has password and lockout policies, fine-grained password policies,
 access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, restoring deleted objects, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. **Most of it is not started.**
+with sources and an honest status for each. Of 6,342 items, about 450 work and
+have tests, about 670 are partial, and **the rest are not started**. The large
+missing pieces are SMB and SYSVOL, the RPC services Windows needs to join,
+trusts, NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
 ## Try it
 
@@ -99,6 +106,7 @@ program owns the sockets and the disk.
 blood test                              # unit, property and fuzz tests
 tests/interop/lab.sh start /tmp/lab     # a lab with test accounts
 tests/interop/host.sh /tmp/lab          # clients on this machine
+tests/interop/replication.sh /tmp/lab /tmp/lab2   # two servers
 ```
 
 The Linux tests run in a container. [tests/interop/README.md](tests/interop/README.md)

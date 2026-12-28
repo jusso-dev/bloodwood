@@ -969,9 +969,15 @@ pub fn Dit.protect_admins(mut d: Dit) -> u64 fails { Fault } {
         if o.is_deleted() || !(d.is_a(o, "user") || d.is_a(o, "group")) { continue }
         // Domain controllers are members of a protected group but are not protected themselves.
         if d.is_a(o, "computer") { continue }
-        if o.sd == holder.sd && o.int(A_ADMIN_COUNT) == .Some(1) { continue }
-        if o.sd != holder.sd {
-            o.sd = holder.sd
+        // The form replication would settle on, so that servers do not keep correcting each other.
+        let up: Option<sec.Descriptor> = .None
+        if d.get(o.parent) is .Some(p) { up = .Some(d.descriptor(p).to_owned()) }
+        let model = d.descriptor(holder).to_owned()
+        let owner = model.owner ?? sec.system()
+        let want = d.intern(sec.with_inheritance(model, up, d.schema.class(o.class).guid, owner, model.group ?? sec.system()))
+        if o.sd == want && o.int(A_ADMIN_COUNT) == .Some(1) { continue }
+        if o.sd != want {
+            o.sd = want
             d.mark_sd(mut o)
         }
         d.set_int(mut o, A_ADMIN_COUNT, 1)

@@ -27,7 +27,8 @@ owns the sockets, the clock and the disk.
 **Parsers have no permissions.** Every package under `pkg/` declares `caps: []`,
 and the compiler refuses code there that opens a file or socket. A bug in a
 parser can produce a wrong answer, but it has no direct way to reach the system.
-Each parser has a test that feeds it damaged input.
+The LDAP, Kerberos, DNS, GSS, BER and security
+descriptor parsers each have a test that feeds them damaged input.
 
 **Protocol code does no I/O.** An LDAP session takes bytes in and puts bytes
 out. The KDC, the DNS server and the password service each take one message and
@@ -58,6 +59,31 @@ indexes: by name, GUID, attribute value and link target.
 - **Secrets.** Credential attributes are never returned by a read or matched by
   a filter, whoever asks.
 
+## Replication (`pkg/dir/replicate.blood`)
+
+Each server keeps an up-to-dateness vector: the newest change it has seen from
+every other server. It sends that vector to a partner and gets back what it is
+missing. Attributes, names, descriptors and single link values each carry their
+own stamp, and the newer stamp wins.
+
+Some edits are fine alone but clash together. The merge repairs these with new
+changes that replicate in turn:
+
+- Two objects with one name: the newer keeps it, and the other gets a `CNF:` name.
+- An object whose parent was deleted elsewhere moves to LostAndFound.
+- Two moves that would make a loop: one object moves to LostAndFound.
+- An object deleted on one server and changed on another stays deleted.
+- Two accounts with one name: the older becomes `$DUPLICATE-` and its RID.
+
+`replicate_tests.blood` makes random changes on three servers, syncs them in random
+order and checks that all three end up equal. It runs the real directory code,
+not a model of it.
+
+New servers join with an administrator's password over TLS. After that each one
+signs in to its partners with its own machine account. The RID master hands out
+blocks of RIDs, so servers never give two accounts the same SID. Roles cannot be
+moved yet.
+
 ## Storage (`app/storage.blood`)
 
 Records go in Blood's `kv` package, one per object plus one for server state.
@@ -78,7 +104,7 @@ S4U2Self request checksum, which MS-SFU fixes as HMAC-MD5.
 
 | Area | Where it goes |
 |---|---|
-| Multi-server replication | `dir` already keeps the stamps. A replication package will exchange changes and will be model checked. |
+| Replication with Windows servers | MS-DRSR over RPC, feeding the merge that exists now. |
 | RPC services such as SAMR, LSA and Netlogon | `ndr` grows into a full marshaller, with one package per interface. |
 | SMB for SYSVOL and named pipes | A new `smb` package with the same bytes-in, bytes-out shape. |
 | Trusts | Accounts and referrals in `dc`, using keys kept in `dir`. |

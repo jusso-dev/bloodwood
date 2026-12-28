@@ -286,6 +286,7 @@ priv fn Dit.add_deleted_objects(mut d: Dit, m: Maker, nc: str) -> Vec<u8> needs 
     let sd = sec.Descriptor.parse("O:DAG:DAD:P(A;;RPWPCCDCLCRCWOWDSDSW;;;SY)(A;;RPLC;;;BA)", d.sid_realm()) catch { _ => fail fault(OTHER, 0x53a, "") }
     o.sd = d.intern(sd)
     d.put(move o)
+    d.refresh_descriptor(id)?
     let v = id_bytes(id)
     v.push_bytes(DELETED_OBJECTS)
     v
@@ -319,6 +320,7 @@ priv fn Dit.provision_domain(mut d: Dit, m: Maker, f: NewForest, config: str, ba
     let hsd = sec.Descriptor.parse(ADMIN_HOLDER_SDDL, d.sid_realm()) catch { _ => fail fault(OTHER, 0x53a, "Bad AdminSDHolder descriptor") }
     h.sd = d.intern(hsd)
     d.put(move h)
+    d.refresh_descriptor(holder)?
     let _ = m.object(mut d, "CN=Password Settings Container,$system", "msDS-PasswordSettingsContainer", [])?
     for name in ["IP Security", "WMIPolicy", "Default Domain Policy", "RpcServices", "Meetings", "MicrosoftDNS"] {
         let _ = m.object(mut d, "CN=$name,$system", "container", [])?
