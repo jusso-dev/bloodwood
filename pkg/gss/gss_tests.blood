@@ -30,3 +30,19 @@ test "framing carries the mechanism" {
     let u = unframe(t)?
     assert u.0 == KRB5.to_vec() && u.1 == [1, 0, 1, 2, 3]
 }
+
+test "damaged tokens never trap" (seed: u64) {
+    let good = frame(SPNEGO, .None, encode_resp(1, .Some(KRB5.to_vec()), [1, 2, 3, 4], .None))
+    let pair = ends()
+    let i: Context = pair.1.clone()
+    for n in 0u64..300 {
+        let b: Vec<u8> = good.clone()
+        let h = std.crypto.sha256(std.bytes.of_str("$seed/$n"))
+        b[h[0].to_u64() % b.len()] = h[1]
+        let _ = try unframe(b)
+        let _ = try decode_init(b)
+        let _ = try decode_resp(b)
+        let ok = try { let _ = i.unwrap(b)?; true } catch { _ => false }
+        assert !ok
+    }
+}

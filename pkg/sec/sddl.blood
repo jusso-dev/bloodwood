@@ -7,9 +7,6 @@ pub struct Realm {
     pub root: Sid
 }
 
-@derive(Copy)
-priv struct Name32 { name: str, value: u32 }
-
 priv const RIGHTS: [(str, u32); 21] = [
     ("GA", 0x1000_0000), ("GX", 0x2000_0000), ("GW", 0x4000_0000), ("GR", 0x8000_0000),
     ("CC", 0x1), ("DC", 0x2), ("LC", 0x4), ("SW", 0x8), ("RP", 0x10), ("WP", 0x20), ("DT", 0x40),

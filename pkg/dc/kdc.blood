@@ -79,7 +79,8 @@ pub fn Core.find_client(c: Core, n: krb.Name) -> Option<u64> {
 priv fn Core.service_types(c: Core, o: dir.Obj) -> Vec<i32> {
     let declared = o.int(dir.A_MSDS_SUPPORTED_ENCRYPTION_TYPES) ?? 0
     // An account that declares nothing gets AES only, as Windows has done since 2026.
-    let bits = if declared & 0xfc == 0 { 0x18 } else { declared }
+    // Tickets to the KDC itself can use every AES type, since this is the only software that reads them.
+    let bits = if c.krbtgt() == .Some(o.id) { 0xd8 } else if declared & 0xfc == 0 { 0x18 } else { declared }
     let out: Vec<i32> = []
     for e in PREFERENCE {
         for b in ENC_BITS {

@@ -313,7 +313,9 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             uac = parse_i64(m.values[0])
             continue
         }
-        if (is_server_owned(a) || ad.system_only || ad.is_constructed() || ad.is_back_link()) && !v.token.is_system {
+        // What defines a schema object is fixed from then on, but its creator has to supply it.
+        let fixed = ad.system_only && parent_id != d.heads.schema
+        if (is_server_owned(a) || fixed || ad.is_constructed() || ad.is_back_link()) && !v.token.is_system {
             fail fault(CONSTRAINT, 0x209a, "Only the system sets '${ad.name}'")
         }
         if ad.single && m.values.len() > 1 { fail fault(CONSTRAINT, 0x2081, "'${ad.name}' takes one value") }

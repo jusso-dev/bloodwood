@@ -1,0 +1,225 @@
+/// Protocol tests without sockets: bytes in, bytes out. The clients' side is built here from the
+/// message packages, and tests/interop checks the same services with real clients.
+namespace dc
+
+layer CountedRandom(): std.sys.Random {
+    let state: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(1)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = []
+        while out.len() < n {
+            let v = state.with({ a => a.fetch_add(1, .SeqCst) })
+            out.push_bytes(std.crypto.sha256(dir.id_bytes(v)))
+        }
+        out.truncate(n)
+        out
+    }
+}
+
+layer NoStore: Store { fn save(_writes: Vec<dir.Write>) {} }
+
+/// A disk that is always full.
+layer FullStore: Store { fn save(_writes: Vec<dir.Write>) fails { SaveError } { fail SaveError { code: 28 } } }
+
+priv const PW: str = "Red-Gum-Sap-2027"
+priv const REALM: str = "CORP.EXAMPLE.TEST"
+
+priv fn lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+    let attrs = dir.read_attributes(std.sys.Fs.read_text("share/schema/attributes.tsv")?)?
+    let classes = dir.read_classes(std.sys.Fs.read_text("share/schema/classes.tsv")?)?
+    let d = dir.Dit.new(dir.Schema.build(move attrs, move classes)?, std.crypto.SipKey.from_bytes([7; 16]), Vec.filled(32, 9), sec.Guid { b: [5; 16] })
+    d.now = 1800000000
+    d.begin()
+    d.provision(dir.NewForest { dns: "corp.example.test", netbios: "CORP", host: "dc1", admin_password: PW, machine_password: "machine-secret" })?
+    let c = Core.new(move d, Config {})
+    c.setup_dns()?
+    let _ = c.dit.commit()
+    c
+}
+
+/// Send one request on a session and return its replies.
+priv fn send(mut s: Session, mut c: Core, id: i64, op: ldap.Op) -> Vec<ldap.Response> needs { Store, std.sys.Random } fails { ldap.Bad } {
+    let out: Vec<u8> = []
+    let _ = s.feed(mut c, ldap.Request { id, op: op.clone(), controls: [] }.encode(), mut out)
+    let list: Vec<ldap.Response> = []
+    let at: u64 = 0
+    while at < out.len() {
+        let n = ldap.message_len(out.view_of()[at..])? ?? 0
+        list.push(ldap.decode_response(out.view_of()[at..at + n])?)
+        at += n
+    }
+    list
+}
+
+priv fn code(list: Vec<ldap.Response>) -> u32 {
+    if list.is_empty() { return 9999 }
+    if list[list.len() - 1].reply is .Result { outcome, .. } { outcome.code } else { 9998 }
+}
+
+priv fn bind(name: str, password: str) -> ldap.Op { .Bind { version: 3, name: name.clone(), auth: .Simple(dir.text_bytes(password)) } }
+
+priv fn look(base: str, scope: i64, filter: str) -> ldap.Op {
+    .Search { base: base.clone(), scope, size_limit: 0, time_limit: 0, types_only: false, filter: ldap.parse_filter(filter) ?? .Present("cn"), attrs: [] }
+}
+
+test "passwords are refused on a clear connection and accepted on TLS" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let c = lab()?
+        let clear = Session.new(c, .Clear, false)
+        assert code(send(mut clear, mut c, 1, bind("administrator@corp.example.test", PW))?) == dir.STRONG_AUTH_REQUIRED
+        let tls = Session.new(c, .Tls, false)
+        assert code(send(mut tls, mut c, 1, look("DC=corp,DC=example,DC=test", 2, "(cn=Guest)"))?) == dir.OPERATIONS_ERROR
+        assert code(send(mut tls, mut c, 2, bind("administrator@corp.example.test", "wrong"))?) == dir.INVALID_CREDENTIALS
+        assert code(send(mut tls, mut c, 3, bind("administrator@corp.example.test", ""))?) == dir.UNWILLING
+        for name in ["administrator@corp.example.test", "CORP\\administrator", "CN=Administrator,CN=Users,DC=corp,DC=example,DC=test", "administrator"] {
+            assert code(send(mut tls, mut c, 4, bind(name, PW))?) == 0
+        }
+        assert code(send(mut tls, mut c, 5, look("DC=corp,DC=example,DC=test", 2, "(cn=Guest)"))?) == 0
+        // EXTERNAL is for the local socket only.
+        assert code(send(mut tls, mut c, 6, .Bind { version: 3, name: "", auth: .Sasl { mechanism: "EXTERNAL", credentials: [] } })?) == dir.INVALID_CREDENTIALS
+    }
+}
+
+test "a change that cannot be saved is undone and reported" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let c = lab()?
+        let s = Session.new(c, .Local, false)
+        provide { FullStore } {
+            assert code(send(mut s, mut c, 1, .Bind { version: 3, name: "", auth: .Sasl { mechanism: "EXTERNAL", credentials: [] } })?) == 0
+            assert code(send(mut s, mut c, 2, .Modify { dn: "CN=Guest,CN=Users,DC=corp,DC=example,DC=test", mods: [dir.Mod { kind: .Replace, attr: "description", values: [b"changed"] }] })?) == dir.UNAVAILABLE
+        }
+        let .Some(o) = c.dit.get(c.dit.resolve("CN=Guest,CN=Users,DC=corp,DC=example,DC=test")?) else { fail dir.no_object("") }
+        assert o.text(dir.A_DESCRIPTION) != "changed"
+    }
+}
+
+test "the schema can be extended over LDAP and used at once" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let c = lab()?
+        let s = Session.new(c, .Local, false)
+        assert code(send(mut s, mut c, 1, .Bind { version: 3, name: "", auth: .Sasl { mechanism: "EXTERNAL", credentials: [] } })?) == 0
+        let schema = "CN=Schema,CN=Configuration,DC=corp,DC=example,DC=test"
+        assert code(send(mut s, mut c, 2, .Add { dn: "CN=Lab-Badge,$schema", attrs: [dir.put("objectClass", "attributeSchema"), dir.put("lDAPDisplayName", "labBadge"),
+            dir.put("attributeID", "2.999.1.1"), dir.put_bytes("schemaIDGUID", [8u8; 16]), dir.put("attributeSyntax", "2.5.5.12"), dir.put("oMSyntax", "64"), dir.put("isSingleValued", "TRUE")] })?) == 0
+        assert code(send(mut s, mut c, 3, .Modify { dn: "CN=User,$schema", mods: [dir.put("mayContain", "labBadge")] })?) == 0
+        assert code(send(mut s, mut c, 4, .Modify { dn: "CN=Guest,CN=Users,DC=corp,DC=example,DC=test", mods: [dir.put("labBadge", "42")] })?) == 0
+        assert code(send(mut s, mut c, 5, .Delete { dn: "CN=Lab-Badge,$schema" })?) == dir.UNWILLING
+    }
+}
+
+/// A sign-in request, with or without proof of the password.
+priv fn as_request(user: str, service: str, etypes: Vec<i32>, proof: Option<krb.Sealed>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let a = w.open(asn1.app(10))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(1, 5)
+    w.ctx_int(2, 10)
+    if proof is .Some(p) {
+        let e = asn1.Writer.new()
+        krb.put_sealed(mut e, p)
+        let m = w.open(asn1.ctx(3))
+        w.raw(krb.encode_padata([krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: e.finish() }]))
+        w.close(m)
+    }
+    let b = w.open(asn1.ctx(4))
+    let q = w.open(asn1.SEQ)
+    krb.put_flags(mut w, 0, krb.F_FORWARDABLE)
+    krb.put_name(mut w, 1, krb.Name.new(krb.NT_PRINCIPAL, user))
+    krb.put_text(mut w, 2, REALM)
+    krb.put_name(mut w, 3, krb.Name.new(krb.NT_SRV_INST, service))
+    krb.put_time(mut w, 5, 1800090000)
+    w.ctx_int(7, 77)
+    let l = w.open(asn1.ctx(8))
+    let eq = w.open(asn1.SEQ)
+    for e in etypes { w.int(asn1.INT, e.to_i64()) }
+    w.close(eq)
+    w.close(l)
+    w.close(q)
+    w.close(b)
+    w.close(s)
+    w.close(a)
+    w.finish()
+}
+
+/// The error code of a KRB-ERROR, or 0 for any other message.
+priv fn error_code(reply: Vec<u8>) -> i64 {
+    if reply.is_empty() || reply[0] != 0x7e { return 0 }
+    let r = asn1.Reader.new(reply)
+    try {
+        let a = r.open(asn1.app(30))?
+        let s = a.open(asn1.SEQ)?
+        while s.peek() != asn1.ctx(6) { let _ = s.any()? }
+        krb.get_int(mut s, 6)?
+    } catch { _ => -1 }
+}
+
+priv fn proof_for(password: str, etype: i32, at: i64) -> krb.Sealed fails { crypt.CryptError } {
+    let k = crypt.string_to_key(etype, password, dir.text_bytes("${REALM}Administrator"), 0)?
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    krb.put_time(mut w, 0, at)
+    w.close(s)
+    krb.Sealed { etype, cipher: crypt.encrypt(k, krb.U_PA_TIMESTAMP, [3u8; 16], w.finish())? }
+}
+
+test "the KDC asks for proof, checks it, and refuses stale or wrong ones" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let c = lab()?
+        let tgt = "krbtgt/$REALM"
+        assert error_code(c.kdc(as_request("administrator", tgt, [18], .None))) == 25
+        assert error_code(c.kdc(as_request("nobody", tgt, [18], .None))) == 6
+        assert error_code(c.kdc(as_request("krbtgt", tgt, [18], .None))) == 18
+        assert error_code(c.kdc(as_request("Guest", tgt, [18], .None))) == 18
+        assert error_code(c.kdc(as_request("administrator", tgt, [23], .None))) == 14
+        assert error_code(c.kdc(as_request("administrator", tgt, [18], .Some(proof_for("wrong", 18, 1800000000)?)))) == 24
+        assert error_code(c.kdc(as_request("administrator", tgt, [18], .Some(proof_for(PW, 18, 1800000000 - 3600)?)))) == 37
+        for e in [17i32, 18, 19, 20] {
+            let r = c.kdc(as_request("administrator", tgt, [e], .Some(proof_for(PW, e, 1800000000)?)))
+            assert error_code(r) == 0 && r[0] == 0x6b
+        }
+    }
+}
+
+test "DNS answers for its zones only, and refuses unsigned updates" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let c = lab()?
+        let keys = DnsKeys.new()
+        let ask: (str, u16) = ("_ldap._tcp.dc._msdcs.corp.example.test", dns.T_SRV)
+        let q = dns.Message { id: 1, questions: [dns.Question { name: ask.0.clone(), kind: ask.1, class: 1 }] }
+        let r = dns.Message.decode(c.dns(mut keys, q.encode(), 512))?
+        assert r.code == dns.NOERROR && r.answers.len() == 1 && r.extra.len() == 1
+        q.questions[0].name = "example.org"
+        assert dns.Message.decode(c.dns(mut keys, q.encode(), 512))?.code == dns.REFUSED
+        q.questions[0].name = "_tcp.corp.example.test"
+        // Nothing is stored at this name, but names below it exist.
+        assert dns.Message.decode(c.dns(mut keys, q.encode(), 512))?.code == dns.NOERROR
+        let u = dns.Message { id: 2, opcode: dns.OP_UPDATE, questions: [dns.Question { name: "corp.example.test", kind: dns.T_SOA, class: 1 }],
+            authority: [dns.Record { name: "rogue.corp.example.test", kind: dns.T_A, ttl: 60, data: .A([10, 6, 6, 6]) }] }
+        assert dns.Message.decode(c.dns(mut keys, u.encode(), 512))?.code == dns.REFUSED
+    }
+}
+
+test "damaged input never stops a service" (seed: u64) {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let c = lab()?
+        let keys = DnsKeys.new()
+        let good: Vec<Vec<u8>> = [
+            as_request("administrator", "krbtgt/$REALM", [18], .Some(proof_for(PW, 18, 1800000000)?)),
+            ldap.Request { id: 1, op: look("", 0, "(&(NtVer=\\06\\00\\00\\00)(DnsDomain=corp.example.test))"), controls: [] }.encode(),
+            dns.Message { id: 1, questions: [dns.Question { name: "corp.example.test", kind: dns.T_ANY, class: 1 }] }.encode(),
+        ]
+        for n in 0u64..200 {
+            let b: Vec<u8> = good[n % 3].clone()
+            for k in 0u64..3 {
+                let h = std.crypto.sha256(dir.text_bytes("$seed/$n/$k"))
+                b[dir.value_id(h) % b.len()] = h[20]
+            }
+            let _ = c.kdc(b)
+            let _ = c.dns(mut keys, b, 512)
+            let _ = c.ping(b, .None)
+            let _ = c.kpasswd(b, [127, 0, 0, 1])
+            let s = Session.new(c, .Tls, false)
+            let out: Vec<u8> = []
+            let _ = s.feed(mut c, b, mut out)
+        }
+    }
+}

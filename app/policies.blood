@@ -1,0 +1,112 @@
+/// Group Policy objects and links (MS-GPOL section 2.2). Only the directory half is here: the files
+/// in SYSVOL need an SMB server, which Bloodwood does not have yet.
+namespace bloodwood
+
+pub const GPO_LINK_DISABLED: i64 = 1
+pub const GPO_LINK_ENFORCED: i64 = 2
+
+/// One entry of gPLink: a policy's name and its link options.
+pub struct GpoLink {
+    pub dn: str
+    pub options: i64
+}
+
+/// Read `[LDAP://cn={...},...;0][LDAP://...;2]`. The last entry has the highest precedence.
+pub fn read_links(text: str) -> Vec<GpoLink> {
+    let out: Vec<GpoLink> = []
+    for part in text.split("]") {
+        let p = part.trim()
+        if !p.starts_with("[") { continue }
+        let inner: str = p[1..].clone()
+        let cut = inner.find(";") ?? inner.len()
+        let path: str = inner[..cut].clone()
+        let options: i64 = if cut < inner.len() { dir.parse_i64(dir.text_bytes(inner[cut + 1..].clone())) ?? 0 } else { 0 }
+        if dir.fold(path).starts_with("ldap://") { path = path[7..].clone() }
+        out.push(GpoLink { dn: path, options })
+    }
+    out
+}
+
+pub fn write_links(list: Vec<GpoLink>) -> str {
+    let out: str = ""
+    for l in list { out.push("[LDAP://${l.dn};${l.options}]") }
+    out
+}
+
+pub fn Client.group_policies(mut c: Client, base: str, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Random } fails { Failure } {
+    let home = "CN=Policies,CN=System,$base"
+    match verb {
+        "list" => {
+            for r in c.find(home, 1, .Equal { attr: "objectClass", value: b"groupPolicyContainer" }, ["cn", "displayName", "flags", "versionNumber"], [])? {
+                let off: str = match r.int("flags") { 1 => "  (user half off)", 2 => "  (computer half off)", 3 => "  (off)", _ => "" }
+                say("${r.text("cn")}\t${r.text("displayName")}$off")
+            }
+        }
+        "links" => {
+            for r in c.find(base, 2, .Present("gPLink"), ["gPLink", "gPOptions"], [])? {
+                say("${r.dn}${if r.int("gPOptions") & 1 != 0 { "  (blocks inheritance)" } else { "" }}")
+                for l in read_links(r.text("gPLink")) {
+                    say("  ${l.dn}${if l.options & GPO_LINK_ENFORCED != 0 { "  enforced" } else { "" }}${if l.options & GPO_LINK_DISABLED != 0 { "  disabled" } else { "" }}")
+                }
+            }
+        }
+        "add" => {
+            let name = a.word(2, "a name")?
+            let raw = std.sys.Random.bytes(16) catch { _ => fail failure("The system has no random bytes") }
+            raw[7] = (raw[7] & 0x0f) | 0x40
+            raw[8] = (raw[8] & 0x3f) | 0x80
+            let id = "{${std.text.ascii_upper_str((sec.Guid.from_bytes(raw) ?? sec.Guid { b: [0; 16] }).text())}}"
+            let dns = dir.dn_to_dns(base)
+            c.call(.Add { dn: "CN=$id,$home", attrs: [dir.put("objectClass", "groupPolicyContainer"), dir.put("displayName", name), dir.put("gPCFunctionalityVersion", "2"),
+                dir.put("versionNumber", "0"), dir.put("flags", "0"), dir.put("gPCFileSysPath", "\\\\$dns\\sysvol\\$dns\\Policies\\$id")] }, [])?
+            for side in ["Machine", "User"] { c.call(.Add { dn: "CN=$side,CN=$id,$home", attrs: [dir.put("objectClass", "container")] }, [])? }
+            say("Created $id")
+        }
+        "delete" => {
+            c.call(.Delete { dn: "CN=${a.word(2, "a policy id")?},$home" }, [ldap.Control { oid: "1.2.840.113556.1.4.805", critical: true }])?
+            say("Deleted")
+        }
+        "link" | "unlink" => {
+            let id = "CN=${a.word(2, "a policy id")?},$home"
+            let target = a.word(3, "the name of a domain, OU or site")?
+            let r = c.find(target, 0, .Present("objectClass"), ["gPLink"], [])?
+            if r.is_empty() { fail failure("There is no '$target'") }
+            let list: Vec<GpoLink> = []
+            for l in read_links(r[0].text("gPLink")) { if dir.fold(l.dn) != dir.fold(id) { list.push(l.clone()) } }
+            if verb == "link" {
+                if c.find(id, 0, .Present("cn"), ["cn"], [])?.is_empty() { fail failure("There is no such policy") }
+                list.push(GpoLink { dn: id, options: if a.option("enforced").is_some() { GPO_LINK_ENFORCED } else { 0 } })
+            }
+            c.call(.Modify { dn: target, mods: [dir.Mod { kind: .Replace, attr: "gPLink", values: if list.is_empty() { [] } else { [dir.text_bytes(write_links(list))] } }] }, [])?
+            say("Done")
+        }
+        "block" => {
+            let on: str = match a.word(3, "on or off")? { "on" => "1", "off" => "0", _ => fail failure("Use on or off") }
+            c.call(.Modify { dn: a.word(2, "the name of a domain or OU")?, mods: [dir.Mod { kind: .Replace, attr: "gPOptions", values: [dir.text_bytes(on)] }] }, [])?
+            say("Done")
+        }
+        _ => fail failure("Unknown command 'gpo $verb'")
+    }
+}
+
+/// The five operations masters and who holds them.
+pub fn Client.roles(mut c: Client, base: str, config: str) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    for r in [("schema", "CN=Schema,$config"), ("domain naming", "CN=Partitions,$config"), ("PDC emulator", base.clone()), ("RID", "CN=RID Manager$$,CN=System,$base"), ("infrastructure", "CN=Infrastructure,$base")] {
+        let row = c.find(r.1, 0, .Present("objectClass"), ["fSMORoleOwner"], [])?
+        say("${r.0}\t${if row.is_empty() { "?" } else { row[0].text("fSMORoleOwner") }}")
+    }
+}
+
+test "policy links survive reading and writing" {
+    let text = "[LDAP://CN={A},CN=Policies;0][ldap://cn={B},CN=Policies;2]"
+    let l = read_links(text)
+    assert l.len() == 2 && l[1].options == GPO_LINK_ENFORCED && l[0].dn == "CN={A},CN=Policies"
+    assert read_links(write_links(l)).len() == 2 && read_links("").is_empty()
+}
+
+test "settings files read back what the template says" {
+    let s = read_settings(TEMPLATE)?
+    assert s.ldap_port == 10389 && !s.allow_rc4 && !s.allow_cleartext_bind && !s.allow_unsigned
+    assert read_settings(template_with(1000))?.ldap_port == 11389
+    for bad in ["ldap_port", "ldap_port = x", "ldap_port = 0", "nonsense = 1", "allow_rc4 = maybe"] { assert (try read_settings(bad)).is_err() }
+}

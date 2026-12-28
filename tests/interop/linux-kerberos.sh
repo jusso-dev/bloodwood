@@ -17,6 +17,9 @@ check "a protected user's ticket lasts four hours and is not renewable" bash -c 
 check "a ticket can be renewed" bash -c "echo 'New-Gum-Leaf-99' | kinit -r 7d ann && kinit -R && klist | grep -q krbtgt"
 check "enterprise names sign in" bash -c "echo 'New-Gum-Leaf-99' | kinit -E ann@$DOMAIN && klist | grep -q 'ann@$REALM'"
 check "AES-SHA2 tickets are not offered unless asked for" bash -c "echo 'New-Gum-Leaf-99' | kinit ann && klist -e | grep -q 'aes256-cts-hmac-sha1-96'"
+for e in aes128-cts-hmac-sha1-96 aes256-cts-hmac-sha384-192 aes128-cts-hmac-sha256-128; do
+    check "a client that only takes $e signs in" bash -c "sed 's/^\[libdefaults\]/[libdefaults]\n permitted_enctypes=$e/' /etc/krb5.conf > /tmp/one.conf; echo 'New-Gum-Leaf-99' | KRB5_CONFIG=/tmp/one.conf kinit -c /tmp/one ann && KRB5_CONFIG=/tmp/one.conf klist -e -c /tmp/one | grep -q '(skey, tkt): $e'"
+done
 check "a disabled account cannot sign in" bash -c "echo 'New-Gum-Leaf-99' | kinit off 2>&1 | grep -qi 'revoked'"
 check "RC4 is refused by default" bash -c "sed 's/^\\[libdefaults\\]/[libdefaults]\n allow_weak_crypto=true\n allow_rc4=true\n default_tkt_enctypes=arcfour-hmac/' /etc/krb5.conf > /tmp/rc4.conf; echo 'New-Gum-Leaf-99' | KRB5_CONFIG=/tmp/rc4.conf kinit -c /tmp/rc4 ann 2>&1 | grep -qiE 'etype|encryption type'"
 check "Impacket gets a ticket, then reads users with SPNEGO" bash -c "echo '$PASSWORD' | kinit -c /tmp/imp administrator && kvno -c /tmp/imp ldap/dc1.$DOMAIN && KRB5CCNAME=/tmp/imp python3 $(dirname "$0")/impacket_check.py $DOMAIN administrator '$PASSWORD'"
