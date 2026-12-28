@@ -56,6 +56,8 @@ stop; sleep 1.5
 check "changes made while the second is down arrive when it returns" t 'echo Tall-Tree-Moss-44 | $bw user add rae --home $A'
 start_second
 check "it catches up" t 'soon "$bw user show rae --home $B"'
+check "a new policy's files reach the second server" t '$bw gpo add "Desk rules" --home $A > $work/gpo && id=$(sed "s/.*{/{/" $work/gpo) && soon "[ -f \"$B/sysvol/corp.example.test/Policies/$id/GPT.INI\" ]" && diff -r $A/sysvol $B/sysvol'
+check "changed and deleted files follow" t 'S=$A/sysvol/corp.example.test/scripts; mkdir $S/tools && echo one > $S/tools/a.cmd && head -c 9000000 /dev/urandom > $S/big && soon "diff -r $A/sysvol $B/sysvol" && echo two > $S/tools/a.cmd && rm $S/big && soon "diff -r $A/sysvol $B/sysvol" && rm -r $S/tools && soon "diff -r $A/sysvol $B/sysvol"'
 check "status names the partner" t '$bw repl --home $A | tee $work/status | grep -q dc2.corp.example.test'
 sed 's/^/      /' "$work/status"
 echo "$fails failed"

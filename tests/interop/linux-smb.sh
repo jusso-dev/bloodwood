@@ -43,6 +43,21 @@ check "SAMR creates and deletes accounts and groups" bash -c "rpc 'createdomuser
 check "SAMR gives the password rules" bash -c "rpc getdompwinfo | grep -q 'min_password_length: *14'"
 check "net rpc reads users, groups and shares" bash -c "net rpc user -S $S $K < /dev/null | grep -q ann && net rpc group members staff -S $S $K < /dev/null | grep -q ann && net rpc share list -S $S $K < /dev/null | grep -qi sysvol"
 
+check "Netlogon finds the domain controller and site by RPC" bash -c "for x in dsr_getdcname dsr_getdcnameex dsr_getdcnameex2; do rpc \"\$x $DOMAIN\" | grep -qi 'dc1' || { echo \$x; exit 1; }; done; rpc 'dsr_getsitename dc1' | grep -q Default-First-Site-Name"
+check "Netlogon lists the domains of the forest" bash -c "rpc dsr_enumtrustdom | grep -qi '$DOMAIN'"
+check "Netlogon knows no other domain" bash -c "rpc 'dsr_getdcname other.example.test' | grep -q NO_SUCH_DOMAIN"
+check "LSA names the caller, and lists no trusts" bash -c "rpc getusername | grep -qi 'administrator' && ! rpc enumtrust | grep -q 'S-1-5-21'"
+check "the server service describes the server" bash -c "rpc srvinfo | grep -qi 'dc1'"
+check "Impacket reads share, workstation, domain, user and local group details" bash -c "kvno cifs/$S && KRB5CCNAME=/tmp/krb5cc_0 python3 $(dirname "$0")/rpc_check.py $DOMAIN"
+check "SAMR describes groups and lists local group members" bash -c "G=\$(rpc 'lookupnames staff' | sed 's/.*-\\([0-9]*\\) .*/\\1/'); rpc \"querygroup \$G\" | grep -q staff && rpc 'queryaliasmem builtin 544' | grep -q \"\$SID-512\""
+check "SAMR lists a user's local groups" bash -c "rpc \"queryuseraliases builtin \$SID-512\" | grep -q 'rid:.0x220'"
+check "SAMR pages through accounts for display" bash -c "rpc querydispinfo | grep -q 'Ann Lee' && rpc querydispinfo2 | grep -q ann && rpc querydispinfo3 | grep -q ann"
+check "SAMR gives one user's password rules" bash -c "R=\$(rpc 'lookupnames ann' | sed 's/.*-\\([0-9]*\\) .*/\\1/'); rpc \"getusrdompwinfo \$R\" | grep -q 'min_password_length.*(14)'"
+check "net rpc changes group members" bash -c "net rpc group addmem staff bob -S $S $K < /dev/null && net rpc group members staff -S $S $K < /dev/null | grep -q bob && net rpc group delmem staff bob -S $S $K < /dev/null && ! net rpc group members staff -S $S $K < /dev/null | grep -q bob"
+check "net rpc deletes groups" bash -c "net rpc group delete tempg -S $S $K < /dev/null && net rpc group addmem templ ann -S $S $K < /dev/null && net rpc group members templ -S $S $K < /dev/null | grep -q ann && net rpc group delmem templ ann -S $S $K < /dev/null && net rpc group delete templ -S $S $K < /dev/null; ! rpc enumdomgroups | grep -q tempg && ! rpc 'enumalsgroups domain' | grep -q templ"
+
+check "the Netlogon secure channel is off by default" bash -c "net ads join -U 'administrator%$PASSWORD' --use-kerberos=required --option='security=ads' --option='realm=$REALM' --option='workgroup=CORP' --option='netbios name=CLIENT2' 2>&1 | grep -q 'NT_STATUS_NOT_SUPPORTED'"
+
 as ann New-Gum-Leaf-99
 check "an ordinary user reads SYSVOL" bash -c "smb sysvol '$BASE; cd scripts; get login.bat /tmp/lb' && cmp /tmp/lb /tmp/login.bat"
 check "an ordinary user cannot write to SYSVOL" bash -c "smb sysvol '$BASE; put /tmp/login.bat x.bat' | grep -q ACCESS_DENIED && smb sysvol '$BASE; del scripts\\login.bat' | grep -q ACCESS_DENIED; smb sysvol '$BASE; ls' > /tmp/o; ! grep -q x.bat /tmp/o && smb netlogon ls | grep -q login.bat"

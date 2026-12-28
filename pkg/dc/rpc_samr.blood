@@ -45,7 +45,7 @@ pub fn status_of(f: dir.Fault) -> Status {
 }
 
 /// Finish a change, or report why it was refused.
-priv fn Core.settle(mut c: Core, done: Result<(), dir.Fault>) needs { Store, std.sys.Random } fails { Status } {
+pub fn Core.settle(mut c: Core, done: Result<(), dir.Fault>) needs { Store, std.sys.Random } fails { Status } {
     if done is .Err(f) {
         let _ = try c.finish(false)
         fail status_of(f)

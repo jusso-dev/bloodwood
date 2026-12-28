@@ -10,6 +10,8 @@ settings, and no real domain is involved.
 | `replication.sh LAB NEW_DIR` | This machine | Two Bloodwood servers, MIT Kerberos, `dig` |
 | `linux-join.sh` | Container | `adcli`, SSSD, PAM, `nsupdate`, Samba `net` |
 | `linux-kerberos.sh` | Container | MIT `kinit` and `kvno`, Samba, Impacket |
+| `linux-smb.sh` | Container | Samba `smbclient`, `rpcclient` and `net rpc`, Impacket |
+| `linux-winbind.sh` | Container | Samba `net ads join` and winbind, Impacket |
 
 ```sh
 blood build bloodwood.main -o build/bloodwood
@@ -29,5 +31,8 @@ default, `192.168.5.2`, is the host's loopback under Colima and Lima. Forwarders
 inside the container put the server on the standard ports, because clients such
 as SSSD expect them there.
 
-Each run of `linux-join.sh` joins a machine called `CLIENT1`, so start a fresh
-lab before running it again.
+`linux-winbind.sh` needs a switch that is off by default. Start its lab with
+`LAB_SETTINGS=allow_netlogon=true tests/interop/lab.sh start DIR`.
+
+Each run of `linux-join.sh`, `linux-kerberos.sh` or `linux-winbind.sh` joins a
+machine called `CLIENT1`, so start a fresh lab before each one.

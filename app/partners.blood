@@ -83,7 +83,7 @@ pub fn Loop.partner_sign_in(l: Loop, mut c: Conn) {
 }
 
 /// A reply from a partner: move on to the next step.
-pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, std.sys.Random } {
+pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random } {
     loop {
         let len = ldap.message_len(c.rx) catch { _ => {
             c.closing = true
@@ -125,6 +125,22 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, std.sys.Ra
                         l.pulls[c.partner].last = "failed: ${f.text}"
                         l.core.log("replication from $host failed: ${f.text}")
                     }
+                }
+                // The owner of the SYSVOL files also gets a list of what is here.
+                if !l.core.is_pdc() && dir.fold(l.core.pdc_host()) == dir.fold(host) {
+                    c.step = .Copying
+                    queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: dc.mirror_list() })
+                    continue
+                }
+                c.step = .Done
+                c.closing = true
+                return
+            }
+            .Copying => {
+                match (try dc.mirror_apply(value)) {
+                    .Ok(0) => {}
+                    .Ok(count) => l.core.log("copied $count SYSVOL changes from $host")
+                    .Err(_) => l.core.log("$host sent a damaged file list")
                 }
                 c.step = .Done
                 c.closing = true

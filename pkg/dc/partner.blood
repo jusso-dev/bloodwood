@@ -7,6 +7,7 @@ namespace dc
 pub const OP_CHANGES: str = "2.25.226789364328980999206227386426424181753.1"
 pub const OP_JOIN: str = "2.25.226789364328980999206227386426424181753.2"
 pub const OP_RIDS: str = "2.25.226789364328980999206227386426424181753.3"
+pub const OP_FILES: str = "2.25.226789364328980999206227386426424181753.5"
 pub const OP_STATUS: str = "2.25.226789364328980999206227386426424181753.4"
 
 /// Replicating Directory Changes, and the right that adds secrets.
@@ -69,14 +70,18 @@ pub fn JoinReply.decode(b: [u8]) -> JoinReply fails { dir.Corrupt } {
 priv fn refuse(code: u32, win: u32, text: str) -> dir.Fault { dir.fault(code, win, text) }
 
 /// Run a server-to-server operation. The connection must be encrypted and signed in.
-pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: str, value: Vec<u8>) -> Vec<u8> needs { Store, std.sys.Random } fails { dir.Fault } {
+pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: str, value: Vec<u8>) -> Vec<u8> needs { Store, Files, std.sys.Random } fails { dir.Fault } {
     if !private { fail refuse(dir.STRONG_AUTH_REQUIRED, 0x2028, "Replication needs an encrypted connection") }
     let bad = refuse(dir.UNWILLING, 0x57, "The request is not valid")
     let head: dir.Obj = c.dit.edit(c.dit.heads.domain)?
     match oid {
-        _ if oid == OP_CHANGES => {
+        _ if oid == OP_CHANGES || oid == OP_FILES => {
             for r in [R_GET_CHANGES, R_GET_CHANGES_ALL] {
                 if !v.may(c.dit, head, sec.CONTROL_ACCESS, [dir.guid_of(r)]) { fail refuse(dir.INSUFFICIENT_ACCESS, 0x2105, "You may not replicate this directory") }
+            }
+            if oid == OP_FILES {
+                if !c.is_pdc() { fail refuse(dir.UNWILLING, 0x57, "This server does not own the SYSVOL files") }
+                return mirror_answer(value) catch { _ => fail bad }
             }
             let has = dir.decode_vector(value) catch { _ => fail bad }
             c.dit.changes(has)

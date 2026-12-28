@@ -9,6 +9,8 @@ pub struct Config {
     pub allow_unsigned: bool = false
     /// Issue and accept RC4 Kerberos tickets. Also needs [[dir.Legacy.nt_hash]].
     pub allow_rc4: bool = false
+    /// Let member computers open a Netlogon secure channel. Also needs [[dir.Legacy.channel_hash]].
+    pub allow_netlogon: bool = false
     pub legacy: dir.Legacy = dir.Legacy {}
     /// Ticket lifetimes in seconds. The defaults are Active Directory's.
     pub ticket_life: i64 = 36000
@@ -37,6 +39,8 @@ pub struct Core {
     pub config: Config
     /// Authenticators seen lately, so that a copied one is refused (RFC 4120 section 3.2.3).
     priv seen: Map<str, i64>
+    /// Open secure channels, by computer name.
+    pub channels: Map<str, SecureChannel>
     /// Lines for the event log.
     pub events: Vec<str>
     /// Servers that joined through this one, for the server program to start pulling from.
@@ -45,7 +49,7 @@ pub struct Core {
     pub pulls: Vec<str> = []
 }
 
-pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), events: [] } }
+pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), channels: Map.new(), events: [] } }
 
 pub fn Core.log(mut c: Core, line: str) { c.events.push("${dir.format_time(c.dit.now)} $line") }
 

@@ -1053,3 +1053,19 @@ pub fn Dit.kpasswd(mut d: Dit, v: Viewer, id: u64, password: str, own: bool, leg
     d.touch(mut o)
     d.put(move o)
 }
+
+/// Set a computer's password, which it sent over its secure channel. `raw` is the UTF-16 text as it
+/// came, because computers pick random units that need not be valid text.
+pub fn Dit.set_channel_password(mut d: Dit, id: u64, password: str, raw: [u8], legacy: Legacy) fails { Fault } {
+    let o = d.edit(id)?
+    d.set_password(mut o, password, legacy)?
+    let list = o.generations()
+    for i in 0..list[0].keys.len() {
+        if list[0].keys[i].etype == CHANNEL_KEY || list[0].keys[i].etype == crypt.RC4_HMAC { list[0].keys[i].bytes = crypt.md4(raw) }
+    }
+    d.set_one(mut o, A_SUPPLEMENTAL_CREDENTIALS, encode_generations(list))
+    let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    if uac & UAC_NO_PASSWORD != 0 { d.set_int(mut o, A_USER_ACCOUNT_CONTROL, uac & ~UAC_NO_PASSWORD) }
+    d.touch(mut o)
+    d.put(move o)
+}

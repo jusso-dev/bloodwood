@@ -23,7 +23,7 @@ Everything here has been used by software that Bloodwood did not write.
 
 | Feature | Tested with |
 |---|---|
-| Domain join and machine accounts | `adcli` |
+| Domain join and machine accounts | `adcli`, Samba `net ads join` |
 | User and group lookup, sign-in through PAM | SSSD (`ad` provider) |
 | LDAP search, add, change, rename, delete, paging, sorting | OpenLDAP tools |
 | LDAPS and StartTLS (TLS 1.3) | OpenLDAP, OpenSSL |
@@ -32,11 +32,15 @@ Everything here has been used by software that Bloodwood did not write.
 | PAC with user, group and signature data | Samba `net ads kerberos pac dump` |
 | Constrained delegation and protocol transition | MIT `kvno` |
 | Password changes that explain which rule failed | MIT `kpasswd`, `adcli` |
+| SYSVOL and NETLOGON shares over SMB 2.1 to 3.1.1, always signed | Samba `smbclient` |
+| Remote procedure calls for users, groups, names and shares (SAMR, LSA, SRVSVC) | Samba `rpcclient` and `net rpc`, Impacket |
+| Member servers with a Netlogon secure channel (off by default) | Samba winbind |
 | DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
 | DNS updates signed with Kerberos | BIND `nsupdate -g` |
 
 Several servers can share a domain. Each takes changes and pulls the others'
-changes over TLS, and conflicts settle the same way everywhere. This uses
+changes over TLS, and conflicts settle the same way everywhere. SYSVOL files are
+changed on the PDC emulator and copied to the rest. This uses
 Bloodwood's own protocol, so a Windows domain controller cannot take part.
 
 It also has password and lockout policies, fine-grained password policies,
@@ -44,10 +48,12 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, restoring deleted objects, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 450 work and
-have tests, about 670 are partial, and **the rest are not started**. The large
-missing pieces are SMB and SYSVOL, the RPC services Windows needs to join,
-trusts, NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
+with sources and an honest status for each. Of 6,342 items, about 560 work and
+have tests, about 710 are partial, and **the rest are not started**. The large
+missing pieces are trusts, replication with Windows servers, RPC over TCP, NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
+
+**No Windows computer has been tested yet.** The calls that Windows makes to join
+a domain are mostly here and work with Samba, but that is not proof.
 
 ## Try it
 
@@ -90,6 +96,7 @@ holds the ones for protocols:
 | `allow_cleartext_bind` | `false` | Passwords over connections without encryption |
 | `allow_unsigned` | `false` | LDAP sessions without signing |
 | `allow_rc4` | `false` | NT hashes and RC4 Kerberos tickets |
+| `allow_netlogon` | `false` | Netlogon secure channels, which Samba and Windows members need. The server then keeps an MD4 hash of each computer's password |
 
 A new domain needs 14-character passwords, remembers 24, and locks an account
 for 15 minutes after 10 wrong guesses. Ordinary users cannot add computers.

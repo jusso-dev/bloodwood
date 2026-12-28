@@ -14,6 +14,7 @@ pub struct Settings {
     pub allow_cleartext_bind: bool = false
     pub allow_unsigned: bool = false
     pub allow_rc4: bool = false
+    pub allow_netlogon: bool = false
     pub ticket_hours: i64 = 10
     pub renew_days: i64 = 7
     pub clock_skew_minutes: i64 = 5
@@ -53,6 +54,9 @@ allow_unsigned = false
 # Store NT hashes, and issue RC4 Kerberos tickets to accounts that list RC4.
 # Accounts get an NT hash the next time their password is set.
 allow_rc4 = false
+# Let Windows and Samba members open a Netlogon secure channel. This keeps an
+# unsalted MD4 hash of each computer's password, from its next password change.
+allow_netlogon = false
 "
 
 pub fn read_settings(text: str) -> Settings fails { Failure } {
@@ -85,6 +89,7 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "allow_cleartext_bind" => s.allow_cleartext_bind = yes(name, value)?
             "allow_unsigned" => s.allow_unsigned = yes(name, value)?
             "allow_rc4" => s.allow_rc4 = yes(name, value)?
+            "allow_netlogon" => s.allow_netlogon = yes(name, value)?
             "ticket_hours" => s.ticket_hours = number(name, value, 1, 99999)?
             "renew_days" => s.renew_days = number(name, value, 0, 99999)?
             "clock_skew_minutes" => s.clock_skew_minutes = number(name, value, 1, 99999)?
@@ -112,7 +117,7 @@ priv fn yes(name: str, value: str) -> bool fails { Failure } {
 pub fn Settings.config(s: Settings) -> dc.Config {
     dc.Config {
         allow_cleartext_bind: s.allow_cleartext_bind, allow_unsigned: s.allow_unsigned, allow_rc4: s.allow_rc4,
-        legacy: dir.Legacy { nt_hash: s.allow_rc4 }, ticket_life: s.ticket_hours * 3600, service_life: s.ticket_hours * 3600,
+        legacy: dir.Legacy { nt_hash: s.allow_rc4, channel_hash: s.allow_netlogon }, allow_netlogon: s.allow_netlogon, ticket_life: s.ticket_hours * 3600, service_life: s.ticket_hours * 3600,
         renew_life: s.renew_days * 86400, max_skew: s.clock_skew_minutes * 60, addresses: s.addresses.clone(), ldap_port: s.ldap_port,
         kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port,
     }

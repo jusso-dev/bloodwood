@@ -9,9 +9,9 @@ owns the sockets, the clock and the disk.
      event loop, TLS, storage, admin CLI
                     |
                     dc
-   LDAP sessions, KDC, kpasswd, DNS, locator
+   LDAP, KDC, kpasswd, DNS, locator, SMB, RPC
      |        |       |       |        |
-   ldap      krb     gss     ndr      dns       wire formats
+   ldap      krb     gss     dns   smb rpc ndr   wire formats
      |        |       |       |        |
      +--------+--- asn1 ------+--------+
                     |
@@ -27,7 +27,7 @@ owns the sockets, the clock and the disk.
 **Parsers have no permissions.** Every package under `pkg/` declares `caps: []`,
 and the compiler refuses code there that opens a file or socket. A bug in a
 parser can produce a wrong answer, but it has no direct way to reach the system.
-The LDAP, Kerberos, DNS, GSS, BER and security
+The LDAP, Kerberos, DNS, GSS, BER, SMB, RPC and security
 descriptor parsers each have a test that feeds them damaged input.
 
 **Protocol code does no I/O.** An LDAP session takes bytes in and puts bytes
@@ -100,13 +100,34 @@ so that memory access does not depend on secrets. MD4, RC4 and HMAC-MD5 exist
 for old clients and stay unused unless `allow_rc4` is on. The exception is the
 S4U2Self request checksum, which MS-SFU fixes as HMAC-MD5.
 
+## File sharing and remote procedure calls (`pkg/dc/smb_session.blood`, `rpc_*.blood`)
+
+An SMB session is bytes in and bytes out, like an LDAP one. It signs clients in
+with the same Kerberos code that LDAP and DNS use, and refuses any message that is
+not signed. The files come from a small service, `Files`, that the program
+provides. Named pipes carry RPC to `rpc_session.blood`, which puts fragments
+together and hands each call to its interface.
+
+The account calls are a second door to the same directory. Each one checks the
+caller's directory rights and makes ordinary directory changes, so nothing is
+allowed there that LDAP would refuse.
+
+The Netlogon secure channel only comes in its AES form, and every call on it must
+be sealed. Its key comes from an MD4 hash of the computer's password. The protocol
+allows nothing better, so the feature is a switch that starts off. That hash is
+kept under a type that Kerberos never uses.
+
+SYSVOL has one owner, the PDC emulator. The other servers send it a list of their
+files with hashes, and it answers with what to change. They refuse writes
+themselves, because the next copy would undo them.
+
 ## Growing to cover the roadmap
 
 | Area | Where it goes |
 |---|---|
 | Replication with Windows servers | MS-DRSR over RPC, feeding the merge that exists now. |
-| RPC services such as SAMR, LSA and Netlogon | `ndr` grows into a full marshaller, with one package per interface. |
-| SMB for SYSVOL and named pipes | A new `smb` package with the same bytes-in, bytes-out shape. |
+| RPC over TCP | A listener and an endpoint mapper in front of the RPC session that pipes use now. |
+| Policy editors | Permissions for each policy folder, taken from the policy's directory object. |
 | Trusts | Accounts and referrals in `dc`, using keys kept in `dir`. |
 | AD LDS | The same `dir` package without the account rules. |
 | AD CS, AD FS and AD RMS | Separate programs that use `dir` through LDAP. |

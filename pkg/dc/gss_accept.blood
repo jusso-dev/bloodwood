@@ -38,6 +38,8 @@ pub fn spnego_hint() -> Vec<u8> {
 /// Accept a token, bare or inside SPNEGO, for a ticket to this server's `class` service.
 pub fn Core.greet(mut c: Core, token: [u8], class: str) -> Greeting needs { std.sys.Random } fails { Refused } {
     let bad = Refused { code: krb.E_GENERIC }
+    // An empty token asks what the server supports.
+    if token.is_empty() { return .TryKerberos(spnego_hint()) }
     let framed = gss.unframe(token) catch { _ => fail bad }
     let mech: Vec<u8> = framed.0.clone()
     let inner: Vec<u8> = framed.1.clone()

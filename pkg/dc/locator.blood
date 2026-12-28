@@ -3,8 +3,8 @@
 namespace dc
 
 // DS_FLAG bits this server can honestly set (MS-ADTS section 6.3.1.2).
-priv const DS_FLAGS: u32 = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x1000 | 0x4000 | 0x8000 | 0x1_0000
-priv const DS_CLOSEST: u32 = 0x80
+pub const DS_FLAGS: u32 = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x1000 | 0x4000 | 0x8000 | 0x1_0000
+pub const DS_CLOSEST: u32 = 0x80
 
 /// The site this server is in.
 pub fn Core.site(c: Core) -> str {

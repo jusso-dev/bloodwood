@@ -10,7 +10,7 @@ pub struct Stop { code: u32 }
 pub struct Status { code: u32 }
 
 @derive(Copy, Eq, Show)
-pub enum Interface { Srvsvc, Wkssvc, Lsa, Samr }
+pub enum Interface { Srvsvc, Wkssvc, Lsa, Samr, Netlogon }
 
 @derive(Copy, Eq)
 pub enum HandleKind { Policy, Server, Domain, User, Group, Alias }
@@ -28,6 +28,9 @@ pub struct RpcSession {
     /// The session key that protects passwords inside calls.
     pub key: Vec<u8>
     pub handles: Vec<Handle> = []
+    /// Set once the client binds with its secure channel. Every call is then sealed.
+    pub guard: Option<Guard> = .None
+    pub challenge: Option<Challenge> = .None
     priv pipe: str
     priv input: Vec<u8> = []
     priv contexts: Vec<(u16, Interface)> = []
@@ -47,6 +50,7 @@ priv fn interface_of(g: sec.Guid, version: u32) -> Option<Interface> {
         "6bffd098-a112-3610-9833-46c3f87e345a 1" => .Some(.Wkssvc)
         "12345778-1234-abcd-ef00-0123456789ab 0" => .Some(.Lsa)
         "12345778-1234-abcd-ef00-0123456789ac 1" => .Some(.Samr)
+        "12345678-1234-abcd-ef00-01234567cffb 1" => .Some(.Netlogon)
         _ => .None
     }
 }
@@ -61,7 +65,7 @@ pub fn RpcSession.feed(mut s: RpcSession, mut c: Core, data: [u8], mut out: Vec<
         let p = rpc.Packet.decode(s.input.slice(0, n)) catch { _ => return false }
         s.input = s.input.slice(n, s.input.len())
         match p.kind {
-            rpc.BIND | rpc.ALTER => { if !s.bind(p, mut out) { return false } }
+            rpc.BIND | rpc.ALTER => { if !s.bind(c, p, mut out) { return false } }
             rpc.REQUEST => { if !s.request(mut c, p, mut out) { return false } }
             rpc.AUTH3 => {}
             _ => return false
@@ -69,12 +73,29 @@ pub fn RpcSession.feed(mut s: RpcSession, mut c: Core, data: [u8], mut out: Vec<
     }
 }
 
-priv fn RpcSession.bind(mut s: RpcSession, p: rpc.Packet, mut out: Vec<u8>) -> bool {
+/// Sign the client in with its secure channel. Returns the token to send back.
+priv fn RpcSession.bind_channel(mut s: RpcSession, c: Core, t: rpc.Trailer) -> Option<Vec<u8>> {
+    // Type 68 is the secure channel, and level 6 encrypts.
+    if t.kind != 68 || t.level != 6 || s.guard.is_some() { return .None }
+    let .Some(name) = channel_client(t.token) else { return .None }
+    let .Some(h) = c.channels.get_cloned(name) else { return .None }
+    s.guard = .Some(Guard.new(name, t.context, h.key))
+    s.viewer = dir.Viewer.new(c.dit.token_for(h.account), h.account)
+    // NL_AUTH_MESSAGE: a reply with no names.
+    .Some([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+}
+
+priv fn RpcSession.bind(mut s: RpcSession, c: Core, p: rpc.Packet, mut out: Vec<u8>) -> bool {
     let b = rpc.Bind.decode(p.body) catch { _ => return false }
-    if p.auth.is_some() {
-        // Reason 8: this authentication type is not known.
-        out.push_bytes(rpc.Packet { kind: rpc.BIND_NAK, flags: 3, call: p.call, body: [8, 0, 1, 5, 0], auth: .None }.encode())
-        return true
+    let trailer: Option<rpc.Trailer> = .None
+    if p.auth is .Some(t) {
+        if s.bind_channel(c, t) is .Some(token) {
+            trailer = .Some(rpc.Trailer { kind: t.kind, level: t.level, pad: 0, context: t.context, token })
+        } else {
+            // Reason 8: this authentication type is not known.
+            out.push_bytes(rpc.Packet { kind: rpc.BIND_NAK, flags: 3, call: p.call, body: [8, 0, 1, 5, 0], auth: .None }.encode())
+            return true
+        }
     }
     s.max_fragment = std.num.min(std.num.max(b.max_receive.to_u64(), 1024), 4280)
     let answers: Vec<rpc.Answer> = []
@@ -96,7 +117,7 @@ priv fn RpcSession.bind(mut s: RpcSession, p: rpc.Packet, mut out: Vec<u8>) -> b
         }
     }
     let kind = if p.kind == rpc.BIND { rpc.BIND_ACK } else { rpc.ALTER_RESP }
-    out.push_bytes(rpc.Packet { kind, flags: 3, call: p.call, body: rpc.encode_bind_ack(b, "\\PIPE\\${s.pipe}", answers), auth: .None }.encode())
+    out.push_bytes(rpc.Packet { kind, flags: 3, call: p.call, body: rpc.encode_bind_ack(b, "\\PIPE\\${s.pipe}", answers), auth: trailer }.encode())
     true
 }
 
@@ -106,7 +127,19 @@ priv fn RpcSession.request(mut s: RpcSession, mut c: Core, p: rpc.Packet, mut ou
     if p.body.len() < head { return false }
     if p.flags & rpc.FIRST != 0 { s.stub = [] }
     if s.stub.len() + p.body.len() > MAX_STUB { return false }
-    s.stub.push_bytes(p.body.view_of()[head..])
+    let part = p.body.slice(head, p.body.len())
+    if s.guard.is_some() {
+        let .Some(g) = s.guard.clone() else { return false }
+        let .Some(t) = p.auth else { return false }
+        let .Some(plain) = g.open(part, t.token) else { return false }
+        if t.pad.to_u64() > plain.len() { return false }
+        plain.truncate(plain.len() - t.pad.to_u64())
+        part = plain
+        s.guard = .Some(g)
+    } else if p.auth.is_some() {
+        return false
+    }
+    s.stub.push_bytes(part)
     if p.flags & rpc.LAST == 0 { return true }
     let args = std.mem.replace(mut s.stub, [])
     let id = sec.le16(p.body, 4)
@@ -116,7 +149,8 @@ priv fn RpcSession.request(mut s: RpcSession, mut c: Core, p: rpc.Packet, mut ou
     let result: Result<Vec<u8>, Stop> = if on is .Some(i) { try s.call(mut c, i, op, args) } else { .Err(Stop { code: rpc.F_UNKNOWN_IF }) }
     match result {
         .Ok(stub) => {
-            let room = (s.max_fragment - 24) / 8 * 8
+            // Room for the header, and for padding and a signature when there is one.
+            let room = (s.max_fragment - 24 - (if s.guard.is_some() { 80 } else { 0 })) / 16 * 16
             let at: u64 = 0
             loop {
                 let n = std.num.min(room, stub.len() - at)
@@ -124,9 +158,23 @@ priv fn RpcSession.request(mut s: RpcSession, mut c: Core, p: rpc.Packet, mut ou
                 body.push_u32_le((stub.len() - at).to_u32())
                 body.push_u16_le(id)
                 body.push_u16_le(0)
-                body.push_bytes(stub.view_of()[at..at + n])
+                let trailer: Option<rpc.Trailer> = .None
+                let piece = stub.slice(at, at + n)
+                if s.guard.clone() is .Some(g) {
+                    let pad: u8 = 0
+                    while piece.len() % 16 != 0 {
+                        piece.push(0)
+                        pad += 1
+                    }
+                    let salt = std.sys.Random.bytes(8) catch { _ => return false }
+                    let sealed = g.seal(piece, salt) catch { _ => return false }
+                    piece = sealed.0.clone()
+                    trailer = .Some(rpc.Trailer { kind: 68, level: 6, pad, context: g.context, token: sealed.1.clone() })
+                    s.guard = .Some(g)
+                }
+                body.push_bytes(piece)
                 let flags = (if at == 0 { rpc.FIRST } else { 0 }) | (if at + n == stub.len() { rpc.LAST } else { 0 })
-                out.push_bytes(rpc.Packet { kind: rpc.RESPONSE, flags, call: p.call, body, auth: .None }.encode())
+                out.push_bytes(rpc.Packet { kind: rpc.RESPONSE, flags, call: p.call, body, auth: trailer }.encode())
                 at += n
                 if at == stub.len() { break }
             }
@@ -149,6 +197,7 @@ priv fn blanks(i: Interface, op: u16) -> u64 {
     match i {
         .Srvsvc => if op == 15 { 5 } else { 2 }
         .Wkssvc => 2
+        .Netlogon => match op { 4 => 2, 26 => 4, 30 => 3, 20 | 27 | 28 | 34 => 1, 40 => 2, _ => 3 }
         .Lsa => match op { 0 | 6 | 44 => 5, 14 | 15 | 57 | 58 | 68 | 76 | 77 => 4, 13 | 50 => 3, 45 => 2, _ => 1 }
         .Samr => match op {
             64 => 8
@@ -166,7 +215,7 @@ priv fn blanks(i: Interface, op: u16) -> u64 {
 }
 
 /// Run one call and return its results with the status at the end.
-priv fn RpcSession.call(mut s: RpcSession, mut c: Core, i: Interface, op: u16, args: Vec<u8>) -> Vec<u8> needs { Store, std.sys.Random } fails { Stop } {
+pub fn RpcSession.call(mut s: RpcSession, mut c: Core, i: Interface, op: u16, args: Vec<u8>) -> Vec<u8> needs { Store, std.sys.Random } fails { Stop } {
     let r = ndr.Reader.new(args)
     let w = ndr.Writer.new()
     let status = try {
@@ -175,6 +224,7 @@ priv fn RpcSession.call(mut s: RpcSession, mut c: Core, i: Interface, op: u16, a
             .Wkssvc => s.wkssvc(c, op, mut r, mut w)?
             .Lsa => s.lsa(mut c, op, mut r, mut w)?
             .Samr => s.samr(mut c, op, mut r, mut w)?
+            .Netlogon => s.netlogon(mut c, op, mut r, mut w)?
         }
     } catch {
         Stop { code } => fail Stop { code }

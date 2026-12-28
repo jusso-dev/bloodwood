@@ -12,15 +12,15 @@ used it successfully.
 |---|---:|---:|---:|---:|---:|
 | [administration](docs/roadmap/administration.md) | 728 | 0 | 0 | 0 | 728 |
 | [authentication](docs/roadmap/authentication.md) | 679 | 71 | 16 | 95 | 497 |
-| [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 5 | 80 | 123 | 501 |
+| [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 8 | 80 | 127 | 494 |
 | [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 0 | 0 | 0 | 1073 |
 | [directory](docs/roadmap/directory.md) | 321 | 15 | 49 | 101 | 156 |
 | [dns-locator](docs/roadmap/dns-locator.md) | 653 | 35 | 23 | 30 | 565 |
-| [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 7 | 0 | 5 | 528 |
+| [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 114 | 2 | 37 | 387 |
 | [ldap](docs/roadmap/ldap.md) | 327 | 54 | 17 | 98 | 158 |
-| [releases](docs/roadmap/releases.md) | 197 | 0 | 0 | 0 | 197 |
+| [releases](docs/roadmap/releases.md) | 197 | 3 | 0 | 2 | 192 |
 | [schema](docs/roadmap/schema.md) | 268 | 2 | 46 | 150 | 70 |
 | [settings](docs/roadmap/settings.md) | 213 | 7 | 1 | 43 | 162 |
 | [topology](docs/roadmap/topology.md) | 634 | 0 | 17 | 29 | 588 |
-| **Total** | **6342** | **196** | **249** | **674** | **5223** |
+| **Total** | **6342** | **309** | **251** | **712** | **5070** |
 <!-- summary:end -->

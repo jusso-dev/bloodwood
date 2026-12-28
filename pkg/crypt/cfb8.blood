@@ -1,0 +1,31 @@
+/// AES in 8-bit cipher feedback mode, which the Netlogon secure channel is built on.
+namespace crypt
+
+/// A running cipher: a second call carries on where the first one stopped.
+pub struct Cfb8 {
+    priv key: AesKey
+    priv shift: [u8; 16]
+}
+
+pub fn Cfb8.new(key: [u8], iv: [u8]) -> Cfb8 fails { CryptError } {
+    if iv.len() != BLOCK { fail CryptError.TooShort }
+    let shift: [u8; 16] = [0; 16]
+    for i in 0..BLOCK { shift[i] = iv[i] }
+    Cfb8 { key: AesKey.new(key)?, shift }
+}
+
+priv fn Cfb8.run(mut c: Cfb8, data: [u8], decrypting: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    for b in data {
+        let pad = c.key.encrypt(std.simd.u8x16.from_array(c.shift)).to_array()
+        let o = b ^ pad[0]
+        for i in 0u64..15 { c.shift[i] = c.shift[i + 1] }
+        c.shift[15] = if decrypting { b } else { o }
+        out.push(o)
+    }
+    out
+}
+
+pub fn Cfb8.encrypt(mut c: Cfb8, data: [u8]) -> Vec<u8> { c.run(data, false) }
+
+pub fn Cfb8.decrypt(mut c: Cfb8, data: [u8]) -> Vec<u8> { c.run(data, true) }

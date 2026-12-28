@@ -342,6 +342,8 @@ pub fn Dit.salt_for(d: Dit, o: Obj) -> str {
 pub struct Legacy {
     /// Keep the NT hash, which RC4 Kerberos and NTLM need.
     pub nt_hash: bool = false
+    /// Keep the MD4 hash of computer passwords, which the Netlogon secure channel needs.
+    pub channel_hash: bool = false
 }
 
 @derive(Copy, Eq)
@@ -439,6 +441,9 @@ pub fn Obj.password_is(o: Obj, password: str) -> bool {
     matches_generation(g[0], password)
 }
 
+/// Marks the key that Netlogon uses. It is not a Kerberos encryption type, so no ticket uses it.
+pub const CHANNEL_KEY: i32 = -1000
+
 /// The encryption types new keys are made for.
 priv const KEY_TYPES: [i32; 4] = [18, 17, 20, 19]
 
@@ -453,6 +458,8 @@ pub fn Dit.set_password(d: Dit, mut o: Obj, password: str, legacy: Legacy) fails
         keys.push(k)
     }
     if legacy.nt_hash { keys.push(crypt.Key { etype: crypt.RC4_HMAC, bytes: crypt.nt_hash(password) }) }
+    let is_machine = (o.int(A_USER_ACCOUNT_CONTROL) ?? 0) & (UAC_WORKSTATION | UAC_SERVER) != 0
+    if legacy.channel_hash && is_machine { keys.push(crypt.Key { etype: CHANNEL_KEY, bytes: crypt.nt_hash(password) }) }
     d.store_keys(mut o, Generation { kvno, salt, keys })
 }
 

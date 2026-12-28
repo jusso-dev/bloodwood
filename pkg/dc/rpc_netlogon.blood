@@ -1,0 +1,265 @@
+/// Netlogon calls: secure channel setup for member computers, and questions about domains and
+/// domain controllers (MS-NRPC).
+namespace dc
+
+/// What this server can do, of the capabilities in MS-NRPC section 3.1.4.2: strong keys, trusts,
+/// password set 2, domain information, AES, and protected RPC.
+priv const CHANNEL_FLAGS: u32 = 0x6107_c000
+priv const NEEDS_AES: u32 = 0x0100_0000
+
+/// A challenge that has been answered and not used yet.
+pub struct Challenge {
+    pub computer: str
+    pub client: Vec<u8>
+    pub server: Vec<u8>
+}
+
+/// The MD4 hashes a computer may use: of its current password, and of the one before it in case the
+/// last change did not reach it.
+priv fn channel_secrets(o: dir.Obj) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for g in o.generations() {
+        if out.len() >= 2 { break }
+        for k in g.keys { if k.etype == dir.CHANNEL_KEY { out.push(k.bytes.clone()) } }
+    }
+    out
+}
+
+/// Check the authenticator of a call and write the one that answers it. The call must have come
+/// through the same computer's protected connection.
+priv fn RpcSession.authenticate(mut s: RpcSession, mut c: Core, computer: str, mut r: ndr.Reader, mut w: ndr.Writer) -> SecureChannel fails { ndr.Bad, Status } {
+    let bad = Status { code: smb.ACCESS_DENIED }
+    r.align(4)
+    let credential = r.take(8)?
+    let timestamp = r.u32()?
+    let .Some(g) = s.guard else { fail bad }
+    let name = dir.fold(computer)
+    if g.computer != name { fail bad }
+    let .Some(h) = c.channels.get_cloned(name) else { fail bad }
+    let .Some(back) = h.step(credential, timestamp) else { fail bad }
+    c.channels.insert(name, h.clone())
+    w.b.push_bytes(back)
+    w.u32(0)
+    h
+}
+
+/// The controller this server describes itself as, in the DOMAIN_CONTROLLER_INFO form.
+priv fn put_controller(c: Core, mut w: ndr.Writer) {
+    let site = c.site()
+    let address = "${c.config.addresses[0][0]}.${c.config.addresses[0][1]}.${c.config.addresses[0][2]}.${c.config.addresses[0][3]}"
+    w.pointer(true)
+    w.pointer(true)
+    w.pointer(true)
+    w.u32(1)
+    if c.dit.get(c.dit.heads.domain) is .Some(o) { w.guid(o.guid) }
+    w.pointer(true)
+    w.pointer(true)
+    // The names in this answer are DNS names.
+    w.u32(DS_FLAGS | DS_CLOSEST | 0xe000_0000)
+    w.pointer(true)
+    w.pointer(true)
+    for t in ["\\\\${c.host_name()}", "\\\\$address", c.dit.dns_domain(), c.dit.dns_domain(), site.clone(), site] { w.wide_string(t) }
+}
+
+/// Whether a caller means this domain. An empty name does.
+priv fn our_domain(c: Core, name: str) -> bool {
+    let n = dir.fold(name)
+    n.is_empty() || n == c.dit.dns_domain() || n == dir.fold(c.dit.netbios_name())
+}
+
+pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { Store, std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    match op {
+        // NetrServerReqChallenge
+        4 => {
+            let _ = r.optional_string()?
+            let computer = dir.fold(r.wide_string()?)
+            let client = r.take(8)?
+            let server = std.sys.Random.bytes(8) catch { _ => fail Status { code: smb.INSUFFICIENT_RESOURCES } }
+            w.b.push_bytes(server)
+            s.challenge = .Some(Challenge { computer, client, server })
+            0
+        }
+        // The two older forms cannot use AES.
+        5 | 15 => fail Status { code: 0xc000_0388 }
+        // NetrServerAuthenticate3
+        26 => {
+            let _ = r.optional_string()?
+            let account = r.wide_string()?
+            let kind = r.u16()?
+            let computer = dir.fold(r.wide_string()?)
+            let credential = r.take(8)?
+            let flags = r.u32()?
+            // Each challenge is good for one attempt.
+            let asked = std.mem.replace(mut s.challenge, .None)
+            if !c.config.allow_netlogon { fail Status { code: smb.NOT_SUPPORTED } }
+            let denied = Status { code: smb.ACCESS_DENIED }
+            let .Some(ch) = asked else { fail denied }
+            if ch.computer != computer || weak_challenge(ch.client) { fail denied }
+            if flags & NEEDS_AES == 0 { fail Status { code: 0xc000_0388 } }
+            let missing = Status { code: 0xc000_018b }
+            let .Some(id) = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(account)) else { fail missing }
+            let .Some(o) = c.dit.get(id) else { fail missing }
+            let uac = o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
+            let right = match kind { 2 => uac & dir.UAC_WORKSTATION != 0, 6 => uac & dir.UAC_SERVER != 0, _ => false }
+            if !right || o.is_deleted() || uac & dir.UAC_DISABLED != 0 || dir.fold(account) != "$computer$$" { fail missing }
+            let key: Option<Vec<u8>> = .None
+            for secret in channel_secrets(o) {
+                let k = channel_key(secret, ch.client, ch.server)
+                if key.is_none() && std.crypto.ct_eq(channel_encrypt(k, ch.client), credential) { key = .Some(k) }
+            }
+            let rid = (o.sid() ?? sec.everyone()).rid()
+            let .Some(k) = key else {
+                c.log("Secure channel for $account refused: wrong password, or none kept for it")
+                fail denied
+            }
+            w.b.push_bytes(channel_encrypt(k, ch.server))
+            w.u32(flags & CHANNEL_FLAGS)
+            w.u32(rid)
+            if c.channels.len() > 20000 { c.channels.clear() }
+            c.channels.insert(computer, SecureChannel { account: id, key: k, credential, flags: flags & CHANNEL_FLAGS })
+            c.log("Secure channel opened for $account")
+            0
+        }
+        // NetrLogonGetCapabilities
+        21 => {
+            let _ = r.wide_string()?
+            let computer = r.optional_string()?
+            let h = s.authenticate(mut c, computer, mut r, mut w)?
+            r.align(4)
+            let _ = r.take(12)?
+            let level = r.u32()?
+            if level != 1 { fail Status { code: smb.INVALID_PARAMETER } }
+            w.u32(1)
+            w.u32(h.flags)
+            0
+        }
+        // NetrLogonGetDomainInfo
+        29 => {
+            let _ = r.wide_string()?
+            let computer = r.optional_string()?
+            let _ = s.authenticate(mut c, computer, mut r, mut w)?
+            r.align(4)
+            let _ = r.take(12)?
+            let level = r.u32()?
+            if level != 1 { fail Status { code: smb.INVALID_INFO_CLASS } }
+            domain_info(c, computer, mut w)
+            0
+        }
+        // NetrServerPasswordSet2
+        30 => {
+            let _ = r.optional_string()?
+            let account = r.wide_string()?
+            let _ = r.u16()?
+            let computer = r.wide_string()?
+            let h = s.authenticate(mut c, computer, mut r, mut w)?
+            let plain = channel_decrypt(h.key, r.take(516)?)
+            let n = sec.le32(plain, 512).to_u64()
+            if n == 0 || n > 512 || n % 2 != 0 { fail Status { code: 0xc000_006a } }
+            let raw = plain.slice(512 - n, 512)
+            c.dit.begin()
+            let done = try c.dit.set_channel_password(h.account, ndr.from_utf16(raw), raw, c.config.legacy)
+            c.settle(done)?
+            c.log("$account changed its password over its secure channel")
+            0
+        }
+        // Sign-in with NTLM, in its three forms, is not available.
+        2 | 39 | 45 => fail Status { code: 0xc000_0418 }
+        // DsrGetDcName, DsrGetDcNameEx and DsrGetDcNameEx2
+        20 | 27 | 34 => {
+            let _ = r.optional_string()?
+            if op == 34 {
+                let _ = r.optional_string()?
+                let _ = r.u32()?
+            }
+            if !our_domain(c, r.optional_string()?) { fail Status { code: 1355 } }
+            put_controller(c, mut w)
+            0
+        }
+        // DsrGetSiteName
+        28 => {
+            w.pointer(true)
+            w.wide_string(c.site())
+            0
+        }
+        // DsrEnumerateDomainTrusts: this domain is the whole forest.
+        40 => {
+            let _ = r.optional_string()?
+            let wanted = r.u32()?
+            // Primary, tree root, in this forest and native mode.
+            let mine: u32 = 0x1d
+            let some = wanted & mine != 0
+            w.u32(if some { 1 } else { 0 })
+            w.pointer(some)
+            if some {
+                w.u32(1)
+                w.pointer(true)
+                w.pointer(true)
+                w.u32(mine)
+                w.u32(0)
+                w.u32(2)
+                w.u32(0)
+                w.pointer(true)
+                if c.dit.get(c.dit.heads.domain) is .Some(o) { w.guid(o.guid) }
+                w.wide_string(c.dit.netbios_name())
+                w.wide_string(c.dit.dns_domain())
+                w.sid(c.dit.sid_realm().domain)
+            }
+            0
+        }
+        _ => fail Stop { code: rpc.F_OP_RANGE }
+    }
+}
+
+/// NETLOGON_DOMAIN_INFO: the domain a computer belongs to and the domains it trusts.
+priv fn domain_info(c: Core, computer: str, mut w: ndr.Writer) {
+    let sid = c.dit.sid_realm().domain
+    let names: Vec<str> = [c.dit.netbios_name(), "${c.dit.dns_domain()}.", "${c.dit.dns_domain()}."]
+    let host: str = ""
+    if c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("$computer$$")) is .Some(id) { if c.dit.get(id) is .Some(o) { host = o.text(dir.A_DNS_HOST_NAME) } }
+    // Fixed part of one domain. The extension says: primary, tree root, in the forest, native.
+    let extension: Vec<u8> = [0x1d, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]
+    w.u32(1)
+    w.pointer(true)
+    put_one_head(c, names, mut w)
+    w.u32(1)
+    w.pointer(true)
+    w.u32(0)
+    w.pointer(false)
+    w.string_head(host)
+    for _i in 0u64..3 { put_no_string(mut w) }
+    w.u32(1)
+    // AES128 and AES256.
+    w.u32(0x18)
+    w.u32(0)
+    w.u32(0)
+    put_one_tail(names, sid, extension, mut w)
+    w.u32(1)
+    put_one_head(c, names, mut w)
+    put_one_tail(names, sid, extension, mut w)
+    w.string_body(host)
+}
+
+priv fn put_no_string(mut w: ndr.Writer) {
+    w.u32(0)
+    w.pointer(false)
+}
+
+priv fn put_one_head(c: Core, names: Vec<str>, mut w: ndr.Writer) {
+    for t in names { w.string_head(t) }
+    if c.dit.get(c.dit.heads.domain) is .Some(o) { w.guid(o.guid) }
+    w.pointer(true)
+    w.u16(16)
+    w.u16(16)
+    w.pointer(true)
+    for _i in 0u64..3 { put_no_string(mut w) }
+    for _i in 0u64..4 { w.u32(0) }
+}
+
+priv fn put_one_tail(names: Vec<str>, sid: sec.Sid, extension: Vec<u8>, mut w: ndr.Writer) {
+    for t in names { w.string_body(t) }
+    w.sid(sid)
+    w.u32(8)
+    w.u32(0)
+    w.u32(8)
+    w.b.push_bytes(extension)
+}

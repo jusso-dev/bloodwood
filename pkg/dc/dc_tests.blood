@@ -15,6 +15,19 @@ layer CountedRandom(): std.sys.Random {
     }
 }
 
+/// A share with nothing in it.
+layer NoFiles: Files {
+    fn stat(path: str) -> Option<FileInfo> { if path.is_empty() { .Some(FileInfo { name: "", is_dir: true, size: 0, modified: 0 }) } else { .None } }
+    fn list(_path: str) -> Vec<FileInfo> { [] }
+    fn read(_path: str, _offset: u64, _len: u64) -> Option<Vec<u8>> { .None }
+    fn make(_path: str, _is_dir: bool) -> bool { false }
+    fn write(_path: str, _offset: u64, _data: [u8]) -> bool { false }
+    fn replace(_path: str, _data: [u8]) -> bool { false }
+    fn resize(_path: str, _len: u64) -> bool { false }
+    fn remove(_path: str) -> bool { false }
+    fn rename(_from: str, _to: str) -> bool { false }
+}
+
 layer NoStore: Store { fn save(_writes: Vec<dir.Write>) {} }
 
 /// A disk that is always full.
@@ -23,7 +36,7 @@ layer FullStore: Store { fn save(_writes: Vec<dir.Write>) fails { SaveError } { 
 priv const PW: str = "Red-Gum-Sap-2027"
 priv const REALM: str = "CORP.EXAMPLE.TEST"
 
-priv fn lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+pub fn lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
     let attrs = dir.read_attributes(std.sys.Fs.read_text("share/schema/attributes.tsv")?)?
     let classes = dir.read_classes(std.sys.Fs.read_text("share/schema/classes.tsv")?)?
     let d = dir.Dit.new(dir.Schema.build(move attrs, move classes)?, std.crypto.SipKey.from_bytes([7; 16]), Vec.filled(32, 9), sec.Guid { b: [5; 16] })
@@ -37,7 +50,7 @@ priv fn lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, st
 }
 
 /// Send one request on a session and return its replies.
-priv fn send(mut s: Session, mut c: Core, id: i64, op: ldap.Op) -> Vec<ldap.Response> needs { Store, std.sys.Random } fails { ldap.Bad } {
+priv fn send(mut s: Session, mut c: Core, id: i64, op: ldap.Op) -> Vec<ldap.Response> needs { Store, Files, std.sys.Random } fails { ldap.Bad } {
     let out: Vec<u8> = []
     let _ = s.feed(mut c, ldap.Request { id, op: op.clone(), controls: [] }.encode(), mut out)
     let list: Vec<ldap.Response> = []
@@ -62,7 +75,7 @@ priv fn look(base: str, scope: i64, filter: str) -> ldap.Op {
 }
 
 test "passwords are refused on a clear connection and accepted on TLS" {
-    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         let clear = Session.new(c, .Clear, false)
         assert code(send(mut clear, mut c, 1, bind("administrator@corp.example.test", PW))?) == dir.STRONG_AUTH_REQUIRED
@@ -83,7 +96,7 @@ test "a change that cannot be saved is undone and reported" {
     provide { CountedRandom, std.sys.SystemFs } {
         let c = lab()?
         let s = Session.new(c, .Local, false)
-        provide { FullStore } {
+        provide { FullStore, NoFiles } {
             assert code(send(mut s, mut c, 1, .Bind { version: 3, name: "", auth: .Sasl { mechanism: "EXTERNAL", credentials: [] } })?) == 0
             assert code(send(mut s, mut c, 2, .Modify { dn: "CN=Guest,CN=Users,DC=corp,DC=example,DC=test", mods: [dir.Mod { kind: .Replace, attr: "description", values: [b"changed"] }] })?) == dir.UNAVAILABLE
         }
@@ -93,7 +106,7 @@ test "a change that cannot be saved is undone and reported" {
 }
 
 test "the schema can be extended over LDAP and used at once" {
-    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         let s = Session.new(c, .Local, false)
         assert code(send(mut s, mut c, 1, .Bind { version: 3, name: "", auth: .Sasl { mechanism: "EXTERNAL", credentials: [] } })?) == 0
@@ -162,7 +175,7 @@ priv fn proof_for(password: str, etype: i32, at: i64) -> krb.Sealed fails { cryp
 }
 
 test "the KDC asks for proof, checks it, and refuses stale or wrong ones" {
-    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         let tgt = "krbtgt/$REALM"
         assert error_code(c.kdc(as_request("administrator", tgt, [18], .None))) == 25
@@ -180,7 +193,7 @@ test "the KDC asks for proof, checks it, and refuses stale or wrong ones" {
 }
 
 test "DNS answers for its zones only, and refuses unsigned updates" {
-    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         let keys = DnsKeys.new()
         let ask: (str, u16) = ("_ldap._tcp.dc._msdcs.corp.example.test", dns.T_SRV)
@@ -199,7 +212,7 @@ test "DNS answers for its zones only, and refuses unsigned updates" {
 }
 
 test "damaged input never stops a service" (seed: u64) {
-    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         let keys = DnsKeys.new()
         let good: Vec<Vec<u8>> = [
@@ -221,5 +234,117 @@ test "damaged input never stops a service" (seed: u64) {
             let out: Vec<u8> = []
             let _ = s.feed(mut c, b, mut out)
         }
+    }
+}
+
+test "no RPC message can stop the server" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let c = lab()?
+        c.config.allow_netlogon = true
+        let admin = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        let some = c.dit.child_ids(c.dit.child_named(c.dit.heads.domain, "Users") ?? 0)
+        let seed: u64 = 7
+        let interfaces: [Interface; 5] = [.Srvsvc, .Wkssvc, .Lsa, .Samr, .Netlogon]
+        let answered: u64 = 0
+        for round in 0u64..6000 {
+            let s = RpcSession.new("samr", dir.Viewer.new(c.dit.token_for(admin), admin), [1u8; 16].to_vec())
+            // Eight bytes of a simple generator at a time.
+            let noise: Vec<u8> = []
+            for _i in 0u64..12 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                noise.push_u64_le(seed ^ (seed >> 29))
+            }
+            let g = sec.Guid { b: [9; 16] }
+            let kinds: [HandleKind; 6] = [.Policy, .Server, .Domain, .User, .Group, .Alias]
+            let kind = kinds[noise[0].to_u64() % 6]
+            let object = if kind is .Domain { c.dit.heads.domain } else { some[noise[1].to_u64() % some.len()] }
+            s.handles.push(Handle { guid: g, kind, object })
+            // An open handle, then small numbers mixed with noise, so that calls get past their first checks.
+            let args: Vec<u8> = [0, 0, 0, 0]
+            args.push_bytes(g.b)
+            for k in 0u64..noise[2].to_u64() % 24 {
+                let x = sec.le32(noise, 4 + k * 3)
+                args.push_u32_le(match noise[3 + k] % 4 { 0 => x, 1 => x % 4, 2 => 1, _ => x % 40 })
+            }
+            let i = interfaces[(round % 5)]
+            let op = (round / 5 % 80).to_u16()
+            if (try s.call(mut c, i, op, args)).is_ok() { answered += 1 }
+        }
+        // Most rounds must get far enough to be worth something.
+        assert answered > 500
+        assert c.dit.get(c.dit.heads.domain).is_some()
+    }
+}
+
+/// Send one SMB request, signed when there are keys, and return the reply without its length.
+priv fn smb_ask(mut s: SmbSession, mut c: Core, keys: Option<smb.Keys>, head: smb.Header, body: [u8]) -> Vec<u8> needs { Store, Files, std.sys.Random } {
+    let m = head.encode()
+    m.push_bytes(body)
+    if keys is .Some(k) { k.sign(mut m) }
+    let framed: Vec<u8> = [0, 0, (m.len() >> 8).to_u8(), (m.len() & 0xff).to_u8()]
+    framed.push_bytes(m)
+    let out: Vec<u8> = []
+    if !s.feed(mut c, framed, mut out) || out.len() < 68 { return [] }
+    out.slice(4, out.len())
+}
+
+test "no SMB message can stop the server" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let c = lab()?
+        let admin = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        let keys = smb.Keys.derive(0x302, [3; 16], [])
+        let s = SmbSession.new()
+        // Negotiate dialect 3.0.2, then connect to both kinds of share and open something on each.
+        let hello: Vec<u8> = [36, 0, 1, 0, 1, 0, 0, 0]
+        for _i in 0u64..28 { hello.push(0) }
+        hello.push_u16_le(0x302)
+        let r = smb_ask(mut s, mut c, .None, smb.Header { command: smb.NEGOTIATE, credits: 1, message_id: 0 }, hello)
+        assert sec.le16(r, 68) == 0x302
+        s.admit(5, admin, dir.Viewer.new(c.dit.token_for(admin), admin), keys)
+        // A message without a signature gets nowhere.
+        let bare = smb_ask(mut s, mut c, .None, smb.Header { command: smb.ECHO, credits: 1, message_id: 1, session: 5 }, [4, 0, 0, 0])
+        assert smb.Header.decode(bare)?.status == smb.ACCESS_DENIED
+        let trees: Vec<u32> = []
+        let files: Vec<u64> = []
+        for x in [("\\\\dc1\\ipc$$", "samr"), ("\\\\dc1\\sysvol", "")] {
+            let path = crypt.utf16le(x.0)
+            let connect: Vec<u8> = [9, 0, 0, 0, 72, 0]
+            connect.push_u16_le(path.len().to_u16())
+            connect.push_bytes(path)
+            let t = smb_ask(mut s, mut c, .Some(keys.clone()), smb.Header { command: smb.TREE_CONNECT, credits: 1, message_id: 1, session: 5 }, connect)
+            assert smb.Header.decode(t)?.status == smb.OK
+            let tree = smb.Header.decode(t)?.tree
+            let name = crypt.utf16le(x.1)
+            let create: Vec<u8> = Vec.filled(56, 0)
+            create[0] = 57
+            create[36] = 1
+            create[44] = 120
+            create[46] = name.len().to_u8()
+            create.push_bytes(name)
+            let o = smb_ask(mut s, mut c, .Some(keys.clone()), smb.Header { command: smb.CREATE, credits: 1, message_id: 2, session: 5, tree }, create)
+            assert smb.Header.decode(o)?.status == smb.OK
+            trees.push(tree)
+            files.push(smb.le64(o, 128))
+        }
+        let seed: u64 = 11
+        let worked: u64 = 0
+        for round in 0u64..8000 {
+            let command = (round % 19).to_u16()
+            // These three would end the session for the rest of the test.
+            if command is smb.LOGOFF | smb.TREE_DISCONNECT | smb.CLOSE | smb.SESSION_SETUP { continue }
+            let which = round / 19 % 2
+            let body: Vec<u8> = []
+            for k in 0u64..24 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let x = seed >> 33
+                body.push_u16_le((match x % 4 { 0 => x % 65536, 1 => 64 + x % 80, 2 => x % 40, _ => 0 }).to_u16())
+                if k == 3 && round % 5 < 2 { body.push_u64_le(files[which]) }
+                if k == 7 && round % 5 is 2 | 3 { body.push_u64_le(files[which]) }
+            }
+            let h = smb.Header { command, credits: 1, message_id: round + 3, tree: trees[which], session: 5 }
+            let answer = smb_ask(mut s, mut c, .Some(keys.clone()), h, body)
+            if answer.len() > 0 { if smb.Header.decode(answer)?.status == smb.OK { worked += 1 } }
+        }
+        assert worked > 100
     }
 }

@@ -30,7 +30,7 @@ pub struct Conn {
 }
 
 @derive(Copy, Eq)
-pub enum Step { Connecting, SigningIn, AskingRids, Pulling, Done }
+pub enum Step { Connecting, SigningIn, AskingRids, Pulling, Copying, Done }
 
 /// A partner and when to pull from it next.
 pub struct Pull {

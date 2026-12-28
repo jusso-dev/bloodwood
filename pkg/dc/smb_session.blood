@@ -22,6 +22,8 @@ pub service Files {
     // Each of these returns whether it worked.
     fn make(path: str, is_dir: bool) -> bool;
     fn write(path: str, offset: u64, data: [u8]) -> bool;
+    /// Put a whole file in place in one step, so that no reader sees half of it.
+    fn replace(path: str, data: [u8]) -> bool;
     fn resize(path: str, len: u64) -> bool;
     /// Remove a file or an empty folder.
     fn remove(path: str) -> bool;
@@ -77,7 +79,7 @@ pub fn SmbSession.new() -> SmbSession { SmbSession {} }
 
 priv const MAX_IO: u64 = 1048576
 /// Policy files are small. This keeps one client from filling the disk with a single file.
-priv const MAX_FILE: u64 = 67108864
+priv const MAX_FILE: u64 = 16777216
 
 /// Handle bytes from the client. Returns false when the connection should close.
 pub fn SmbSession.feed(mut s: SmbSession, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
@@ -310,7 +312,7 @@ priv fn SmbSession.session_setup(mut s: SmbSession, mut c: Core, h: smb.Header, 
     }
     if done is .Some(l) {
         l.keys.sign(mut out)
-        s.logons.push(l.clone())
+        s.admit(l.id, l.account, l.viewer, l.keys)
     }
     if status == smb.MORE_PROCESSING {
         if s.dialect == 0x311 { chain = hash_chain(chain, out) }
@@ -319,6 +321,11 @@ priv fn SmbSession.session_setup(mut s: SmbSession, mut c: Core, h: smb.Header, 
         s.starting.retain({ x => x.0 != id })
     }
     out
+}
+
+/// Begin a session for an account that has proved who it is.
+pub fn SmbSession.admit(mut s: SmbSession, id: u64, account: u64, viewer: dir.Viewer, keys: smb.Keys) {
+    s.logons.push(Logon { id, account, viewer: viewer.clone(), keys: keys.clone() })
 }
 
 priv fn SmbSession.command(mut s: SmbSession, mut c: Core, h: smb.Header, m: Vec<u8>, l: Logon, mut chain: Chain) -> Reply needs { Store, Files, std.sys.Random } {
@@ -404,7 +411,7 @@ priv fn SmbSession.tree_connect(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon
     // No client-side caching.
     b.push_u32_le(0x30)
     b.push_u32_le(0)
-    b.push_u32_le(if share is .Pipes || l.viewer.is_admin() { 0x1f_01ff } else { 0x12_00a9 })
+    b.push_u32_le(if share is .Pipes || (l.viewer.is_admin() && c.is_pdc()) { 0x1f_01ff } else { 0x12_00a9 })
     Reply { status: smb.OK, body: b }
 }
 
@@ -444,7 +451,8 @@ priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, shar
         let disposition = u32s(m, 100)
         let options = u32s(m, 104)
         if disposition > 5 { return failed(smb.INVALID_PARAMETER) }
-        let admin = l.viewer.is_admin()
+        // Changes made anywhere but on the PDC emulator would be lost to the next copy from it.
+        let admin = l.viewer.is_admin() && c.is_pdc()
         let at = Files.stat(p)
         if at is .Some(f) {
             if disposition == 2 { return failed(smb.NAME_COLLISION) }

@@ -1,0 +1,189 @@
+/// The Netlogon secure channel: key agreement, step-by-step credentials, and the protection of RPC
+/// messages (MS-NRPC sections 3.1.4 and 3.3). Only the AES form is supported.
+namespace dc
+
+/// What a computer and this server agreed on.
+pub struct SecureChannel {
+    pub account: u64
+    pub key: Vec<u8>
+    /// The credential that the next authenticator builds on.
+    pub credential: Vec<u8>
+    pub flags: u32
+}
+
+priv const ZERO_IV: [u8; 16] = [0; 16]
+
+/// AES-CFB8 with a zero initial vector, for credentials and passwords.
+pub fn channel_encrypt(key: [u8], data: [u8]) -> Vec<u8> {
+    let c = crypt.Cfb8.new(key, ZERO_IV) catch { _ => return [] }
+    c.encrypt(data)
+}
+
+pub fn channel_decrypt(key: [u8], data: [u8]) -> Vec<u8> {
+    let c = crypt.Cfb8.new(key, ZERO_IV) catch { _ => return [] }
+    c.decrypt(data)
+}
+
+pub fn channel_key(secret: [u8], client: [u8], server: [u8]) -> Vec<u8> {
+    let both = client.to_vec()
+    both.push_bytes(server)
+    let k = std.crypto.hmac_sha256(secret, both).to_vec()
+    k.truncate(16)
+    k
+}
+
+/// A challenge whose first five bytes are equal can meet a guessed key with a guessed credential
+/// (CVE-2020-1472), so it is refused.
+pub fn weak_challenge(c: [u8]) -> bool {
+    if c.len() != 8 { return true }
+    for i in 1u64..5 { if c[i] != c[0] { return false } }
+    true
+}
+
+/// Add to the first 32 bits of a credential.
+priv fn advance(credential: Vec<u8>, by: u32) -> Vec<u8> {
+    let v = sec.le32(credential, 0).wrapping_add(by)
+    let out: Vec<u8> = []
+    out.push_u32_le(v)
+    out.push_bytes(credential.view_of()[4..])
+    out
+}
+
+/// Check a call's authenticator and move on. Returns the credential to send back.
+pub fn SecureChannel.step(mut h: SecureChannel, credential: [u8], timestamp: u32) -> Option<Vec<u8>> {
+    let next = advance(h.credential, timestamp)
+    if !std.crypto.ct_eq(channel_encrypt(h.key, next), credential) { return .None }
+    h.credential = advance(next, 1)
+    .Some(channel_encrypt(h.key, h.credential))
+}
+
+/// Message protection on one RPC connection.
+pub struct Guard {
+    pub computer: str
+    pub context: u32
+    priv key: Vec<u8>
+    /// Requests and replies share one counter.
+    priv sequence: u64 = 0
+}
+
+pub fn Guard.new(computer: str, context: u32, key: Vec<u8>) -> Guard { Guard { computer: computer.clone(), context, key: key.clone() } }
+
+/// The signature is 56 bytes, of which 32 are used.
+pub const GUARD_LEN: u64 = 56
+
+// HMAC-SHA256 signatures and AES-128 sealing.
+priv const GUARD_HEAD: [u8; 8] = [0x13, 0, 0x1a, 0, 0xff, 0xff, 0, 0]
+
+priv fn Guard.number(mut g: Guard, from_client: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_be((g.sequence & 0xffff_ffff).to_u32())
+    out.push_u32_be((g.sequence >> 32).to_u32())
+    if from_client { out[4] = out[4] | 0x80 }
+    g.sequence += 1
+    out
+}
+
+priv fn twice(b: [u8]) -> Vec<u8> {
+    let out = b.to_vec()
+    out.push_bytes(b)
+    out
+}
+
+priv fn Guard.checksum(g: Guard, confounder: [u8], data: [u8]) -> Vec<u8> {
+    let m: Vec<u8> = GUARD_HEAD.to_vec()
+    m.push_bytes(confounder)
+    m.push_bytes(data)
+    let s = std.crypto.hmac_sha256(g.key, m).to_vec()
+    s.truncate(8)
+    s
+}
+
+priv fn Guard.sealer(g: Guard, sequence: [u8]) -> crypt.Cfb8 fails { crypt.CryptError } {
+    let k: Vec<u8> = g.key.map({ b => b ^ 0xf0 })
+    crypt.Cfb8.new(k, twice(sequence))?
+}
+
+/// Encrypt a reply. Returns it with its signature.
+pub fn Guard.seal(mut g: Guard, data: [u8], confounder: [u8]) -> (Vec<u8>, Vec<u8>) fails { crypt.CryptError } {
+    let seq = g.number(false)
+    let sum = g.checksum(confounder, data)
+    let c = g.sealer(seq)?
+    let hidden = c.encrypt(confounder)
+    let body = c.encrypt(data)
+    let sig: Vec<u8> = GUARD_HEAD.to_vec()
+    let n = crypt.Cfb8.new(g.key, twice(sum))?
+    sig.push_bytes(n.encrypt(seq))
+    sig.push_bytes(sum)
+    sig.push_bytes(hidden)
+    while sig.len() < GUARD_LEN { sig.push(0) }
+    (body, sig)
+}
+
+/// Decrypt a request, or return nothing when it is out of order or has been changed.
+pub fn Guard.open(mut g: Guard, data: [u8], signature: [u8]) -> Option<Vec<u8>> {
+    if signature.len() < 32 || signature[..8].to_vec() != GUARD_HEAD.to_vec() { return .None }
+    let seq = g.number(true)
+    let sum = signature[16..24].to_vec()
+    try {
+        let n = crypt.Cfb8.new(g.key, twice(sum))?
+        let theirs = n.decrypt(signature[8..16])
+        if !std.crypto.ct_eq(theirs, seq) { return .None }
+        let c = g.sealer(seq)?
+        let confounder = c.decrypt(signature[24..32])
+        let plain = c.decrypt(data)
+        if !std.crypto.ct_eq(g.checksum(confounder, plain), sum) { return .None }
+        .Some(plain)
+    } catch { _ => .None }
+}
+
+/// The computer that a channel's bind message names (NL_AUTH_MESSAGE).
+pub fn channel_client(token: [u8]) -> Option<str> {
+    if token.len() < 8 || sec.le32(token, 0) != 0 { return .None }
+    let flags = sec.le32(token, 4)
+    let at: u64 = 8
+    let name: Option<str> = .None
+    // Plain names end with a zero. The computer comes after the domain.
+    for bit in [1u32, 2] {
+        if flags & bit == 0 { continue }
+        let from = at
+        while at < token.len() && token[at] != 0 { at += 1 }
+        if at >= token.len() { return .None }
+        if bit == 2 { name = .Some(dir.fold(dir.bytes_text(token[from..at]))) }
+        at += 1
+    }
+    name
+}
+
+test "the channel keeps step, seals, and refuses replays and changes" {
+    let key = channel_key(crypt.nt_hash("Long-Machine-Pass"), [1, 2, 3, 4, 5, 6, 7, 8], [9, 9, 9, 9, 9, 9, 9, 9])
+    assert key.len() == 16 && weak_challenge([0; 8]) && weak_challenge([7, 7, 7, 7, 7, 1, 2, 3]) && !weak_challenge([1, 2, 3, 4, 5, 6, 7, 8])
+    let start = channel_encrypt(key, [1, 2, 3, 4, 5, 6, 7, 8])
+    let h = SecureChannel { account: 1, key: key.clone(), credential: start.clone(), flags: 0 }
+    // What the client works out for itself.
+    let moved = advance(start, 77)
+    let proof = channel_encrypt(key, moved)
+    assert h.step(proof, 77) == .Some(channel_encrypt(key, advance(moved, 1)))
+    assert h.step(proof, 77) == .None
+
+    let g = Guard.new("client1", 0, key)
+    let client = Guard.new("client1", 0, key)
+    let data = b"a request that nobody else can read"
+    // Build a client message with the same parts, in the client's direction.
+    let seq = client.number(true)
+    let conf = [5u8, 5, 5, 5, 5, 5, 5, 5]
+    let sum = client.checksum(conf, data)
+    let c = client.sealer(seq)?
+    let sig = GUARD_HEAD.to_vec()
+    let hidden = c.encrypt(conf)
+    let n = crypt.Cfb8.new(key, twice(sum))?
+    sig.push_bytes(n.encrypt(seq))
+    sig.push_bytes(sum)
+    sig.push_bytes(hidden)
+    let body = c.encrypt(data)
+    let changed = body.clone()
+    changed[3] = changed[3] ^ 1
+    let other = g.clone()
+    assert other.open(changed, sig) == .None
+    assert g.open(body, sig) == .Some(data.to_vec())
+    assert g.open(body, sig) == .None
+}

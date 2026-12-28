@@ -72,6 +72,11 @@ pub layer SysvolFiles(root: str): dc.Files needs { std.sys.Fs } {
         std.sys.Fs.close_quiet(move fd)
         ok
     }
+    fn replace(path: str, data: [u8]) -> bool {
+        let .Some(p) = find_path(root, path) else { return false }
+        if info_of(p) is .Some(f) { if f.is_dir { return false } }
+        (try std.sys.Fs.write_atomic(p, data)).is_ok()
+    }
     fn resize(path: str, len: u64) -> bool {
         let .Some(p) = find_path(root, path) else { return false }
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), .WriteOnlyNoFollow, 0) catch { _ => return false }
@@ -101,7 +106,10 @@ priv fn ensure_dir(path: str) needs { std.sys.Fs } {
 /// Give every policy in the directory its folder, with the version file that clients read first.
 pub fn make_policy_folders(home: str, c: dc.Core) needs { std.sys.Fs } {
     let base = "$home/sysvol/${c.dit.dns_domain()}"
-    for p in ["$home/sysvol", base.clone(), "$base/scripts", "$base/Policies"] { ensure_dir(p) }
+    ensure_dir("$home/sysvol")
+    // The other servers copy everything from this one.
+    if !c.is_pdc() { return }
+    for p in [base.clone(), "$base/scripts", "$base/Policies"] { ensure_dir(p) }
     let .Some(system) = c.dit.child_named(c.dit.heads.domain, "System") else { return }
     let .Some(policies) = c.dit.child_named(system, "Policies") else { return }
     for id in c.dit.child_ids(policies) {
