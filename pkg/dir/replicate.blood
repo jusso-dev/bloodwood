@@ -1,0 +1,503 @@
+/// Multi-master replication (MS-ADTS section 3.1.1.1, MS-DRSR section 4.1.10).
+///
+/// A server asks a partner for every change that its own up-to-dateness vector does not cover, and
+/// merges them one attribute and one link value at a time. The newer stamp wins, wherever and in
+/// whatever order the changes arrive, so servers that have seen the same changes hold the same
+/// data. Edits that are fine alone can still clash, such as two objects given one name. Those are
+/// repaired after the merge by a new change that replicates like any other.
+///
+/// The bytes are Bloodwood's own format. Active Directory's replication RPCs are not implemented.
+namespace dir
+
+priv const FORMAT_CHANGES: u8 = 1
+
+/// Whether stamp `a` beats `b`: version, then time, then server. Versions compare as a signed
+/// difference, so they may wrap around.
+@overflow(wrap)
+pub fn newer(a: Stamp, b: Stamp) -> bool {
+    let step = (a.version - b.version).to_i32()
+    if step != 0 { return step > 0 }
+    if a.when != b.when { return a.when > b.when }
+    if a.origin != b.origin { return a.origin > b.origin }
+    a.origin_usn > b.origin_usn
+}
+
+/// For links, a value that was removed long enough to be forgotten and then added again starts
+/// over at version 1, so the creation time comes first.
+priv fn newer_link(a: Link, b: Link) -> bool { if a.created != b.created { a.created > b.created } else { newer(a.stamp, b.stamp) } }
+
+/// Attributes that describe this server's copy, and never leave it.
+priv fn is_local(def: AttrDef, id: u32) -> bool {
+    if def.is_constructed() || def.is_back_link() || def.system_flags & FLAG_NOT_REPLICATED != 0 { return true }
+    match id {
+        A_USN_CREATED | A_USN_CHANGED | A_WHEN_CHANGED | A_LAST_LOGON | A_LAST_LOGOFF | A_LOGON_COUNT => true
+        A_BAD_PWD_COUNT | A_BAD_PASSWORD_TIME | A_RID_NEXT_RID | A_DISTINGUISHED_NAME => true
+        _ => false
+    }
+}
+
+/// This server's vector with itself in it: everything it already has.
+pub fn Dit.vector(d: Dit) -> Vec<(sec.Guid, u64)> {
+    let out: Vec<(sec.Guid, u64)> = [(d.invocation, d.usn)]
+    d.seen.for_each { g, n => out.push((g, n)) }
+    out
+}
+
+pub fn encode_vector(v: Vec<(sec.Guid, u64)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(v.len().to_u32())
+    for e in v {
+        out.push_bytes(e.0.b)
+        out.push_u64_le(e.1)
+    }
+    out
+}
+
+pub fn decode_vector(b: [u8]) -> Vec<(sec.Guid, u64)> fails { Corrupt } {
+    let c = Cursor { d: b, at: 0 }
+    vector_at(mut c)?
+}
+
+priv fn vector_at(mut c: Cursor) -> Vec<(sec.Guid, u64)> fails { Corrupt } {
+    let out: Vec<(sec.Guid, u64)> = []
+    for _i in 0..c.u32()? {
+        let g = c.guid()?
+        out.push((g, c.u64()?))
+    }
+    out
+}
+
+priv fn block(mut out: Vec<u8>, b: [u8]) {
+    out.push_u32_le(b.len().to_u32())
+    out.push_bytes(b)
+}
+
+/// A stored value with object ids turned into GUIDs, which mean the same thing everywhere.
+/// `None` when the target no longer exists here.
+priv fn Dit.global_value(d: Dit, s: Syntax, v: Vec<u8>) -> Option<Vec<u8>> {
+    if !s.is_name() { return .Some(v.clone()) }
+    let .Some(o) = d.get(value_id(v)) else { return .None }
+    let out = o.guid.b.to_vec()
+    out.push_bytes(v.view_of()[8..])
+    .Some(out)
+}
+
+priv fn Dit.local_value(d: Dit, s: Syntax, v: Vec<u8>) -> Option<Vec<u8>> {
+    if !s.is_name() { return .Some(v.clone()) }
+    if v.len() < 16 { return .None }
+    let .Some(g) = (try sec.Guid.from_bytes(v.view_of()[..16])).ok() else { return .None }
+    let .Some(id) = d.by_guid(g) else { return .None }
+    let out = id_bytes(id)
+    out.push_bytes(v.view_of()[16..])
+    .Some(out)
+}
+
+/// Every change that a server with vector `has` is missing.
+pub fn Dit.changes(d: Dit, has: Vec<(sec.Guid, u64)>) -> Vec<u8> {
+    let covered: Map<sec.Guid, u64> = Map.new()
+    for e in has { covered.insert(e.0, e.1) }
+    let out: Vec<u8> = [FORMAT_CHANGES]
+    out.push_bytes(d.invocation.b)
+    out.push_bytes(encode_vector(d.vector()))
+    let body: Vec<u8> = []
+    let count: u32 = 0
+    let ids = d.all_ids()
+    ids.sort()
+    for id in ids {
+        let .Some(o) = d.get(id) else { continue }
+        let attrs: Vec<u8> = []
+        let n: u32 = 0
+        for a in o.attrs {
+            let def = d.schema.attr(a.id)
+            if is_local(def, a.id) { continue }
+            if def.is_forward_link() {
+                let links: Vec<u8> = []
+                let k: u32 = 0
+                for l in a.links {
+                    if (covered.get_cloned(l.stamp.origin) ?? 0) >= l.stamp.origin_usn { continue }
+                    let .Some(v) = d.global_value(def.syntax, l.value) else { continue }
+                    block(mut links, v)
+                    links.push(if l.present { 1 } else { 0 })
+                    links.push_u64_le(l.created.to_u64())
+                    put_stamp(mut links, l.stamp)
+                    k += 1
+                }
+                if k == 0 { continue }
+                block(mut attrs, text_bytes(def.name))
+                attrs.push(1)
+                attrs.push_u32_le(k)
+                attrs.push_bytes(links)
+                n += 1
+                continue
+            }
+            if (covered.get_cloned(a.stamp.origin) ?? 0) >= a.stamp.origin_usn { continue }
+            block(mut attrs, text_bytes(def.name))
+            attrs.push(0)
+            put_stamp(mut attrs, a.stamp)
+            let values: Vec<Vec<u8>> = []
+            for v in a.values { if d.global_value(def.syntax, v) is .Some(g) { values.push(g) } }
+            attrs.push_u32_le(values.len().to_u32())
+            for v in values { block(mut attrs, v) }
+            n += 1
+        }
+        let sd_new = (covered.get_cloned(o.sd_stamp.origin) ?? 0) < o.sd_stamp.origin_usn
+        let name_new = (covered.get_cloned(o.name_stamp.origin) ?? 0) < o.name_stamp.origin_usn
+        if n == 0 && !sd_new && !name_new { continue }
+        body.push_bytes(o.guid.b)
+        let parent = if d.get(o.parent) is .Some(p) { p.guid } else { sec.Guid { b: [0; 16] } }
+        body.push_bytes(parent.b)
+        block(mut body, text_bytes(d.schema.class(o.class).name))
+        block(mut body, text_bytes(d.schema.attr(o.rdn_attr).name))
+        block(mut body, text_bytes(o.rdn))
+        block(mut body, text_bytes(o.nc_dn))
+        put_stamp(mut body, o.name_stamp)
+        put_stamp(mut body, o.sd_stamp)
+        if sd_new { block(mut body, d.descriptor_bytes(o)) } else { block(mut body, []) }
+        body.push_u32_le(n)
+        body.push_bytes(attrs)
+        count += 1
+    }
+    out.push_u32_le(count)
+    out.push_bytes(body)
+    out
+}
+
+priv struct NewAttr {
+    name: str
+    stamp: Stamp
+    values: Vec<Vec<u8>>
+    links: Vec<Link>
+    linked: bool
+}
+
+priv struct Change {
+    guid: sec.Guid
+    parent: sec.Guid
+    class: str
+    rdn_attr: str
+    rdn: str
+    nc_dn: str
+    name_stamp: Stamp
+    sd_stamp: Stamp
+    sd: Vec<u8>
+    attrs: Vec<NewAttr>
+}
+
+priv fn change_at(mut c: Cursor) -> Change fails { Corrupt } {
+    let guid = c.guid()?
+    let parent = c.guid()?
+    let class = c.text()?
+    let rdn_attr = c.text()?
+    let rdn = c.text()?
+    let nc_dn = c.text()?
+    let name_stamp = c.stamp()?
+    let sd_stamp = c.stamp()?
+    let sd = c.block()?.to_vec()
+    let attrs: Vec<NewAttr> = []
+    for _i in 0..c.u32()? {
+        let name = c.text()?
+        let linked = c.take(1)?[0] == 1
+        let none = Stamp { version: 0, when: 0, origin: guid, origin_usn: 0, usn: 0 }
+        let a = NewAttr { name, stamp: none, values: [], links: [], linked }
+        if linked {
+            for _j in 0..c.u32()? {
+                let value = c.block()?.to_vec()
+                let present = c.take(1)?[0] == 1
+                let created = c.u64()?.to_i64()
+                a.links.push(Link { value, present, created, stamp: c.stamp()? })
+            }
+        } else {
+            a.stamp = c.stamp()?
+            for _j in 0..c.u32()? { a.values.push(c.block()?.to_vec()) }
+        }
+        attrs.push(a)
+    }
+    Change { guid, parent, class, rdn_attr, rdn, nc_dn, name_stamp, sd_stamp, sd, attrs }
+}
+
+/// Merge changes from another server inside the open transaction. Returns how many objects the
+/// message held. Values are checked only for shape: a partner is trusted, and is asked for
+/// changes only over a connection that has proved who it is.
+pub fn Dit.merge(mut d: Dit, message: [u8]) -> u64 fails { Corrupt, Fault } {
+    let c = Cursor { d: message, at: 0 }
+    if c.take(1)?[0] != FORMAT_CHANGES { fail Corrupt { at: 0 } }
+    let _source = c.guid()?
+    let vector = vector_at(mut c)?
+    let schema: Vec<Change> = []
+    let rest: Vec<Change> = []
+    for _i in 0..c.u32()? {
+        let x = change_at(mut c)?
+        // New classes and attributes have to exist before objects can use them.
+        if x.class == "attributeSchema" || x.class == "classSchema" { schema.push(x) } else { rest.push(x) }
+    }
+    if c.at != message.len() { fail Corrupt { at: c.at } }
+    if schema.len() > 0 {
+        d.merge_set(schema)?
+        d.rebuild_schema()?
+    }
+    d.merge_set(rest)?
+    for e in vector {
+        if e.0 == d.invocation { continue }
+        if (d.seen.get_cloned(e.0) ?? 0) < e.1 { d.seen.insert(e.0, e.1) }
+    }
+    schema.len() + rest.len()
+}
+
+/// A stamp as stored here: the same change, with this server's own update number.
+priv fn Dit.landed(d: Dit, s: Stamp) -> Stamp { Stamp { usn: d.usn + 1, ..s } }
+
+priv fn Dit.merge_set(mut d: Dit, list: Vec<Change>) fails { Fault } {
+    // Create what is new. A parent may come later in the list, so go round until nothing moves.
+    let waiting: Vec<u64> = []
+    for i in 0..list.len() { if d.by_guid(list[i].guid).is_none() { waiting.push(i) } }
+    loop {
+        let left: Vec<u64> = []
+        for i in waiting {
+            let x: Change = list[i].clone()
+            // An update to an object this server has already forgotten: leave it forgotten.
+            if !x.attrs.any({ a => fold(a.name) == "objectclass" }) { continue }
+            let parent: u64 = 0
+            if x.nc_dn.is_empty() {
+                let .Some(p) = d.by_guid(x.parent) else {
+                    left.push(i)
+                    continue
+                }
+                parent = p
+            }
+            d.create_shell(x, parent)?
+        }
+        let stuck = left.len() == waiting.len()
+        waiting = move left
+        if waiting.is_empty() { break }
+        if stuck {
+            // Their parents are gone here. They go to LostAndFound.
+            for i in waiting {
+                let x: Change = list[i].clone()
+                if d.lost_and_found(d.heads.domain) is .Some(lost) { d.create_shell(x, lost)? }
+            }
+            break
+        }
+    }
+    let moved: Vec<u64> = []
+    let touched: Vec<u64> = []
+    for x in list {
+        let .Some(id) = d.by_guid(x.guid) else { continue }
+        if d.merge_one(id, x)? { moved.push(id) }
+        touched.push(id)
+    }
+    for id in touched { d.repair(id, mut moved)? }
+    for id in moved { d.refresh_descriptor(id)? }
+}
+
+priv fn Dit.lost_and_found(d: Dit, nc: u64) -> Option<u64> {
+    for name in ["LostAndFound", "LostAndFoundConfig"] { if d.child_named(nc, name) is .Some(id) { return .Some(id) } }
+    d.child_named(d.heads.domain, "LostAndFound")
+}
+
+/// A new object with its identity only. [[Dit.merge_one]] fills in the rest.
+priv fn Dit.create_shell(mut d: Dit, x: Change, parent: u64) fails { Fault } {
+    let .Some(class) = d.schema.class_id(x.class) else { fail fault(OTHER, 0x20e8, "A partner sent an object of unknown class '${x.class}'") }
+    let .Some(rdn_attr) = d.schema.attr_id(x.rdn_attr) else { fail fault(OTHER, 0x20e7, "A partner sent an unknown naming attribute") }
+    let sd = sec.Descriptor.from_bytes(x.sd) catch { _ => fail fault(OTHER, 0x53a, "A partner sent a descriptor that is not valid") }
+    let old = Stamp { version: 0, ..x.name_stamp }
+    // The shell takes the received name, but an old stamp, so that merge_one still applies it.
+    let o = Obj {
+        id: d.take_id(), parent, class, rdn_attr, rdn: x.rdn.clone(), guid: x.guid, nc_dn: x.nc_dn.clone(), sd: d.intern(sd),
+        name_stamp: d.landed(old), sd_stamp: d.landed(x.sd_stamp),
+    }
+    d.set_text(mut o, A_WHEN_CHANGED, format_time(d.now))
+    d.set_int(mut o, A_USN_CREATED, (d.usn + 1).to_i64())
+    // Until the name is settled, keep out of the way of an object that already has it.
+    if o.parent != 0 { o.rdn = "${x.rdn}\nNEW:${x.guid.text()}" }
+    d.put(move o)
+}
+
+/// Merge one object's changes. Returns whether its inherited permissions need working out again.
+priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
+    let o = d.edit(id)?
+    let again = false
+    for a in x.attrs {
+        let .Some(attr) = d.schema.attr_id(a.name) else { continue }
+        let syntax = d.schema.attr(attr).syntax
+        if a.linked {
+            let links: Vec<Link> = []
+            if o.find(attr) is .Some(now) { links = now.links.clone() }
+            for l in a.links {
+                let .Some(value) = d.local_value(syntax, l.value) else { continue }
+                let arrived = Link { value, present: l.present, created: l.created, stamp: d.landed(l.stamp) }
+                let at: Option<u64> = .None
+                for i in 0..links.len() { if links[i].value == arrived.value { at = .Some(i) } }
+                if at is .Some(i) { if newer_link(arrived, links[i]) { links[i] = arrived } } else { links.push(arrived) }
+            }
+            o.put_links(attr, links, d.stamp(1))
+            continue
+        }
+        let wins = if o.find(attr) is .Some(now) { newer(a.stamp, now.stamp) } else { true }
+        if !wins { continue }
+        let values: Vec<Vec<u8>> = []
+        for v in a.values { if d.local_value(syntax, v) is .Some(l) { values.push(l) } }
+        let next = Attr { id: attr, values, stamp: d.landed(a.stamp) }
+        match o.slot(attr) {
+            .Ok(i) => o.attrs[i] = next
+            .Err(i) => { let _ = try o.attrs.insert(i, next) }
+        }
+    }
+    if x.sd.len() > 0 && (newer(x.sd_stamp, o.sd_stamp) || x.sd_stamp.origin_usn == o.sd_stamp.origin_usn) {
+        let sd = sec.Descriptor.from_bytes(x.sd) catch { _ => fail fault(OTHER, 0x53a, "A partner sent a descriptor that is not valid") }
+        o.sd = d.intern(sd)
+        o.sd_stamp = d.landed(x.sd_stamp)
+        again = true
+    }
+    let mine = o.name_stamp
+    d.touch(mut o)
+    d.put(move o)
+    if x.nc_dn.is_empty() && newer(x.name_stamp, mine) {
+        let parent = d.by_guid(x.parent) ?? 0
+        d.settle_name(id, parent, x.rdn, d.landed(x.name_stamp))?
+        again = true
+    }
+    again
+}
+
+/// Give an object a name and parent. If a sibling has the name, the newer change keeps it and the
+/// other object gets a mangled one (MS-ADTS section 3.1.1.5.1.4).
+priv fn Dit.settle_name(mut d: Dit, id: u64, parent: u64, rdn: str, stamp: Stamp) fails { Fault } {
+    let o = d.edit(id)?
+    o.name_stamp = stamp
+    o.rdn = rdn.clone()
+    // A move below itself, made of two moves on two servers, would cut the branch off.
+    if parent == 0 || d.is_under(parent, id) {
+        let .Some(lost) = d.lost_and_found(d.nc_of(id)) else { fail no_object("") }
+        o.parent = lost
+        d.mark_name(mut o)
+    } else {
+        o.parent = parent
+    }
+    if d.child_named(o.parent, o.rdn) is .Some(other) {
+        if other != id {
+            let b = d.edit(other)?
+            if newer(b.name_stamp, o.name_stamp) {
+                o.rdn = conflict_name(o)
+                d.mark_name(mut o)
+            } else {
+                b.rdn = conflict_name(b)
+                d.mark_name(mut b)
+                d.put(move b)
+            }
+        }
+    }
+    d.put(move o)
+}
+
+priv fn conflict_name(o: Obj) -> str {
+    let base: str = if o.rdn.contains("\nCNF:") { o.rdn[..o.rdn.find("\n") ?? 0].clone() } else { o.rdn.clone() }
+    "$base\nCNF:${o.guid.text()}"
+}
+
+/// Put right what separate edits broke. Each repair is a new change of this server's own.
+priv fn Dit.repair(mut d: Dit, id: u64, mut moved: Vec<u64>) fails { Fault } {
+    let o = d.edit(id)?
+    if o.nc_dn.len() > 0 { return }
+    let nc = d.nc_of(id)
+    let bin = d.well_known(nc, DELETED_OBJECTS)
+    if o.is_deleted() && bin != .Some(id) {
+        // Deleted on one server and renamed or changed on another: it stays deleted.
+        if !o.rdn.contains("\nDEL:") {
+            let base: str = if o.rdn.contains("\n") { o.rdn[..o.rdn.find("\n") ?? 0].clone() } else { o.rdn.clone() }
+            if bin is .Some(b) { o.parent = b }
+            o.rdn = "$base\nDEL:${o.guid.text()}"
+            d.mark_name(mut o)
+            moved.push(id)
+        }
+        if !d.recycle_bin() || o.flag(A_IS_RECYCLED) { d.strip(mut o) }
+        d.touch(mut o)
+        d.put(move o)
+        d.detach(id)?
+        // Children that another server added in the meantime.
+        for child in d.child_ids(id) { d.rescue(child, mut moved)? }
+        return
+    }
+    if d.get(o.parent) is .Some(p) { if p.is_deleted() && bin != .Some(p.id) { d.rescue(id, mut moved)? } }
+    d.settle_account_name(id)?
+}
+
+/// Move a live object out from under a deleted parent.
+priv fn Dit.rescue(mut d: Dit, id: u64, mut moved: Vec<u64>) fails { Fault } {
+    let o = d.edit(id)?
+    if o.is_deleted() { return }
+    let .Some(lost) = d.lost_and_found(d.nc_of(id)) else { return }
+    d.settle_name(id, lost, o.rdn, d.stamp(o.name_stamp.version + 1))?
+    moved.push(id)
+}
+
+/// Remove every link to an object.
+pub fn Dit.detach(mut d: Dit, id: u64) fails { Fault } {
+    for b in d.backs(id) {
+        if b.source == id { continue }
+        let holder = d.edit(b.source)?
+        let keep = holder.values(b.attr)
+        keep.retain({ x => value_id(x) != id })
+        d.set(mut holder, b.attr, move keep)
+        d.touch(mut holder)
+        d.put(move holder)
+    }
+}
+
+/// Two accounts made with one name on two servers: the newer keeps it.
+priv fn Dit.settle_account_name(mut d: Dit, id: u64) fails { Fault } {
+    let .Some(o) = d.get(id) else { return }
+    let .Some(mine) = o.find(A_SAM_ACCOUNT_NAME) else { return }
+    if mine.values.is_empty() { return }
+    let stamp = mine.stamp
+    let name = mine.values[0].clone()
+    for other in d.lookup(A_SAM_ACCOUNT_NAME, name) {
+        if other == id { continue }
+        let b = d.edit(other)?
+        if b.is_deleted() { continue }
+        let theirs = if b.find(A_SAM_ACCOUNT_NAME) is .Some(a) { a.stamp } else { continue }
+        let loser = if newer(stamp, theirs) { move b } else { d.edit(id)? }
+        let rid = if loser.sid() is .Some(s) { s.rid() } else { 0 }
+        d.set_text(mut loser, A_SAM_ACCOUNT_NAME, "$$DUPLICATE-${std.enc.hex_str([(rid >> 24).to_u8(), (rid >> 16).to_u8(), (rid >> 8).to_u8(), rid.to_u8()])}")
+        d.touch(mut loser)
+        let was_me = loser.id == id
+        d.put(move loser)
+        if was_me { return }
+    }
+}
+
+/// Work out an object's inherited permissions again, and those below it.
+pub fn Dit.refresh_descriptor(mut d: Dit, id: u64) fails { Fault } {
+    let o = d.edit(id)?
+    let now = d.descriptor(o).to_owned()
+    let up: Option<sec.Descriptor> = .None
+    if d.get(o.parent) is .Some(p) { up = .Some(d.descriptor(p).to_owned()) }
+    let owner = now.owner ?? sec.system()
+    let sd = d.intern(sec.with_inheritance(now, up, d.schema.class(o.class).guid, owner, now.group ?? sec.system()))
+    if sd != o.sd {
+        o.sd = sd
+        d.put(move o)
+    }
+    d.reinherit(id)?
+}
+
+/// Everything that replication should make equal, as text. Servers that have converged agree on it.
+pub fn Dit.fingerprint(d: Dit) -> str {
+    let rows: Vec<str> = []
+    for id in d.all_ids() {
+        let .Some(o) = d.get(id) else { continue }
+        let parent = if d.get(o.parent) is .Some(p) { p.guid.text() } else { "" }
+        let row = "${o.guid.text()} $parent ${o.rdn} ${std.enc.hex_str(std.crypto.sha256(d.descriptor_bytes(o)))}"
+        for a in o.attrs {
+            let def = d.schema.attr(a.id)
+            if is_local(def, a.id) || a.values.is_empty() { continue }
+            let values: Vec<str> = []
+            for v in a.values { if d.global_value(def.syntax, v) is .Some(g) { values.push(std.enc.hex_str(g)) } }
+            if values.is_empty() { continue }
+            values.sort()
+            row.push(" ${def.name}=${std.text.join(values, ",")}")
+        }
+        rows.push(row)
+    }
+    rows.sort()
+    std.text.join(rows, "\n")
+}

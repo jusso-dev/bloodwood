@@ -77,7 +77,7 @@ priv fn Dit.store_value(d: Dit, attr: u32, value: [u8]) -> Vec<u8> fails { Fault
 priv fn out_of_range(def: AttrDef) -> Fault { fault(CONSTRAINT, 0x2082, "A value of '${def.name}' is outside its range") }
 
 /// Record that an object changed now.
-priv fn Dit.touch(d: Dit, mut o: Obj) {
+pub fn Dit.touch(d: Dit, mut o: Obj) {
     d.set_text(mut o, A_WHEN_CHANGED, format_time(d.now))
     d.set_int(mut o, A_USN_CHANGED, (d.usn + 1).to_i64())
 }
@@ -202,7 +202,8 @@ priv fn Dit.new_descriptor(d: Dit, v: Viewer, parent: u64, class: u32, given: Op
 }
 
 /// Work out inherited entries again for everything below an object whose descriptor changed.
-priv fn Dit.reinherit(mut d: Dit, id: u64) fails { Fault } {
+/// Replication also calls this after a move or a new descriptor.
+pub fn Dit.reinherit(mut d: Dit, id: u64) fails { Fault } {
     let todo = d.child_ids(id)
     while (try todo.pop()).ok() is .Some(at) {
         let o = d.edit(at)?
@@ -274,7 +275,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
     guid_raw[8] = (guid_raw[8] & 0x3f) | 0x80
     let o = Obj {
         id: d.take_id(), parent: parent_id, class: cls, rdn_attr: want_rdn, rdn: rdn.value.clone(),
-        guid: sec.Guid.from_bytes(guid_raw) ?? sec.Guid { b: [0; 16] },
+        guid: sec.Guid.from_bytes(guid_raw) ?? sec.Guid { b: [0; 16] }, name_stamp: d.stamp(1), sd_stamp: d.stamp(1),
     }
     // objectClass lists the whole chain, top first, then auxiliary classes.
     let names: Vec<Vec<u8>> = []
@@ -737,6 +738,7 @@ priv fn Dit.change_descriptor(mut d: Dit, v: Viewer, mut o: Obj, m: Mod, how: Ho
     let group = now.group ?? sec.system()
     let next = sec.with_inheritance(now, up, d.schema.class(o.class).guid, owner, group)
     o.sd = d.intern(next)
+    d.mark_sd(mut o)
 }
 
 /// Whether deletion is refused for an object the directory needs.
@@ -755,6 +757,7 @@ pub fn Dit.delete(mut d: Dit, v: Viewer, id: u64, how: How) fails { Fault } {
         return
     }
     let .Some(parent) = d.get(o.parent) else { fail fault(UNWILLING, 0x2015, "A naming context cannot be deleted") }
+    if o.parent == d.heads.schema { fail fault(UNWILLING, 0x2015, "Schema objects cannot be deleted. Mark them defunct instead") }
     let kids = d.child_ids(id)
     if kids.len() > 0 && !how.tree_delete { fail fault(NOT_ON_NON_LEAF, 0x2015, "The object has children") }
     let class = d.schema.class(o.class).guid
@@ -809,25 +812,22 @@ priv fn Dit.bury(mut d: Dit, move o: Obj) fails { Fault } {
     if d.well_known(nc, DELETED_OBJECTS) is .Some(bin_id) { o.parent = bin_id }
     // Links to a deleted object disappear. With the Recycle Bin they would come back on restore,
     // which needs deactivated links, so membership has to be restored by hand for now.
-    for b in d.backs(o.id) {
-        if b.source == o.id { continue }
-        let holder = d.edit(b.source)?
-        let keep = holder.values(b.attr)
-        keep.retain({ x => value_id(x) != o.id })
-        d.set(mut holder, b.attr, move keep)
-        d.touch(mut holder)
-        d.put(move holder)
-    }
+    d.detach(o.id)?
     if !bin { d.strip(mut o) }
     d.set_text(mut o, A_IS_DELETED, "TRUE")
     d.set_one(mut o, A_LAST_KNOWN_PARENT, id_bytes(old_parent))
     d.set_text(mut o, A_MSDS_LAST_KNOWN_RDN, o.rdn)
     o.rdn = "${o.rdn}\nDEL:${o.guid.text()}"
+    d.mark_name(mut o)
     d.touch(mut o)
+    let id = o.id
     d.put(move o)
+    // It inherits from the container it is in now, like every other object.
+    d.refresh_descriptor(id)?
 }
 
-priv fn Dit.strip(d: Dit, mut o: Obj) {
+/// Remove what a tombstone does not keep.
+pub fn Dit.strip(d: Dit, mut o: Obj) {
     let drop: Vec<u32> = []
     for a in o.attrs { if a.values.len() > 0 && !kept_on_tombstone(a.id, d.schema.attr(a.id)) { drop.push(a.id) } }
     for a in drop { d.set(mut o, a, []) }
@@ -862,6 +862,7 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
     if !v.may(d, p, sec.CREATE_CHILD, [d.schema.class(o.class).guid]) { fail denied("you may not create objects there") }
     o.parent = parent
     o.rdn = rdn.value.clone()
+    d.mark_name(mut o)
     d.set(mut o, A_IS_DELETED, [])
     d.set(mut o, A_LAST_KNOWN_PARENT, [])
     if d.category_of(o.class) is .Some(cat) { d.set_one(mut o, A_OBJECT_CATEGORY, id_bytes(cat)) }
@@ -873,7 +874,9 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
     }
     d.touch(mut o)
     d.check_unique(o)?
+    let id = o.id
     d.put(move o)
+    d.refresh_descriptor(id)?
 }
 
 /// Rename an object, move it, or both.
@@ -910,6 +913,7 @@ pub fn Dit.rename(mut d: Dit, v: Viewer, id: u64, new_rdn: str, new_parent: Opti
     if d.child_named(to, rdn.value) is .Some(other) { if other != id { fail fault(ALREADY_EXISTS, 0x2071, "An object with this name exists") } }
     o.rdn = rdn.value.clone()
     o.parent = to
+    d.mark_name(mut o)
     if moving {
         let now: sec.Descriptor = d.descriptor(o).to_owned()
         let up: Option<sec.Descriptor> = .None
@@ -964,7 +968,10 @@ pub fn Dit.protect_admins(mut d: Dit) -> u64 fails { Fault } {
         // Domain controllers are members of a protected group but are not protected themselves.
         if d.is_a(o, "computer") { continue }
         if o.sd == holder.sd && o.int(A_ADMIN_COUNT) == .Some(1) { continue }
-        o.sd = holder.sd
+        if o.sd != holder.sd {
+            o.sd = holder.sd
+            d.mark_sd(mut o)
+        }
         d.set_int(mut o, A_ADMIN_COUNT, 1)
         d.touch(mut o)
         d.put(move o)

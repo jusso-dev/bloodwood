@@ -7,7 +7,7 @@ namespace dir
 
 pub const META_KEY: [u8; 1] = [0x6d]
 
-priv const FORMAT: u8 = 1
+priv const FORMAT: u8 = 2
 
 pub fn object_key(id: u64) -> Vec<u8> {
     let k: Vec<u8> = [0x6f]
@@ -30,6 +30,7 @@ pub struct RawAttr {
     pub name: str
     pub stamp: Stamp
     pub values: Vec<Vec<u8>>
+    pub links: Vec<Link> = []
     /// Sealed with the record key.
     pub sealed: bool
 }
@@ -43,6 +44,8 @@ pub struct RawObj {
     pub guid: sec.Guid
     pub nc_dn: str
     pub sd: Vec<u8>
+    pub name_stamp: Stamp
+    pub sd_stamp: Stamp
     pub attrs: Vec<RawAttr>
 }
 
@@ -56,6 +59,14 @@ priv fn put_block(mut out: Vec<u8>, b: [u8]) {
 }
 
 priv fn put_str(mut out: Vec<u8>, s: str) { put_block(mut out, text_bytes(s)) }
+
+pub fn put_stamp(mut out: Vec<u8>, s: Stamp) {
+    out.push_u32_le(s.version)
+    out.push_u64_le(s.when.to_u64())
+    out.push_bytes(s.origin.b)
+    out.push_u64_le(s.origin_usn)
+    out.push_u64_le(s.usn)
+}
 
 /// What a sealed value is bound to, so it cannot be moved to another object or attribute.
 priv fn seal_context(guid: sec.Guid, name: str) -> Vec<u8> {
@@ -74,17 +85,26 @@ pub fn Dit.encode(d: Dit, o: Obj) -> Vec<u8> needs { std.sys.Random } fails { st
     put_str(mut out, o.rdn)
     put_str(mut out, o.nc_dn)
     put_block(mut out, d.descriptor_bytes(o))
+    put_stamp(mut out, o.name_stamp)
+    put_stamp(mut out, o.sd_stamp)
     out.push_u32_le(o.attrs.len().to_u32())
     for a in o.attrs {
         let name: str = d.schema.attr(a.id).name.clone()
         let secret = is_secret(name)
         put_str(mut out, name)
-        out.push(if secret { 1 } else { 0 })
-        out.push_u32_le(a.stamp.version)
-        out.push_u64_le(a.stamp.when.to_u64())
-        out.push_bytes(a.stamp.origin.b)
-        out.push_u64_le(a.stamp.origin_usn)
-        out.push_u64_le(a.stamp.usn)
+        let linked = d.schema.attr(a.id).is_forward_link()
+        out.push(if secret { 1 } else if linked { 2 } else { 0 })
+        put_stamp(mut out, a.stamp)
+        if linked {
+            out.push_u32_le(a.links.len().to_u32())
+            for l in a.links {
+                put_block(mut out, l.value)
+                out.push(if l.present { 1 } else { 0 })
+                out.push_u64_le(l.created.to_u64())
+                put_stamp(mut out, l.stamp)
+            }
+            continue
+        }
         out.push_u32_le(a.values.len().to_u32())
         for v in a.values {
             if secret {
@@ -102,36 +122,45 @@ pub fn Dit.encode(d: Dit, o: Obj) -> Vec<u8> needs { std.sys.Random } fails { st
     out
 }
 
-priv struct Cursor { d: [u8], at: u64 }
+/// A reader for stored and replicated records.
+pub struct Cursor { pub d: [u8], pub at: u64 }
 
-priv fn Cursor.take(mut c: Cursor, n: u64) -> [u8] from { c } fails { Corrupt } {
+pub fn Cursor.take(mut c: Cursor, n: u64) -> [u8] from { c } fails { Corrupt } {
     if n > c.d.len() - c.at { fail Corrupt { at: c.at } }
     let from = c.at
     c.at += n
     c.d[from..from + n]
 }
 
-priv fn Cursor.u32(mut c: Cursor) -> u32 fails { Corrupt } { sec.le32(c.take(4)?, 0) }
+pub fn Cursor.u32(mut c: Cursor) -> u32 fails { Corrupt } { sec.le32(c.take(4)?, 0) }
 
-priv fn Cursor.u64(mut c: Cursor) -> u64 fails { Corrupt } {
+pub fn Cursor.u64(mut c: Cursor) -> u64 fails { Corrupt } {
     let lo = c.u32()?.to_u64()
     lo | (c.u32()?.to_u64() << 32)
 }
 
-priv fn Cursor.block(mut c: Cursor) -> [u8] from { c } fails { Corrupt } {
+pub fn Cursor.block(mut c: Cursor) -> [u8] from { c } fails { Corrupt } {
     let n = c.u32()?.to_u64()
     c.take(n)?
 }
 
-priv fn Cursor.text(mut c: Cursor) -> str fails { Corrupt } {
+pub fn Cursor.text(mut c: Cursor) -> str fails { Corrupt } {
     let at = c.at
     std.text.from_utf8_slice(c.block()?) catch { _ => fail Corrupt { at } }
 }
 
-priv fn Cursor.guid(mut c: Cursor) -> sec.Guid fails { Corrupt } {
+pub fn Cursor.guid(mut c: Cursor) -> sec.Guid fails { Corrupt } {
     let at = c.at
     let b = c.take(16)?
     sec.Guid.from_bytes(b) catch { _ => fail Corrupt { at } }
+}
+
+pub fn Cursor.stamp(mut c: Cursor) -> Stamp fails { Corrupt } {
+    let version = c.u32()?
+    let when = c.u64()?.to_i64()
+    let origin = c.guid()?
+    let origin_usn = c.u64()?
+    Stamp { version, when, origin, origin_usn, usn: c.u64()? }
 }
 
 pub fn decode_raw(b: [u8]) -> RawObj fails { Corrupt } {
@@ -145,20 +174,31 @@ pub fn decode_raw(b: [u8]) -> RawObj fails { Corrupt } {
     let rdn = c.text()?
     let nc_dn = c.text()?
     let sd = c.block()?.to_vec()
+    let name_stamp = c.stamp()?
+    let sd_stamp = c.stamp()?
     let attrs: Vec<RawAttr> = []
     for _i in 0..c.u32()? {
         let name = c.text()?
-        let sealed = c.take(1)?[0] == 1
-        let version = c.u32()?
-        let when = c.u64()?.to_i64()
-        let origin = c.guid()?
-        let origin_usn = c.u64()?
-        let usn = c.u64()?
+        let kind = c.take(1)?[0]
+        let stamp = c.stamp()?
+        if kind == 2 {
+            let links: Vec<Link> = []
+            let values: Vec<Vec<u8>> = []
+            for _j in 0..c.u32()? {
+                let value = c.block()?.to_vec()
+                let present = c.take(1)?[0] == 1
+                let created = c.u64()?.to_i64()
+                if present { values.push(value.clone()) }
+                links.push(Link { value, present, created, stamp: c.stamp()? })
+            }
+            attrs.push(RawAttr { name, sealed: false, values, links, stamp })
+            continue
+        }
         let values: Vec<Vec<u8>> = []
         for _j in 0..c.u32()? { values.push(c.block()?.to_vec()) }
-        attrs.push(RawAttr { name, sealed, values, stamp: Stamp { version, when, origin, origin_usn, usn } })
+        attrs.push(RawAttr { name, sealed: kind == 1, values, stamp })
     }
-    RawObj { id, parent, class, rdn_attr, rdn, guid, nc_dn, sd, attrs }
+    RawObj { id, parent, class, rdn_attr, rdn, guid, nc_dn, sd, name_stamp, sd_stamp, attrs }
 }
 
 /// Add a stored object while loading. Unknown names mean the record and schema disagree.
@@ -168,7 +208,7 @@ pub fn Dit.load(mut d: Dit, raw: RawObj) fails { Corrupt } {
     let sd = sec.Descriptor.from_bytes(raw.sd) catch { _ => fail Corrupt { at: raw.id } }
     let o = Obj {
         id: raw.id, parent: raw.parent, class, rdn_attr, rdn: raw.rdn.clone(), guid: raw.guid,
-        nc_dn: raw.nc_dn.clone(), sd: d.intern(sd),
+        nc_dn: raw.nc_dn.clone(), sd: d.intern(sd), name_stamp: raw.name_stamp, sd_stamp: raw.sd_stamp,
     }
     for a in raw.attrs {
         let .Some(id) = d.schema.attr_id(a.name) else { fail Corrupt { at: raw.id } }
@@ -187,7 +227,7 @@ pub fn Dit.load(mut d: Dit, raw: RawObj) fails { Corrupt } {
         }
         match o.slot(id) {
             .Ok(_) => fail Corrupt { at: raw.id }
-            .Err(i) => { let _ = try o.attrs.insert(i, Attr { id, values: move values, stamp: a.stamp }) }
+            .Err(i) => { let _ = try o.attrs.insert(i, Attr { id, values: move values, stamp: a.stamp, links: a.links.clone() }) }
         }
     }
     d.objs_insert(move o)
@@ -205,6 +245,11 @@ pub fn Dit.encode_meta(d: Dit, usn: u64) -> Vec<u8> {
     out.push_u64_le(d.heads.schema)
     out.push_u64_le(d.heads.dsa)
     out.push_u64_le(d.heads.computer)
+    out.push_u32_le(d.seen.len().to_u32())
+    d.seen.for_each { g, n => {
+        out.push_bytes(g.b)
+        out.push_u64_le(n)
+    } }
     out
 }
 
@@ -220,4 +265,8 @@ pub fn Dit.load_meta(mut d: Dit, b: [u8]) fails { Corrupt } {
     let dsa = c.u64()?
     let computer = c.u64()?
     d.heads = Heads { domain, config, schema, dsa, computer }
+    for _i in 0..c.u32()? {
+        let g = c.guid()?
+        d.seen.insert(g, c.u64()?)
+    }
 }

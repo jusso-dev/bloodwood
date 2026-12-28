@@ -86,7 +86,7 @@ priv fn Dit.add_head(mut d: Dit, dn: str, class: str, extra: Vec<(u32, Vec<u8>)>
     let .Some(rdn_attr) = d.schema.attr_id(first.attr) else { fail fault(OTHER, 0x20e7, "No attribute '${first.attr}'") }
     let o = Obj {
         id: d.take_id(), parent: 0, class: c, rdn_attr, rdn: first.value.clone(),
-        guid: sec.Guid.from_bytes(random(16)?) ?? sec.Guid { b: [0; 16] }, nc_dn: format_dn(rdns),
+        guid: sec.Guid.from_bytes(random(16)?) ?? sec.Guid { b: [0; 16] }, nc_dn: format_dn(rdns), name_stamp: d.stamp(1), sd_stamp: d.stamp(1),
     }
     let names: Vec<Vec<u8>> = []
     let chain = d.schema.class(c).chain.clone()

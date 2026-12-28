@@ -1,0 +1,281 @@
+/// Replication tests. Three servers run the real directory code, make random changes apart, and
+/// exchange them in random order. Once every change has reached everyone they must agree.
+namespace dir
+
+priv const PEOPLE: str = "CN=Users,DC=corp,DC=example,DC=test"
+
+/// Copies of one forest, each with its own identity.
+priv fn servers(n: u64) -> Vec<Dit> needs { std.sys.Random, std.sys.Fs } fails { Fault, std.sys.IoError, std.Malformed } {
+    let first = forest()?
+    let out: Vec<Dit> = []
+    for i in 0..n {
+        let d = first.clone()
+        d.invocation = sec.Guid { b: [(i + 1).to_u8(); 16] }
+        d.seen.insert(first.invocation, first.usn)
+        d.usn = 100000 * (i + 1)
+        out.push(d)
+    }
+    out
+}
+
+/// `to` pulls from `from`.
+priv fn pull(mut list: Vec<Dit>, to: u64, from: u64) fails { Fault, Corrupt } {
+    let message = list[from].changes(list[to].vector())
+    let d: Dit = list[to].clone()
+    d.begin()
+    let _ = d.merge(message) catch {
+        Fault { code, win, text, matched } => {
+            let _ = dbg("merge: ${text.clone()}")
+            fail Fault { code, win, text, matched }
+        }
+        Corrupt { at } => fail Corrupt { at }
+    }
+    let _ = d.commit()
+    list[to] = d
+}
+
+priv fn settle(mut list: Vec<Dit>) fails { Fault, Corrupt } {
+    // Repairs are changes too, so a few rounds may be needed.
+    for _round in 0u64..5 {
+        for a in 0..list.len() { for b in 0..list.len() { if a != b { pull(mut list, a, b)? } } }
+    }
+}
+
+priv fn agree(list: Vec<Dit>) -> bool {
+    let first = list[0].fingerprint()
+    for i in 1..list.len() {
+        let other = list[i].fingerprint()
+        if other == first { continue }
+        // Show the first few objects that differ.
+        let theirs = other.lines()
+        let ours = first.lines()
+        let shown: u64 = 0
+        for row in ours { if shown < 3 && !theirs.contains(row) { let _ = dbg("server 0: $row"); shown += 1 } }
+        shown = 0
+        for row in theirs { if shown < 3 && !ours.contains(row) { let _ = dbg("server $i: $row"); shown += 1 } }
+        return false
+    }
+    true
+}
+
+/// Add an object with a RID that no other server will use.
+priv fn make(mut d: Dit, dn: str, class: str, rid: u32, sam: str) -> u64 needs { std.sys.Random } fails { Fault } {
+    let attrs: Vec<Mod> = [put("objectClass", class)]
+    if class != "organizationalUnit" {
+        attrs.push(put("sAMAccountName", sam))
+        attrs.push(put_bytes("objectSid", d.sid_realm().domain.child(rid).b))
+    }
+    d.add(Viewer.system(), dn, attrs, How {})?
+}
+
+priv fn set_text(kind: ModKind, attr: str, value: str) -> Vec<Mod> { [Mod { kind, attr: attr.clone(), values: [text_bytes(value)] }] }
+
+test "a change made on one server reaches the others through a middle one" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = servers(3)?
+        let d: Dit = l[0].clone()
+        d.begin()
+        let _ = make(mut d, "CN=ann,$PEOPLE", "user", 5001, "ann")?
+        let _ = d.commit()
+        l[0] = d
+        pull(mut l, 1, 0)?
+        pull(mut l, 2, 1)?
+        assert l[2].resolve("CN=ann,$PEOPLE")? > 0
+        // Server 2 has now seen server 0's change, so it asks for nothing more.
+        let again = l[0].changes(l[2].vector())
+        assert again.len() < 200
+        settle(mut l)?
+        assert agree(l)
+    }
+}
+
+test "two servers add different members to one group and both stay" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = servers(2)?
+        let d: Dit = l[0].clone()
+        d.begin()
+        let g = make(mut d, "CN=staff,$PEOPLE", "group", 5000, "staff")?
+        let _ = make(mut d, "CN=ann,$PEOPLE", "user", 5001, "ann")?
+        let _ = make(mut d, "CN=bob,$PEOPLE", "user", 5002, "bob")?
+        let _ = d.commit()
+        l[0] = d
+        pull(mut l, 1, 0)?
+        for i in 0u64..2 {
+            let e: Dit = l[i].clone()
+            e.now += 10
+            e.begin()
+            e.modify(Viewer.system(), e.resolve("CN=staff,$PEOPLE")?, set_text(.Add, "member", "CN=${if i == 0 { "ann" } else { "bob" }},$PEOPLE"), How {})?
+            let _ = e.commit()
+            l[i] = e
+        }
+        settle(mut l)?
+        assert agree(l)
+        let .Some(o) = l[1].get(l[1].resolve("CN=staff,$PEOPLE")?) else { fail no_object("") }
+        assert o.values(A_MEMBER).len() == 2
+        let _ = g
+    }
+}
+
+test "one name used twice leaves both objects, one of them renamed" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = servers(2)?
+        for i in 0u64..2 {
+            let d: Dit = l[i].clone()
+            d.now += i.to_i64()
+            d.begin()
+            let _ = make(mut d, "CN=ann,$PEOPLE", "user", 5001 + i.to_u32(), "ann")?
+            let _ = d.commit()
+            l[i] = d
+        }
+        settle(mut l)?
+        assert agree(l)
+        let people = l[0].resolve(PEOPLE)?
+        let names: Vec<str> = []
+        for id in l[0].child_ids(people) { if l[0].get(id) is .Some(o) { if o.rdn.starts_with("ann") { names.push(o.rdn.clone()) } } }
+        assert names.len() == 2 && names.any({ n => n == "ann" }) && names.any({ n => n.contains("CNF:") })
+        assert l[0].lookup(A_SAM_ACCOUNT_NAME, b"ann").len() == 1
+    }
+}
+
+test "a child added under a folder that is deleted elsewhere is rescued" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = servers(2)?
+        let base = "DC=corp,DC=example,DC=test"
+        let d: Dit = l[0].clone()
+        d.begin()
+        let _ = make(mut d, "OU=Lab,$base", "organizationalUnit", 0, "")?
+        let _ = d.commit()
+        l[0] = d
+        pull(mut l, 1, 0)?
+        let a: Dit = l[0].clone()
+        a.begin()
+        a.delete(Viewer.system(), a.resolve("OU=Lab,$base")?, How {})?
+        let _ = a.commit()
+        l[0] = a
+        let b: Dit = l[1].clone()
+        b.begin()
+        let _ = make(mut b, "CN=ann,OU=Lab,$base", "user", 5001, "ann")?
+        let _ = b.commit()
+        l[1] = b
+        settle(mut l)?
+        assert agree(l)
+        assert l[0].resolve("CN=ann,CN=LostAndFound,$base")? > 0
+    }
+}
+
+test "two moves that would make a loop end up somewhere sane" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = servers(2)?
+        let base = "DC=corp,DC=example,DC=test"
+        let d: Dit = l[0].clone()
+        d.begin()
+        let _ = make(mut d, "OU=A,$base", "organizationalUnit", 0, "")?
+        let _ = make(mut d, "OU=B,$base", "organizationalUnit", 0, "")?
+        let _ = d.commit()
+        l[0] = d
+        pull(mut l, 1, 0)?
+        for i in 0u64..2 {
+            let e: Dit = l[i].clone()
+            e.now += 5
+            e.begin()
+            let pair: (str, str) = if i == 0 { ("A", "B") } else { ("B", "A") }
+            e.rename(Viewer.system(), e.resolve("OU=${pair.0},$base")?, "OU=${pair.0}", .Some("OU=${pair.1},$base"), How {})?
+            let _ = e.commit()
+            l[i] = e
+        }
+        settle(mut l)?
+        assert agree(l)
+        for id in l[0].all_ids() { assert l[0].nc_of(id) != 0 }
+    }
+}
+
+/// Random choices that depend only on a seed.
+priv struct Dice {
+    seed: u64
+    drawn: u64
+}
+
+priv fn Dice.pick(mut t: Dice, n: u64) -> u64 {
+    t.drawn += 1
+    value_id(std.crypto.sha256(text_bytes("${t.seed}/${t.drawn}"))) % n
+}
+
+/// One random change to one server. Changes that the directory refuses are simply not made.
+priv fn random_change(mut d: Dit, mut t: Dice, step: u64) needs { std.sys.Random } {
+    let base = "DC=corp,DC=example,DC=test"
+    let sys = Viewer.system()
+    let mine: Vec<u64> = []
+    for id in d.all_ids() {
+        if d.get(id) is .Some(o) {
+            if o.is_deleted() || o.rdn.contains("\n") { continue }
+            if o.rdn.starts_with("zz") { mine.push(id) }
+        }
+    }
+    mine.sort()
+    d.begin()
+    let choice = if mine.len() < 3 { 0 } else { t.pick(8) }
+    let one = if mine.len() > 0 { mine[t.pick(mine.len())] } else { 0 }
+    let two = if mine.len() > 0 { mine[t.pick(mine.len())] } else { 0 }
+    let name = "zz${t.pick(6)}"
+    let rid = 6000 + step.to_u32()
+    let done: Result<(), Fault> = match choice {
+        0 | 1 => {
+            let where_to = if mine.len() > 0 && t.pick(2) == 0 { d.dn(one) } else { base }
+            let kind = t.pick(3)
+            let made = if kind == 0 { try make(mut d, "OU=$name,$where_to", "organizationalUnit", 0, "") }
+                else if kind == 1 { try make(mut d, "CN=$name,$where_to", "group", rid, name) }
+                else { try make(mut d, "CN=$name,$where_to", "user", rid, name) }
+            match made { .Ok(_) => .Ok(()), .Err(f) => .Err(f.clone()) }
+        }
+        2 => try d.modify(sys, one, set_text(.Replace, "description", "d${t.pick(9)}"), How {})
+        3 => try d.modify(sys, one, set_text(.Add, "member", d.dn(two)), How {})
+        4 => try d.modify(sys, one, set_text(.Delete, "member", d.dn(two)), How {})
+        5 => {
+            let kind: str = if d.get(one) is .Some(o) { rdn_type(d.schema.attr(o.rdn_attr).name) } else { "CN" }
+            try d.rename(sys, one, "$kind=$name", .None, How {})
+        }
+        6 => {
+            let same: str = if d.get(one) is .Some(o) { "${rdn_type(d.schema.attr(o.rdn_attr).name)}=${escape_rdn(o.rdn)}" } else { "CN=x" }
+            try d.rename(sys, one, same, .Some(d.dn(two)), How {})
+        }
+        _ => try d.delete(sys, one, How { tree_delete: true })
+    }
+    if done.is_ok() { let _ = d.commit() } else { d.abort() }
+}
+
+priv fn converge(seed: u64, steps: u64) needs { std.sys.Random, std.sys.Fs } fails { Fault, Corrupt, std.sys.IoError, std.Malformed } {
+    let t = Dice { seed, drawn: 0 }
+    let l = servers(3)?
+    for step in 0..steps {
+        let i = t.pick(3)
+        let d: Dit = l[i].clone()
+        // Clocks that agree only roughly, with ties.
+        d.now = NOW + (step / 2).to_i64() + t.pick(3).to_i64()
+        random_change(mut d, mut t, step)
+        l[i] = d
+        if t.pick(3) == 0 {
+            let to = t.pick(3)
+            let from = t.pick(3)
+            if to != from { pull(mut l, to, from)? }
+        }
+    }
+    settle(mut l)?
+    assert agree(l)
+}
+
+test "random changes on three servers always converge" (seed: u64) {
+    provide { CountedRandom, std.sys.SystemFs } { for i in 0u64..3 { converge(seed * 100 + i, 40)? } }
+}
+
+test "the winner of a conflict does not depend on order" {
+    let stamps: Vec<Stamp> = []
+    for version in [1u32, 2, std.u32.MAX] { for when in [5i64, 6] { for who in [1u8, 2] {
+        stamps.push(Stamp { version, when, origin: sec.Guid { b: [who; 16] }, origin_usn: 9, usn: 0 })
+    } } }
+    for a in stamps { for b in stamps {
+        assert !(newer(a, b) && newer(b, a))
+        assert a == b || newer(a, b) || newer(b, a)
+    } }
+    // Version numbers wrap: 1 comes after the largest number.
+    assert newer(stamps[0], stamps[8])
+}
