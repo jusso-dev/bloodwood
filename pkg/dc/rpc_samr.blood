@@ -741,6 +741,7 @@ pub fn RpcSession.samr(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reade
             for b in c.dit.backs(h.object) {
                 if b.attr != dir.A_MEMBER { continue }
                 let .Some(g) = c.dit.get(b.source) else { continue }
+                if g.is_deleted() { continue }
                 if g.sid() is .Some(sid) { if kind_of(c, g) == 2 && sid.domain() == domain { rids.push(sid.rid()) } }
             }
             w.pointer(true)

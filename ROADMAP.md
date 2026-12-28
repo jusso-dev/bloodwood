@@ -17,10 +17,10 @@ used it successfully.
 | [directory](docs/roadmap/directory.md) | 321 | 67 | 50 | 54 | 150 |
 | [dns-locator](docs/roadmap/dns-locator.md) | 653 | 40 | 22 | 34 | 557 |
 | [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 172 | 4 | 44 | 320 |
-| [ldap](docs/roadmap/ldap.md) | 327 | 134 | 32 | 47 | 114 |
+| [ldap](docs/roadmap/ldap.md) | 327 | 131 | 32 | 50 | 114 |
 | [releases](docs/roadmap/releases.md) | 197 | 3 | 0 | 2 | 192 |
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 155 | 64 |
 | [settings](docs/roadmap/settings.md) | 213 | 8 | 1 | 43 | 161 |
 | [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 561 |
-| **Total** | **6342** | **588** | **276** | **602** | **4876** |
+| **Total** | **6342** | **585** | **276** | **605** | **4876** |
 <!-- summary:end -->

@@ -91,6 +91,8 @@ priv fn Dit.best_pso(d: Dit, subjects: Vec<u64>) -> Option<u64> {
         for b in d.backs(s) {
             if b.attr != A_MSDS_PSO_APPLIES_TO { continue }
             let .Some(p) = d.get(b.source) else { continue }
+            // With the recycle bin on, a deleted policy still lists its subjects.
+            if p.is_deleted() { continue }
             let rank = p.int(A_MSDS_PASSWORD_SETTINGS_PRECEDENCE) ?? std.i64.MAX
             let wins = if best is .Some(x) { rank < x.0 || (rank == x.0 && p.guid < x.1) } else { true }
             if wins { best = .Some((rank, p.guid, p.id)) }

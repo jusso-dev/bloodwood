@@ -77,6 +77,17 @@ test "children inherit by class, and a protected list does not" {
     let group = Guid.parse(GROUP_CLASS)?
     let me = r.domain.child(1500)
     let du = r.domain.child(513)
+    // A list that is far too long still makes a descriptor that can be read, with its denial in it.
+    let long = base.clone()
+    let many: Vec<Ace> = []
+    if parent.dacl is .Some(a) { for _i in 0u64..6000 { let x = a[0].clone(); x.flags = 0; many.push(x) } }
+    let no = many[0].clone()
+    no.kind = DENY
+    many.push(no)
+    long.dacl = .Some(many)
+    let cut = with_inheritance(long, .Some(parent.clone()), user, me, du)
+    assert Descriptor.from_bytes(cut.to_bytes())?.to_bytes() == cut.to_bytes() && (cut.dacl ?? []).any({ x => x.kind == DENY }) && acl_size(cut.dacl ?? []) <= MAX_ACL
+
     let as_user = with_inheritance(base, .Some(parent.clone()), user, me, du)
     assert as_user.text(r) == "O:S-1-5-21-1-2-3-1500G:DUD:AI(A;;LC;;;WD)(A;CIID;RP;;;AU)(OA;CIID;WP;;$USER_CLASS;AO)(A;ID;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;S-1-5-21-1-2-3-1500)(A;CIIOID;GA;;;CO)"
     let as_group = with_inheritance(base, .Some(parent.clone()), group, me, du)

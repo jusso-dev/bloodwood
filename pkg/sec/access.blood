@@ -141,7 +141,7 @@ pub fn with_inheritance(base: Descriptor, parent: Option<Descriptor>, class: Gui
             if p.sacl is .Some(a) { sacl.append_move(inherited(a, class, own, grp)) }
         }
     }
-    out.dacl = .Some(move dacl)
-    if sacl.len() > 0 { out.sacl = .Some(move sacl) }
+    out.dacl = .Some(fitted(dacl))
+    if sacl.len() > 0 { out.sacl = .Some(fitted(sacl)) }
     out
 }

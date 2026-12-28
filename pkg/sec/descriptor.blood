@@ -176,6 +176,40 @@ priv fn write_acl(mut out: std.bytes.Bytes, acl: Vec<Ace>) {
     out.put_u16_le(start + 2, (out.len() - start).to_u16())
 }
 
+/// The most bytes that one list can take up, since its length has 16 bits.
+pub const MAX_ACL: u64 = 65535
+
+pub fn acl_size(acl: Vec<Ace>) -> u64 {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let size: u64 = 8
+    for a in acl {
+        out.clear()
+        write_ace(mut out, a)
+        size += out.len()
+    }
+    size
+}
+
+/// Leave out what does not fit into one list. Entries that deny stay before any that allow, so
+/// nobody gains by it.
+pub fn fitted(acl: Vec<Ace>) -> Vec<Ace> {
+    if acl_size(acl) <= MAX_ACL { return acl.clone() }
+    let keep = acl.map({ _a => false })
+    let size: u64 = 8
+    for denies in [true, false] {
+        for i in 0..acl.len() {
+            if (acl[i].kind == DENY || acl[i].kind == DENY_OBJECT) != denies { continue }
+            let n = acl_size([acl[i].clone()]) - 8
+            if size + n > MAX_ACL { continue }
+            size += n
+            keep[i] = true
+        }
+    }
+    let out: Vec<Ace> = []
+    for i in 0..acl.len() { if keep[i] { out.push(acl[i].clone()) } }
+    out
+}
+
 pub fn Descriptor.to_bytes(d: Descriptor) -> Vec<u8> {
     let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(20)
     out.set(0, 1)

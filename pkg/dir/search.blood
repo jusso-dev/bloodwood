@@ -413,6 +413,8 @@ pub fn Dit.name_value(d: Dit, s: Syntax, value: [u8]) -> Option<Vec<u8>> {
     let first = text.find(":") catch { _ => return .None }
     let second = text.find_from(":", first + 1) catch { _ => return .None }
     let count = std.num.parse_u64(text[first + 1..second]) catch { _ => return .None }
+    // The client may write any number here.
+    if count >= text.len() { return .None }
     if second + 1 + count >= text.len() || text.byte(second + 1 + count) != ':' { return .None }
     let data: str = text[second + 1..second + 1 + count].clone()
     let id = d.resolve(text[second + 2 + count..].clone()) catch { _ => return .None }

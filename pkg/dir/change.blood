@@ -351,7 +351,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             continue
         }
         if a == A_NT_SECURITY_DESCRIPTOR {
-            given = .Some(sec.Descriptor.from_bytes(m.values[0]) catch { _ => fail fault(INVALID_SYNTAX, 0x53a, "The security descriptor is not valid") })
+            given = .Some(read_descriptor(m.values[0])?)
             continue
         }
         if a == A_UNICODE_PWD || a == A_USER_PASSWORD {
@@ -414,17 +414,17 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             d.check_password(o, p, .Reset)?
             d.set_password(mut o, p, how.legacy)?
         }
+        let asked_at = if password.is_none() { o.int(A_PWD_LAST_SET) ?? 0 } else { 0 }
         let start = uac ?? (if is_computer { UAC_WORKSTATION | UAC_DISABLED | UAC_NO_PASSWORD } else { UAC_NORMAL | UAC_DISABLED | UAC_NO_PASSWORD })
         if by_quota { start = UAC_WORKSTATION | (start & UAC_DISABLED) }
-        d.apply_uac(v, mut o, 0, start)?
         if start & UAC_SMARTCARD != 0 { d.set_random_keys(mut o, random(96)?) }
+        d.apply_uac(v, mut o, 0, start)?
         for pair in [(A_PWD_LAST_SET, 0i64), (A_ACCOUNT_EXPIRES, NEVER), (A_BAD_PWD_COUNT, 0), (A_BAD_PASSWORD_TIME, 0),
             (A_LAST_LOGON, 0), (A_LAST_LOGOFF, 0), (A_LOGON_COUNT, 0), (A_CODE_PAGE, 0), (A_COUNTRY_CODE, 0)] {
             if !o.has(pair.0) { d.set_int(mut o, pair.0, pair.1) }
         }
-        let set_at = o.int(A_PWD_LAST_SET) ?? 0
-        if set_at != 0 && set_at != -1 && password.is_none() && !v.token.is_system { fail fault(UNWILLING, 0x57, "pwdLastSet takes only 0 or -1") }
-        if set_at == -1 { d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now)) }
+        if asked_at != 0 && asked_at != -1 && !v.token.is_system { fail fault(UNWILLING, 0x57, "pwdLastSet takes only 0 or -1") }
+        if o.int(A_PWD_LAST_SET) == .Some(-1) { d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now)) }
     }
     if given.is_some() && !v.token.is_system && !v.is_admin() {
         // Only privileged callers may name another owner.
@@ -525,6 +525,7 @@ priv fn Dit.check_group(d: Dit, o: Obj) fails { Fault } {
     for b in d.backs(o.id) {
         if b.attr != A_MEMBER { continue }
         let .Some(g) = d.get(b.source) else { continue }
+        if g.is_deleted() { continue }
         let gs = (g.int(A_GROUP_TYPE) ?? 0) & (GROUP_GLOBAL | GROUP_LOCAL | GROUP_UNIVERSAL)
         if gs == GROUP_GLOBAL && scope != GROUP_GLOBAL { fail fault(UNWILLING, 0x2144, "This group is in a global group, so it must stay global") }
         if gs == GROUP_UNIVERSAL && scope == GROUP_LOCAL { fail fault(UNWILLING, 0x2146, "This group is in a universal group, so it cannot become domain local") }
@@ -663,8 +664,9 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
     let (was, now) = (before.int(A_PRIMARY_GROUP_ID) ?? 0, o.int(A_PRIMARY_GROUP_ID) ?? 0)
     d.put(move o)
     if sd_changed { d.reinherit(id)? }
-    // A new kind of account brings its own group, and leaves the old one for good.
-    if was != now && uac & UAC_KIND == old_uac & UAC_KIND { d.swap_primary_group(id, was, now)? }
+    // A new kind of account leaves the group of its old kind for good, but stays in one that
+    // somebody chose for it.
+    if was != now && (uac & UAC_KIND == old_uac & UAC_KIND || was != usual_group(old_uac)) { d.swap_primary_group(id, was, now)? }
 }
 
 /// Membership of the primary group is not listed in the group. So an account that takes a new one
@@ -874,6 +876,7 @@ priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fau
         let ok = false
         if o.sid() is .Some(s) {
             if d.by_sid(s.domain().child((primary ?? 0).to_u32())) is .Some(g) {
+                if d.get(g) is .Some(go) { if !is_security_group(go) { fail fault(UNWILLING, 0x528, "Only a security group can be a primary group") } }
                 for b in d.backs(o.id) { if b.attr == A_MEMBER && b.source == g { ok = true } }
             }
         }
@@ -884,9 +887,16 @@ priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fau
     }
 }
 
+/// A client's descriptor. Its lists must leave some room for what the parent passes down.
+priv fn read_descriptor(b: [u8]) -> sec.Descriptor fails { Fault } {
+    let d = sec.Descriptor.from_bytes(b) catch { _ => fail fault(INVALID_SYNTAX, 0x53a, "The security descriptor is not valid") }
+    for list in [d.dacl.clone(), d.sacl.clone()] { if list is .Some(a) { if sec.acl_size(a) > 60000 { fail fault(ADMIN_LIMIT, 0x2024, "The security descriptor is too long") } } }
+    d
+}
+
 priv fn Dit.change_descriptor(mut d: Dit, v: Viewer, mut o: Obj, m: Mod, how: How) fails { Fault } {
     if !(m.kind is .Replace) || m.values.len() != 1 { fail fault(UNWILLING, 0x57, "Replace the security descriptor as a whole") }
-    let new = sec.Descriptor.from_bytes(m.values[0]) catch { _ => fail fault(INVALID_SYNTAX, 0x53a, "The security descriptor is not valid") }
+    let new = read_descriptor(m.values[0])?
     let now: sec.Descriptor = d.descriptor(o).to_owned()
     let flags = how.sd_flags ?? 0
     if flags & 15 == 0 {
@@ -1031,15 +1041,24 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
         if a == A_IS_DELETED && m.kind is .Delete { undelete = true }
         if a == A_DISTINGUISHED_NAME && m.kind is .Replace && m.values.len() == 1 { dn = bytes_text(m.values[0]) }
     }
+    if mods.any({ m => !(d.schema.attr_id(m.attr) is .Some(A_IS_DELETED | A_DISTINGUISHED_NAME)) }) { fail fault(UNWILLING, 0x2077, "Restore the object first, and change it afterwards") }
     if !undelete || dn.len() == 0 { fail fault(UNWILLING, 0x2077, "A deleted object can only be restored") }
     if o.flag(A_IS_RECYCLED) { fail fault(UNWILLING, 0x2077, "The object has been recycled") }
     let .Some(head) = d.get(d.nc_of(o.id)) else { fail no_object("") }
     if !v.may(d, head, sec.CONTROL_ACCESS, [guid_of(R_REANIMATE)]) { fail denied("you may not restore deleted objects") }
     let rdns = parse_dn(dn)?
     let rdn = rdns.get_cloned(0) ?? Rdn { attr: "", value: "" }
+    if rdns.len() < 2 || d.schema.attr_id(rdn.attr) != .Some(o.rdn_attr) { fail fault(NAMING, 0x2099, "The naming attribute cannot change") }
     let parent = d.resolve(format_dn(rdns.view_of()[1..]))?
     if d.child_named(parent, rdn.value).is_some() { fail fault(ALREADY_EXISTS, 0x2071, "An object with this name exists") }
     let .Some(p) = d.get(parent) else { fail no_object("") }
+    if p.is_deleted() { fail no_object("") }
+    if d.nc_of(parent) != d.nc_of(o.id) { fail fault(UNWILLING, 0x2015, "Objects cannot move to another naming context") }
+    if !d.may_contain_class(p, o.class) { fail fault(NAMING, 0x2099, "This class cannot be there") }
+    // The object still has the permissions that it had, or those of AdminSDHolder.
+    for a in [A_NAME, o.rdn_attr] {
+        if !v.may(d, o, sec.WRITE_PROPERTY, attr_chain(d.schema.attr(a))) { fail denied("you may not rename this object") }
+    }
     if !v.may(d, p, sec.CREATE_CHILD, [d.schema.class(o.class).guid]) { fail denied("you may not create objects there") }
     o.parent = parent
     o.rdn = rdn.value.clone()
@@ -1056,6 +1075,7 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
     }
     d.touch(mut o)
     d.check_unique(o)?
+    d.check_covered(v, o, [])?
     let id = o.id
     d.put(move o)
     d.refresh_descriptor(id)?
@@ -1073,6 +1093,8 @@ priv fn Dit.restore_links(mut d: Dit, id: u64, deleted: Stamp) fails { Fault } {
         let o = d.edit(h.0)?
         let links: Vec<Link> = []
         if o.find(h.1) is .Some(a) { links = a.links.clone() }
+        // Somebody else may have become the manager in the meantime.
+        if d.schema.attr(h.1).single && links.any({ l => l.present }) { continue }
         for i in 0..links.len() {
             if !went_with(links[i], id, deleted) { continue }
             links[i].present = true
