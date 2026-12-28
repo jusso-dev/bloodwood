@@ -25,6 +25,9 @@ check "a user without armor is refused" bash -c '! sign ann New-Gum-Leaf-99 -c /
 check "in the computer's armor the user signs in" sign ann New-Gum-Leaf-99 -c /tmp/ann -T /tmp/armor
 check "the client says that armor and the encrypted challenge were used" bash -c 'has -q "FAST armor key" < /tmp/trace && has -qi "encrypted_challenge\|Encrypted challenge" < /tmp/trace && ! grep -qi "ENC-TIMESTAMP (2) *$\|Produced preauth for next request:.*PA-ENC-TIMESTAMP" /tmp/trace'
 check "a wrong password in armor is refused, and says so" bash -c '! sign ann wrong-one -c /tmp/x -T /tmp/armor 2>/tmp/e; has -qi "password incorrect\|preauthentication failed" < /tmp/e && has -q "FAST" < /tmp/trace'
+threshold() { printf 'dn: %s\nchangetype: modify\nreplace: lockoutThreshold\nlockoutThreshold: %s\n' "$B" "$1" | ldapmodify -x -H ldaps://127.0.0.1 -D "administrator@$DOMAIN" -w "$PASSWORD" > /dev/null; }
+export -f threshold; export DOMAIN
+check "wrong passwords in armor lock the account" bash -c 'threshold 2; for i in 1 2; do sign web wrong-one -c /tmp/x -T /tmp/armor; done; threshold 0; ! sign web Front-Door-Lamp-71 -c /tmp/x -T /tmp/armor 2>/tmp/e; has -qi "revoked" < /tmp/e'
 check "so is a name that does not exist" bash -c '! sign nobody wrong-one -c /tmp/x -T /tmp/armor 2>/tmp/e; has -qi "not found" < /tmp/e'
 check "a disabled account is refused in armor" bash -c '! sign off New-Gum-Leaf-99 -c /tmp/x -T /tmp/armor 2>/tmp/e; has -qi "revoked" < /tmp/e'
 check "service tickets are asked for in armor too" bash -c 'rm -f /tmp/trace; KRB5_TRACE=/tmp/trace kvno -c /tmp/ann ldap/dc1.corp.example.test && has -q "FAST" < /tmp/trace && has -qi "Decoding FAST response" < /tmp/trace'

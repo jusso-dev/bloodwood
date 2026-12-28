@@ -391,6 +391,8 @@ test "a DirSync search loses nothing that changes between its pages" {
     }
 }
 
+priv fn named_pc(sam: str, spn: str) -> Vec<Mod> { [put("objectClass", "computer"), put("sAMAccountName", sam), put("servicePrincipalName", spn)] }
+
 priv fn new_pc(name: str) -> Vec<Mod> { [put("objectClass", "computer"), put("sAMAccountName", "$name$$")] }
 
 priv fn numbers(d: Dit, v: Viewer, f: Filter) -> Synced fails { Fault } {
@@ -418,6 +420,29 @@ test "a new account cannot name its own groups or powers" {
         good.push(put("servicePrincipalName", "HOST/pc3.corp.example.test"))
         good.push(put("dNSHostName", "pc3.corp.example.test"))
         assert code_of(try d.add(v, "CN=pc3,$place", good, How {})) == 0
+        // A computer that passes for another, and a name that belongs to a controller already.
+        for x in [("dc1", "cifs/dc1.corp.example.test"), ("DC1$$$$", "cifs/dc1.corp.example.test"), ("dc1", "x/dc1")] {
+            assert (try d.add(v, "CN=pc4,$place", named_pc(x.0, x.1), How {})).is_err()
+        }
+        // Someone who may create accounts here, and so needs no quota.
+        let maker = as_user(d, bob)
+        let ou = d.add(Viewer.system(), "OU=Desk,DC=corp,DC=example,DC=test", [put("objectClass", "organizationalUnit"),
+            put_bytes("nTSecurityDescriptor", sec.Descriptor.parse("O:SYG:SYD:(A;CI;GA;;;${(d.edit(bob)?.sid() ?? sec.anonymous()).text()})", d.sid_realm())?.to_bytes())], How {})?
+        let desk = d.dn(ou)
+        assert code_of(try d.add(maker, "CN=pc5,$desk", named_pc("pc5$$", "cifs/pc5.corp.example.test"), How {})) == 0
+        assert (try d.add(maker, "CN=pc6,$desk", named_pc("pc6$$", "cifs/dc1.corp.example.test"), How {})).is_err()
+        assert (try d.add(maker, "CN=pc6,$desk", named_pc("dc1", "x/pc6"), How {})).is_err()
+        let pc5 = d.resolve("CN=pc5,$desk")?
+        assert (try d.modify(maker, pc5, [Mod { kind: .Replace, attr: "sAMAccountName", values: [b"dc1"] }], How {})).is_err()
+        assert (try d.modify(maker, pc5, [Mod { kind: .Add, attr: "servicePrincipalName", values: [b"http/dc1.corp.example.test"] }], How {})).is_err()
+        for extra in [put("msDS-AllowedToDelegateTo", "cifs/files"), put("primaryGroupID", "512"), put("lockoutTime", "9223372036854775807"), put("pwdLastSet", "9223372036854775807")] {
+            assert (try d.add(maker, "CN=eve,$desk", [put("objectClass", "user"), extra.clone()], How {})).is_err()
+        }
+        // Even if such a time got in some other way, it must only read as "for ever".
+        let odd = d.edit(bob)?
+        d.set_int(mut odd, A_LOCKOUT_TIME, std.i64.MAX)
+        d.set_int(mut odd, A_PWD_LAST_SET, std.i64.MAX)
+        assert d.is_locked(odd) && d.password_expiry(odd) == NEVER
         let _ = d.commit()
         d.begin()
         // Not even an administrator, and not together with a flag that has nothing to do with it.

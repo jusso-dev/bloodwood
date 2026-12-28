@@ -151,6 +151,29 @@ priv fn Dit.check_unique(d: Dit, o: Obj) fails { Fault } {
     }
 }
 
+/// A computer's name ends in one dollar sign, which keeps it apart from a user's. Otherwise "dc1"
+/// could pass for the domain controller DC1$.
+priv fn Dit.check_host_name(d: Dit, v: Viewer, o: Obj) fails { Fault } {
+    if v.is_admin() || !d.is_a(o, "computer") { return }
+    let name = o.text(A_SAM_ACCOUNT_NAME)
+    if !name.ends_with("$$") || name.split("$$").len() != 2 { fail fault(UNWILLING, 0x523, "A computer's account name ends in one dollar sign") }
+}
+
+/// HOST/dc1 on one account stands for cifs/dc1 and many more. Only an administrator may give one
+/// of those to another account, because tickets for it then go there.
+priv fn Dit.check_covered(d: Dit, v: Viewer, o: Obj, known: Vec<Vec<u8>>) fails { Fault } {
+    if v.is_admin() { return }
+    for x in o.values(A_SERVICE_PRINCIPAL_NAME) {
+        if known.contains(x) { continue }
+        let name = bytes_text(x)
+        let cut = name.find("/") ?? 0
+        if cut == 0 || !d.host_covers(fold(name[..cut].clone())) { continue }
+        if d.lookup_one(A_SERVICE_PRINCIPAL_NAME, text_bytes("HOST${name[cut..]}")) is .Some(id) {
+            if id != o.id { fail fault(CONSTRAINT, 0x21c7, "'$name' already belongs to ${d.dn(id)}, through its HOST name") }
+        }
+    }
+}
+
 priv fn check_sam_name(name: str) fails { Fault } {
     if name.len() == 0 || name.len() > 256 { fail fault(CONSTRAINT, 0x523, "The account name is empty or too long") }
     for c in text_bytes(name) {
@@ -316,6 +339,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
         // The account cannot be a member of any group yet, and this would make it one.
         if a == A_PRIMARY_GROUP_ID && !v.token.is_system { fail fault(UNWILLING, 0x528, "The account is not a member of that group") }
         if a == A_MSDS_ALLOWED_TO_DELEGATE_TO && !v.is_admin() { fail denied("only an administrator may set up delegation") }
+        if a == A_LOCKOUT_TIME && !v.token.is_system && !m.values.all({ x => parse_i64(x) == .Some(0) }) { fail fault(UNWILLING, 0x57, "lockoutTime can only be set to 0") }
         if m.values.len() == 0 { fail fault(CONSTRAINT, 0x57, "'${m.attr}' has no value") }
         if a == A_OBJECT_CLASS || a == A_DISTINGUISHED_NAME || a == A_INSTANCE_TYPE || a == A_OBJECT_CATEGORY { continue }
         if a == want_rdn || a == A_NAME {
@@ -417,6 +441,8 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
     o.sd = d.intern(sd)
     d.touch(mut o)
     d.check_unique(o)?
+    d.check_host_name(v, o)?
+    d.check_covered(v, o, [])?
     // The system builds the schema itself, before everything it needs exists.
     if !v.token.is_system { d.check_schema(o)? }
     d.check_special(o)?
@@ -654,7 +680,8 @@ priv fn Dit.check_write(d: Dit, v: Viewer, o: Obj, a: u32, m: Mod) fails { Fault
 
 /// Whether host names or service names are a computer's own, by its account name.
 priv fn Dit.names_itself(d: Dit, o: Obj, a: u32, values: Vec<Vec<u8>>) -> bool {
-    let host = fold(o.text(A_SAM_ACCOUNT_NAME)).replace("$$", "")
+    let host = fold(o.text(A_SAM_ACCOUNT_NAME))
+    if host.ends_with("$$") { host = host[..host.len() - 1].clone() }
     let full = "$host.${d.dns_domain()}"
     if a == A_DNS_HOST_NAME { return values.all({ x => fold(bytes_text(x)) == full }) }
     for x in values {
@@ -790,7 +817,11 @@ priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fau
         d.set_int(mut o, A_BAD_PWD_COUNT, 0)
     }
     if d.is_a(o, "computer") && fold(o.text(A_DNS_HOST_NAME)) != fold(before.text(A_DNS_HOST_NAME)) { d.follow_host_name(before, mut o) }
-    if o.text(A_SAM_ACCOUNT_NAME) != before.text(A_SAM_ACCOUNT_NAME) { check_sam_name(o.text(A_SAM_ACCOUNT_NAME))? }
+    if o.text(A_SAM_ACCOUNT_NAME) != before.text(A_SAM_ACCOUNT_NAME) {
+        check_sam_name(o.text(A_SAM_ACCOUNT_NAME))?
+        d.check_host_name(v, o)?
+    }
+    d.check_covered(v, o, before.values(A_SERVICE_PRINCIPAL_NAME))?
     if d.is_a(o, "group") {
         let t = o.int(A_GROUP_TYPE) ?? 0
         let was = before.int(A_GROUP_TYPE) ?? 0

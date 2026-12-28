@@ -233,8 +233,9 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     } else { cname.clone() }
     let served = if is_tgt { krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", realm.clone()] } } else { sname.clone() }
     // A client that asks gets proof that nobody changed its request, and hears about armor there.
+    // The flag says so to everyone, so that a client whose question got lost on the way notices.
     let wants_proof = krb.find_typed(q.padata, krb.PA_REQ_ENC_PA_REP).is_some()
-    if wants_proof && is_tgt { flags = flags | krb.F_ENC_PA_REP }
+    flags = flags | krb.F_ENC_PA_REP
     let body = krb.TicketBody { flags, key: new_key(st)?, crealm: realm.clone(), cname: name.clone(), auth_time: now, start: now, end, renew_till }
     let wants_pac = if krb.find_typed(q.padata, krb.PA_PAC_REQUEST) is .Some(x) { krb.decode_pac_request(x) } else { true }
     let ticket = c.issue(body, client, service, tk, served, is_tgt, wants_pac)?
@@ -312,7 +313,7 @@ pub fn Core.pac_buffers(c: Core, o: dir.Obj, body: krb.TicketBody, with_local: b
     let policy = d.policy_for(o.id)
     let sam = o.text(dir.A_SAM_ACCOUNT_NAME)
     let logon = ndr.Logon {
-        logon_time: dir.filetime(body.auth_time), kick_off: dir.NEVER, password_set: set_at, can_change: if set_at > 0 { set_at + policy.min_age } else { 0 },
+        logon_time: dir.filetime(body.auth_time), kick_off: dir.NEVER, password_set: set_at, can_change: if set_at > 0 { dir.later(set_at, policy.min_age) } else { 0 },
         must_change: d.password_expiry(o), account: sam.clone(), full_name: o.text(dir.A_DISPLAY_NAME), script: o.text(dir.A_SCRIPT_PATH),
         profile: o.text(dir.A_PROFILE_PATH), home: o.text(dir.A_HOME_DIRECTORY), home_drive: o.text(dir.A_HOME_DRIVE),
         logon_count: ((o.int(dir.A_LOGON_COUNT) ?? 0) & 0xffff).to_u16(), bad_passwords: ((o.int(dir.A_BAD_PWD_COUNT) ?? 0) & 0xffff).to_u16(),
@@ -352,6 +353,10 @@ priv fn Core.shown_ticket(c: Core, q: krb.KdcRequest) -> Shown fails { Deny } {
     }
     let auth = c.open_authenticator(tgt, ap.authenticator, krb.U_TGS_REQ_AUTH) catch { Refused { code } => fail deny(code) }
     check_request(q, tgt.key, auth)?
+    // The client says here that it used armor. If there is none, somebody took it off.
+    if krb.has_auth_data(auth.auth_data, krb.AD_FAST_USED) && (krb.find_typed(q.padata, krb.PA_FX_FAST).is_none() || c.config.armoring is .Off) { fail deny(krb.E_MODIFIED) }
+    // Such a ticket is for armor and nothing else.
+    if krb.has_auth_data(tgt.auth_data, krb.AD_FAST_ARMOR) { fail deny(krb.E_POLICY) }
     Shown { ap, tgt, auth, visitor }
 }
 

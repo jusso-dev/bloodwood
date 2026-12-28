@@ -296,6 +296,7 @@ pub struct Authenticator {
     pub time: i64
     pub subkey: Option<crypt.Key>
     pub seq: Option<u32>
+    pub auth_data: Vec<Typed> = []
 }
 
 pub fn decode_authenticator(d: [u8]) -> Authenticator fails { Bad } { authenticator(d) catch { asn1.Bad { at } => fail Bad { at } } }
@@ -319,7 +320,12 @@ priv fn authenticator(d: [u8]) -> Authenticator fails { asn1.Bad } {
     if s.peek() == asn1.ctx(6) { subkey = .Some(get_key(mut s, 6)?) }
     let seq: Option<u32> = .None
     if s.peek() == asn1.ctx(7) { seq = .Some(get_int(mut s, 7)?.to_u32()) }
-    Authenticator { crealm, cname, checksum, usec, time, subkey, seq }
+    let auth_data: Vec<Typed> = []
+    if s.open_opt(asn1.ctx(8))? is .Some(m) {
+        let r = asn1.Reader.new(m.rest())
+        auth_data = get_auth_data(mut r)?
+    }
+    Authenticator { crealm, cname, checksum, usec, time, subkey, seq, auth_data }
 }
 
 /// The plain part of AP-REP.

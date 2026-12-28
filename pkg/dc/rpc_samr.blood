@@ -282,7 +282,7 @@ priv fn RpcSession.user_information(mut s: RpcSession, c: Core, id: u64, class: 
             w.filetime(0)
             w.filetime(set_at)
             w.filetime(s.int(c, o, dir.A_ACCOUNT_EXPIRES))
-            w.filetime(if set_at == 0 { 0 } else { set_at + policy.min_age })
+            w.filetime(if set_at == 0 { 0 } else { dir.later(set_at, policy.min_age) })
             w.filetime(c.dit.password_expiry(o))
             let texts = [sam, full, s.text(c, o, dir.A_HOME_DIRECTORY), s.text(c, o, dir.A_HOME_DRIVE), s.text(c, o, dir.A_SCRIPT_PATH),
                 s.text(c, o, dir.A_PROFILE_PATH), about, s.text(c, o, dir.A_USER_WORKSTATIONS), "", ""]

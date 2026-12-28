@@ -41,6 +41,23 @@ pub const PA_ETYPE_INFO2: i32 = 19
 pub const PA_PAC_REQUEST: i32 = 128
 pub const PA_FOR_USER: i32 = 129
 pub const PA_S4U_X509_USER: i32 = 130
+// Authorization data that goes with armor.
+pub const AD_IF_RELEVANT: i32 = 1
+pub const AD_FAST_ARMOR: i32 = 71
+pub const AD_FAST_USED: i32 = 72
+
+/// Whether authorization data holds an element, on its own or inside AD-IF-RELEVANT.
+pub fn has_auth_data(list: Vec<Typed>, kind: i32) -> bool {
+    for x in list {
+        if x.kind == kind { return true }
+        if x.kind != AD_IF_RELEVANT { continue }
+        let r = asn1.Reader.new(x.data)
+        let inner = get_auth_data(mut r) catch { _ => continue }
+        if inner.any({ y => y.kind == kind }) { return true }
+    }
+    false
+}
+
 /// Lets a client keep state between tries. This KDC needs none, but clients look for it.
 pub const PA_FX_COOKIE: i32 = 133
 pub const PA_FX_FAST: i32 = 136

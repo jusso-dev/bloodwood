@@ -56,6 +56,7 @@ stop; sleep 1; start_second; sleep 2
 check "a password change is passed on at once" t 'echo Tall-Tree-Moss-98 | $bw user password pip --home $A && soon "echo Tall-Tree-Moss-98 | KRB5_CONFIG=$work/krb2.conf $KRB/kinit -c FILE:$work/c4 pip"'
 check "so is an account that is switched off" t '$bw user disable pip --home $A && soon "echo Tall-Tree-Moss-98 | KRB5_CONFIG=$work/krb2.conf $KRB/kinit -c FILE:$work/c4 pip 2>&1 | grep -qi revoked"'
 check "and a lockout" t '$bw user enable pip --home $A && soon "echo Tall-Tree-Moss-98 | KRB5_CONFIG=$work/krb2.conf $KRB/kinit -c FILE:$work/c4 pip" && $bw policy set lockout-threshold=2 --home $A && for i in 1 2 3; do echo wrong | KRB5_CONFIG=$work/krb1.conf $KRB/kinit -c FILE:$work/c5 pip; done; soon "echo Tall-Tree-Moss-98 | KRB5_CONFIG=$work/krb2.conf $KRB/kinit -c FILE:$work/c4 pip 2>&1 | grep -qi revoked"; r=$?; $bw policy set lockout-threshold=0 --home $A; $bw user unlock pip --home $A; exit $r'
+sleep 3 # The unlock is on its way as well, and brings everything up to then.
 check "but an ordinary change waits" t '$bw user set pip description=later --home $A; sleep 2; ! $bw user show pip --home $B | grep -q later'
 sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$B/bloodwood.conf"
 stop; sleep 1; start_second

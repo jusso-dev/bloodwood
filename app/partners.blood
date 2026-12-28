@@ -148,7 +148,7 @@ priv fn Loop.no_contact(mut l: Loop, i: u64, slot: u64, age: u64, role: dir.Role
 pub fn Loop.tend_partners(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = std.sys.Clock.now()
     for i in 0..l.conns.len() {
-        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { c.kind is .Partner && now - c.last_ns > (if c.step is .Connecting | .SigningIn { SHAKE_NS } else { WORK_NS }) } } else { false }
+        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { c.kind is .Partner && now - c.last_ns > (if c.nudge || c.step is .Connecting | .SigningIn { SHAKE_NS } else { WORK_NS }) } } else { false }
         if !late { continue }
         if std.mem.replace(mut l.conns[i], .None) is .Some(c) {
             l.pull_ended(c)

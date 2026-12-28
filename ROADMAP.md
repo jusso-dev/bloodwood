@@ -11,7 +11,7 @@ used it successfully.
 | Area | Items | Client-tested | Working | Partial | Not started |
 |---|---:|---:|---:|---:|---:|
 | [administration](docs/roadmap/administration.md) | 728 | 11 | 0 | 0 | 717 |
-| [authentication](docs/roadmap/authentication.md) | 679 | 84 | 17 | 100 | 478 |
+| [authentication](docs/roadmap/authentication.md) | 679 | 84 | 19 | 100 | 476 |
 | [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 16 | 80 | 121 | 492 |
 | [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 0 | 0 | 0 | 1073 |
 | [directory](docs/roadmap/directory.md) | 321 | 22 | 50 | 99 | 150 |
@@ -22,5 +22,5 @@ used it successfully.
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 155 | 64 |
 | [settings](docs/roadmap/settings.md) | 213 | 8 | 1 | 43 | 161 |
 | [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 561 |
-| **Total** | **6342** | **463** | **274** | **726** | **4879** |
+| **Total** | **6342** | **463** | **276** | **726** | **4877** |
 <!-- summary:end -->

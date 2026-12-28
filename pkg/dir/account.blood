@@ -51,6 +51,9 @@ pub struct Policy {
 }
 
 /// Ages are stored as negative intervals, with the lowest value meaning none.
+/// One stored time and a length added up. Nobody checks that a stored time makes sense.
+pub fn later(at: i64, by: i64) -> i64 { at.checked_add(by) ?? NEVER }
+
 priv fn age(o: Obj, attr: u32) -> i64 {
     let v = o.int(attr) ?? 0
     if v == std.i64.MIN || v >= 0 { 0 } else { -v }
@@ -398,7 +401,7 @@ pub fn Dit.check_password(d: Dit, o: Obj, password: str, how: PasswordChange) fa
     }
     if how is .Change {
         let set_at = o.int(A_PWD_LAST_SET) ?? 0
-        if p.min_age > 0 && set_at > 0 && filetime(d.now) < set_at + p.min_age && !machine {
+        if p.min_age > 0 && set_at > 0 && filetime(d.now) < later(set_at, p.min_age) && !machine {
             fail weak("it was changed too recently")
         }
         let old = o.generations()
@@ -544,7 +547,7 @@ pub fn Dit.is_locked(d: Dit, o: Obj) -> bool {
     let at = o.int(A_LOCKOUT_TIME) ?? 0
     if at == 0 { return false }
     let p = d.policy_for(o.id)
-    p.lock_for == 0 || filetime(d.now) < at + p.lock_for
+    p.lock_for == 0 || filetime(d.now) < later(at, p.lock_for)
 }
 
 /// When the password expires, as a FILETIME, or [[NEVER]].
@@ -555,7 +558,7 @@ pub fn Dit.password_expiry(d: Dit, o: Obj) -> i64 {
     if set_at == 0 { return 0 }
     let p = d.policy_for(o.id)
     if p.max_age == 0 { return NEVER }
-    set_at + p.max_age
+    later(set_at, p.max_age)
 }
 
 /// Checks that do not depend on the password. The lockout check comes before the password check,
