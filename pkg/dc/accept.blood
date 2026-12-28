@@ -100,7 +100,8 @@ pub fn Core.ticket_account(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: 
     let .Some(p) = krb.find_pac(body.auth_data) else { return .None }
     let server = c.ticket_key(owner, t.sealed) catch { _ => return .None }
     let .Some(tgt_id) = c.krbtgt() else { return .None }
-    let is_tgt = tgt_id == owner && dir.fold(t.sname.parts[0]) == "krbtgt"
+    // Tickets to krbtgt itself, which include those for kadmin/changepw, have no ticket signature.
+    let is_tgt = tgt_id == owner
     let checked: Option<Vec<ndr.Buffer>> = .None
     let .Some(tgt) = c.dit.get(tgt_id) else { return .None }
     // The KDC may have changed its key since, so try each one it still has.
