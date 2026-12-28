@@ -28,6 +28,10 @@ Administer a running server:
   trash     list | restore GUID
   gpo       list | links | add NAME | link ID DN [--enforced] | unlink ID DN
             block DN on|off | delete ID
+  trust     list | delete DOMAIN | password DOMAIN
+            add DOMAIN --netbios NAME --sid SID [--direction two-way|incoming|outgoing]
+            Both sides need the same password. 'list' on each side shows what to type on the other.
+            Incoming lets users of this domain use the partner's services.
   roles                          Show which server holds each operations master role.
   repl                           Show what this server has replicated, and from where.
   feature   enable recycle-bin

@@ -165,17 +165,45 @@ pub fn RpcSession.lsa(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader
             policy_information(c, r.u16()?, mut w)?
             0
         }
-        // LsarEnumerateTrustedDomains and its extended form: there are no trusts.
+        // LsarEnumerateTrustedDomains and its extended form
         13 | 50 => {
             let _ = s.handle_of(mut r, .Policy)?
-            for _i in 0u64..3 { w.u32(0) }
-            0x8000_001a
+            let from = r.u32()?.to_u64()
+            let all = c.trusts()
+            // The one answer holds every trust, so a second call finds nothing more.
+            let list = if from == 0 { all } else { [] }
+            w.u32(list.len().to_u32())
+            w.u32(list.len().to_u32())
+            w.pointer(list.len() > 0)
+            if list.is_empty() { return 0x8000_001a }
+            w.u32(list.len().to_u32())
+            for t in list {
+                w.string_head(t.name)
+                if op == 50 { w.string_head(t.flat) }
+                w.pointer(true)
+                if op == 50 {
+                    w.u32(t.direction.to_u32())
+                    w.u32(t.kind.to_u32())
+                    w.u32(t.attributes.to_u32())
+                }
+            }
+            for t in list {
+                w.string_body(t.name)
+                if op == 50 { w.string_body(t.flat) }
+                w.sid(t.sid)
+            }
+            0
         }
         // LsarGetUserName
         45 => {
             let me: Option<Named> = if c.dit.get(s.viewer.account) is .Some(o) { c.describe(o) } else { .None }
-            let .Some(n) = me else { fail Status { code: smb.ACCESS_DENIED } }
-            for t in [n.name, n.domain] {
+            let names: Vec<str> = if me is .Some(n) { [n.name.clone(), n.domain.clone()] } else {
+                // Someone from a trusted domain, whose name is DOMAIN\\name.
+                let parts = s.viewer.name.split("\\")
+                if parts.len() != 2 { fail Status { code: smb.ACCESS_DENIED } }
+                [parts[1].clone(), parts[0].clone()]
+            }
+            for t in names {
                 w.pointer(true)
                 w.string_head(t)
                 w.string_body(t)

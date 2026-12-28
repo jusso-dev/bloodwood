@@ -5,6 +5,8 @@ pub struct Viewer {
     pub token: sec.Token
     /// The object of the authenticated account, or 0.
     pub account: u64 = 0
+    /// The name of someone from a trusted domain, who has no object here.
+    pub name: str = ""
     /// Answers already worked out: descriptor, attribute and whether the object is the caller's own.
     priv cache: Map<u64, bool> = Map.new()
 }

@@ -6,6 +6,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 bin=build/bloodwood
 home=$2
+domain=${LAB_DOMAIN:-corp.example.test}
 export BLOODWOOD_HOME="$home"
 stop() { [ -f "$home.pid" ] && kill "$(cat "$home.pid")" 2>/dev/null && sleep 1; rm -f "$home.pid"; true; }
 case "$1" in
@@ -16,7 +17,7 @@ start)
         [ -f "$home/.interop-lab" ] || { echo "$home exists and is not a test lab" >&2; exit 1; }
         rm -rf "$home"
     fi
-    echo 'Red-Gum-Sap-2027' | $bin init --domain corp.example.test --netbios CORP --host dc1 --port-offset "${LAB_OFFSET:-0}" > /dev/null
+    echo 'Red-Gum-Sap-2027' | $bin init --domain "$domain" --netbios "${LAB_NETBIOS:-CORP}" --host dc1 --port-offset "${LAB_OFFSET:-0}" > /dev/null
     touch "$home/.interop-lab"
     sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$home/bloodwood.conf"
     # LAB_SETTINGS turns on switches that are off by default: "allow_netlogon=true other=value"
@@ -32,18 +33,18 @@ start)
         $bin group add-member staff ann
         # A web front end that may pass users on to a file server, and accounts that must be refused.
         echo 'Front-Door-Lamp-71' | $bin user add web
-        $bin spn add web HTTP/web.corp.example.test
+        $bin spn add web HTTP/web.$domain
         echo 'Paper-Cabinet-Key-72' | $bin user add files
-        $bin spn add files cifs/files.corp.example.test
+        $bin spn add files cifs/files.$domain
         $bin user flag web trusted-to-auth-for-delegation on
-        $bin user set web msDS-AllowedToDelegateTo=cifs/files.corp.example.test
+        $bin user set web msDS-AllowedToDelegateTo=cifs/files.$domain
         echo 'Snow-Gum-Bark-55' | $bin user add vip
         $bin group add-member 'Protected Users' vip
         echo 'New-Gum-Leaf-99' | $bin user add off
         $bin user disable off
         mkdir -p "tests/interop/work/${LAB_OFFSET:-0}"
         rm -f "tests/interop/work/${LAB_OFFSET:-0}/web.keytab"
-        echo 'Front-Door-Lamp-71' | $bin keytab HTTP/web.corp.example.test --account web --out "tests/interop/work/${LAB_OFFSET:-0}/web.keytab"
+        echo 'Front-Door-Lamp-71' | $bin keytab HTTP/web.$domain --account web --out "tests/interop/work/${LAB_OFFSET:-0}/web.keytab"
         # Clients on this machine reach the server by address.
         $bin spn add 'DC1$' ldap/127.0.0.1
     } > /dev/null

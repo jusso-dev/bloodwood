@@ -106,6 +106,16 @@ pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio,
         "dns" => c.names(p, verb, a)?
         "spn" => c.service_names(p, verb, a)?
         "trash" => c.trash(p, verb, a)?
+        "trust" => {
+            let r = dc.TrustRequest { verb: verb.clone(), name: a.words.get_cloned(2) ?? "" }
+            if verb is "add" | "password" { r.password = read_password()? }
+            if verb == "add" {
+                r.flat = a.option("netbios") ?? ""
+                r.sid = a.option("sid") ?? ""
+                r.direction = match a.option("direction") ?? "two-way" { "two-way" => 3, "incoming" => 1, "outgoing" => 2, _ => fail failure("--direction is two-way, incoming or outgoing") }
+            }
+            let _ = try std.sys.Stdio.write_out(c.ask(dc.OP_TRUST, r.encode())?)
+        }
         "gpo" => c.group_policies(p.base, verb, a)?
         "roles" => c.roles(p.base, p.config)?
         "feature" => {
@@ -115,7 +125,7 @@ pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio,
         }
         "keytab" => c.keytab(p, a)?
         "repl" => {
-            let v = c.ask(dc.OP_STATUS)?
+            let v = c.ask(dc.OP_STATUS, [])?
             let _ = try std.sys.Stdio.write_out(v)
         }
         "search" => {

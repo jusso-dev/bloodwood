@@ -79,6 +79,7 @@ pub struct SmbSession {
 pub fn SmbSession.new() -> SmbSession { SmbSession {} }
 
 priv const MAX_IO: u64 = 1048576
+priv const MAX_WAITING: u64 = 8388608
 /// Policy files are small. This keeps one client from filling the disk with a single file.
 priv const MAX_FILE: u64 = 16777216
 
@@ -293,8 +294,8 @@ priv fn SmbSession.session_setup(mut s: SmbSession, mut c: Core, h: smb.Header, 
                 status = smb.OK
                 token = w.reply.clone()
                 let key: Vec<u8> = w.context.key.bytes.slice(0, 16)
-                done = .Some(Logon { id, account: w.account, viewer: dir.Viewer.new(c.dit.token_for(w.account), w.account), keys: smb.Keys.derive(s.dialect, key, chain) })
-                c.log("SMB sign-in by ${c.dit.dn(w.account)}")
+                done = .Some(Logon { id, account: w.account, viewer: w.viewer.clone(), keys: smb.Keys.derive(s.dialect, key, chain) })
+                c.log("SMB sign-in by ${w.viewer.name}")
             }
             .Err(r) => c.log("SMB sign-in refused with Kerberos error ${r.code}")
         }
@@ -543,9 +544,18 @@ priv fn SmbSession.read(mut s: SmbSession, m: Vec<u8>, i: u64) -> Reply needs { 
 
 /// Give bytes to a pipe's RPC session and keep what it answers.
 priv fn SmbSession.pipe_in(mut s: SmbSession, mut c: Core, i: u64, data: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    // A client that never reads its answers may not make the server keep them all.
+    if s.opens[i].waiting.len() > MAX_WAITING { return false }
     let .Some(p) = s.opens[i].pipe.clone() else { return false }
     let out: Vec<u8> = []
-    let ok = p.feed(mut c, data, mut out)
+    // In small pieces, because taking one message off the queue copies what is behind it.
+    let from: u64 = 0
+    let ok = true
+    while ok && from < data.len() {
+        let to = std.num.min(from + 4096, data.len())
+        ok = p.feed(mut c, data.view_of()[from..to], mut out)
+        from = to
+    }
     s.opens[i].pipe = .Some(p)
     s.opens[i].waiting.push_bytes(out)
     ok

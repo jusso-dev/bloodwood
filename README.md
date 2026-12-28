@@ -38,6 +38,7 @@ Everything here has been used by software that Bloodwood did not write.
 | Group Policy: create, edit, link, delete, filter and delegate policies | `samba-tool gpo` |
 | A member applying a policy | `samba-gpupdate` |
 | Member servers with a Netlogon secure channel (off by default) | Samba winbind |
+| Trust between two forests: sign-in, file access and group membership across it | MIT Kerberos, OpenLDAP, Samba |
 | DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
 | DNS updates signed with Kerberos | BIND `nsupdate -g` |
 
@@ -51,9 +52,10 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, restoring deleted objects, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 560 work and
-have tests, about 710 are partial, and **the rest are not started**. The large
-missing pieces are trusts, replication with Windows servers, NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
+with sources and an honest status for each. Of 6,342 items, about 590 work and
+have tests, about 720 are partial, and **the rest are not started**. The large
+missing pieces are trusts with Windows domains, replication with Windows servers,
+NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
 **No Windows computer has been tested yet.** The calls that Windows makes to join
 a domain are mostly here and work with Samba, but that is not proof.

@@ -14,20 +14,23 @@ check() { # name, command...
     if out=$("$@" 2>&1); then echo "ok    $name"; else echo "FAIL  $name"; echo "$out" | sed 's/^/      /' | tail -15; fails=$((fails + 1)); fi
 }
 
-forward() { # standard port, server port, udp?
-    socat "TCP4-LISTEN:$1,fork,reuseaddr" "TCP4:$HOST:$2" &
-    [ "$1" = "$2" ] || true
-    [ "${3:-}" = udp ] && socat -T5 "UDP4-LISTEN:$1,fork,reuseaddr" "UDP4:$HOST:$2" &
-}
-# Labs can run side by side with every port moved up (LAB_OFFSET in lab.sh).
-O=${BLOODWOOD_OFFSET:-0}
-for p in "389 10389 udp" "10389 10389 udp" "636 10636" "3268 13268" "13268 13268" "88 10088 udp" "10088 10088 udp" "464 10464 udp" "10464 10464 udp" "53 10053 udp" "445 10445" "135 10135" "10049 10049"; do
+# Put a lab on the standard ports of an address. Labs can run side by side with every port moved
+# up (LAB_OFFSET in lab.sh).
+forward_lab() { # address, offset
+    local at=$1 o=$2 p udp=
+    for p in "389 10389 udp" "10389 10389 udp" "636 10636" "3268 13268" "13268 13268" "88 10088 udp" "10088 10088 udp" "464 10464 udp" "10464 10464 udp" "53 10053 udp" "445 10445" "135 10135" "10049 10049"; do
+        # shellcheck disable=SC2086
+        set -- $p
+        # A port of the server keeps its own number here, because DNS gives it out.
+        [ "$1" -gt 10000 ] && set -- $(($1 + o)) "$2" "${3:-}"
+        socat "TCP4-LISTEN:$1,bind=$at,fork,reuseaddr,backlog=128" "TCP4:$HOST:$(($2 + o))" &
+        [ "${3:-}" = udp ] && udp="$udp $1:$(($2 + o))"
+    done
     # shellcheck disable=SC2086
-    set -- $p
-    # A port of the server keeps its own number here, because DNS gives it out.
-    [ "$1" -gt 10000 ] && set -- $(($1 + O)) "$2" "${3:-}"
-    forward "$1" $(($2 + O)) "${3:-}"
-done 2>/dev/null
+    python3 "$(dirname "${BASH_SOURCE[0]}")/forward_udp.py" "$at" "$HOST" $udp &
+}
+O=${BLOODWOOD_OFFSET:-0}
+forward_lab 127.0.0.1 "$O" 2>/dev/null
 sleep 1
 echo "nameserver 127.0.0.1" > /etc/resolv.conf
 hostname client1 2>/dev/null || true
@@ -40,8 +43,7 @@ cat > /etc/krb5.conf <<CONF
 CONF
 
 
-# Sign in, and never leave someone else's ticket behind when that fails. The forwarders drop a
-# packet now and then on a busy machine, so try more than once.
+# Sign in, and never leave someone else's ticket behind when that fails.
 as() { # user, password
     kdestroy -q 2>/dev/null
     for _ in 1 2 3; do echo "$2" | kinit "$1" > /dev/null 2>&1 && return 0; sleep 0.5; done

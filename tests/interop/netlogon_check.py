@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import struct
 import sys
+import time
 from Cryptodome.Cipher import AES
 from impacket.dcerpc.v5 import nrpc, transport
 from impacket.dcerpc.v5.dtypes import NULL
@@ -60,7 +61,16 @@ def pipe():
     t = transport.DCERPCTransportFactory(r"ncacn_np:%s[\pipe\netlogon]" % dc)
     t.set_credentials("", "", domain)
     t.set_kerberos(True, dc)
-    return t.get_dce_rpc()
+    d = t.get_dce_rpc()
+    # Opening hundreds of connections can outrun the port forwarder, which is not a refusal.
+    for left in range(5, -1, -1):
+        try:
+            d.connect()
+            return d
+        except OSError:
+            if not left:
+                raise
+            time.sleep(0.5)
 
 
 def check(name, ok, detail=""):
@@ -72,14 +82,13 @@ def check(name, ok, detail=""):
 def refused(call):
     try:
         call()
-    except Exception as e:  # any refusal will do: a status, a fault or a closed connection
-        return str(e)
+    except DCERPCException as e:  # a status, a fault or a rejected bind: an answer from the server
+        return str(e) or repr(e)
     return None
 
 
 def authenticate(challenge, key_of, flags=AES_FLAGS):
     d = pipe()
-    d.connect()
     d.bind(nrpc.MSRPC_UUID_NRPC)
     r = nrpc.hNetrServerReqChallenge(d, NULL, computer + "\x00", challenge)
     key = key_of(r["ServerChallenge"])
@@ -115,7 +124,6 @@ check("a call that is not sealed is refused", refused(lambda: nrpc.hNetrLogonGet
 
 def sealed(level):
     s = pipe()
-    s.connect()
     s.set_credentials(computer + "$", "", domain)
     s.set_auth_type(RPC_C_AUTHN_NETLOGON)
     s.set_auth_level(level)

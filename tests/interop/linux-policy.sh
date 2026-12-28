@@ -34,7 +34,7 @@ check "a member applies the policy with samba-gpupdate" bash -c "printf 'apply g
 # Security filtering: take Authenticated Users off the policy object and give ann full control.
 as administrator "$PASSWORD"
 DN="CN=$ID,CN=Policies,CN=System,DC=corp,DC=example,DC=test"; export DN
-python3 - "$DN" "$PASSWORD" <<'PY'
+cat > /tmp/restrict.py <<'PY'
 import sys
 from samba.auth import system_session
 from samba.credentials import Credentials, MUST_USE_KERBEROS
@@ -55,6 +55,7 @@ sd.dacl_add(a)
 m = ldb.Message(ldb.Dn(db, sys.argv[1])); m["sd"] = ldb.MessageElement(ndr_pack(sd), ldb.FLAG_MOD_REPLACE, "nTSecurityDescriptor")
 db.modify(m, controls=["sd_flags:1:4"])
 PY
+check "an administrator changes who the policy covers" bash -c "for _ in 1 2 3; do python3 /tmp/restrict.py '$DN' '$PASSWORD' && exit 0; sleep 1; done; exit 1"
 check "folder permissions follow a change to the policy object" bash -c "gpo aclcheck > /tmp/a; ! grep ERROR /tmp/a"
 as bob Blue-Gum-Leaf-88
 check "a user the policy no longer covers cannot read its files" bash -c "smb \"cd \\\"$P\\\"; cd \$ID; get GPT.INI /tmp/g3\" | grep -q ACCESS_DENIED; [ ! -s /tmp/g3 ]"

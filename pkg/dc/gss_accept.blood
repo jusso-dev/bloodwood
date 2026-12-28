@@ -3,7 +3,9 @@ namespace dc
 
 /// A signed-in GSS context and what to send back.
 pub struct Welcome {
+    /// 0 for someone from a trusted domain.
     pub account: u64
+    pub viewer: dir.Viewer
     /// Context flags the client asked for.
     pub flags: u32
     pub context: gss.Context
@@ -102,5 +104,5 @@ pub fn Core.greet(mut c: Core, token: [u8], class: str) -> Greeting needs { std.
     }
     if negotiated { reply = gss.encode_resp(if flags & gss.C_DCE_STYLE != 0 { 1 } else { 0 }, .Some(mech), reply, .None) }
     let context = gss.Context { key: own.clone() ?? a.key.clone(), acceptor_key: own.is_some(), is_acceptor: true, send_seq: mine, recv_seq: theirs }
-    .Accepted(Welcome { account: a.account, flags, context, reply, session: a.ticket.key.clone(), mechanisms, has_flags: a.auth.checksum.is_some() })
+    .Accepted(Welcome { account: a.account, viewer: a.viewer.clone(), flags, context, reply, session: a.ticket.key.clone(), mechanisms, has_flags: a.auth.checksum.is_some() })
 }

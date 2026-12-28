@@ -70,6 +70,8 @@ pub struct Loop {
 }
 
 priv const MAX_CONNS: u64 = 4000
+/// Far more than any answer, a full copy of a large directory included.
+priv const MAX_UNSENT: u64 = 268435456
 /// Idle seconds allowed (MaxConnIdleTime).
 priv const IDLE_NS: u64 = 900_000_000_000
 priv const SHAKE_NS: u64 = 15_000_000_000
@@ -269,6 +271,8 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
         if l.data.len() > 0 && !c.closing { l.process(mut c) }
         if !open { c.closing = true }
         alive = c.send()
+        // Whoever asks and does not read must not fill the memory.
+        if c.tx.len() - c.sent > MAX_UNSENT { alive = false }
         let done = c.sent >= c.tx.len()
         if alive && done && c.closing { alive = false }
         if alive && done {
@@ -414,29 +418,45 @@ priv fn Wire.close(move w: Wire, mut poller: std.sys.Poller) needs { std.sys.Net
     }
 }
 
+/// Bytes given to a service at once. Taking one message off the queue copies what is behind it, so
+/// a short queue keeps a flood of tiny messages from holding up everyone else.
+priv const PIECE: u64 = 4096
+
 /// Hand new bytes to the service this connection belongs to.
 priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random } {
+    let from: u64 = 0
+    while from < l.data.len() && !c.closing {
+        let to = std.num.min(from + PIECE, l.data.len())
+        let piece = l.data.view_range(from, to).to_vec()
+        l.process_piece(mut c, piece)
+        from = to
+        // What a client sent before TLS starts does not count after it.
+        if c.session is .Some(s) { if s.start_tls { return } }
+    }
+}
+
+priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Store, dc.Files, std.sys.Random } {
     let out: Vec<u8> = []
     if c.session is .Some(s) {
         let x = s.clone()
-        if !x.feed(mut l.core, l.data, mut out) { c.closing = true }
+        if !x.feed(mut l.core, data, mut out) { c.closing = true }
         c.session = .Some(x)
         c.tx.push_bytes(out)
         return
     }
     if std.mem.replace(mut c.smb, .None) is .Some(x) {
-        if !x.feed(mut l.core, l.data, mut out) { c.closing = true }
+        if !x.feed(mut l.core, data, mut out) { c.closing = true }
         c.smb = .Some(x)
         c.tx.push_bytes(out)
         return
     }
     if std.mem.replace(mut c.rpc, .None) is .Some(x) {
-        if !x.feed(mut l.core, l.data, mut out) { c.closing = true }
+        if !x.feed(mut l.core, data, mut out) { c.closing = true }
         c.rpc = .Some(x)
         c.tx.push_bytes(out)
         return
     }
-    c.rx.push_bytes(l.data)
+    c.rx.push_bytes(data)
     if c.kind is .Partner { return l.partner_reply(mut c) }
     // Kerberos puts a 4-byte length in front of each message on TCP, and DNS a 2-byte one.
     let head: u64 = if c.kind is .Dns { 2 } else { 4 }

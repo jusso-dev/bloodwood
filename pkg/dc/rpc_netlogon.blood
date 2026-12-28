@@ -181,28 +181,39 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
             w.wide_string(c.site())
             0
         }
-        // DsrEnumerateDomainTrusts: this domain is the whole forest.
+        // DsrEnumerateDomainTrusts: this domain, then its partners.
         40 => {
             let _ = r.optional_string()?
             let wanted = r.u32()?
+            // Name, DNS name, flags, type, attributes, SID and GUID.
+            let rows: Vec<(str, str, u32, u32, u32, sec.Sid, sec.Guid)> = []
+            let guid = if c.dit.get(c.dit.heads.domain) is .Some(o) { o.guid } else { sec.Guid { b: [0; 16] } }
             // Primary, tree root, in this forest and native mode.
-            let mine: u32 = 0x1d
-            let some = wanted & mine != 0
-            w.u32(if some { 1 } else { 0 })
-            w.pointer(some)
-            if some {
-                w.u32(1)
+            rows.push((c.dit.netbios_name(), c.dit.dns_domain(), 0x1d, 2, 0, c.dit.sid_realm().domain, guid))
+            for t in c.trusts() {
+                // 2: this domain trusts it. 32: it trusts this domain.
+                let flags: u32 = (if t.direction & TRUST_OUTGOING != 0 { 2 } else { 0 }) | (if t.direction & TRUST_INCOMING != 0 { 32 } else { 0 })
+                rows.push((t.flat.clone(), t.name.clone(), flags, t.kind.to_u32(), t.attributes.to_u32(), t.sid.clone(), sec.Guid { b: [0; 16] }))
+            }
+            rows.retain({ x => x.2 & wanted != 0 })
+            w.u32(rows.len().to_u32())
+            w.pointer(rows.len() > 0)
+            if rows.is_empty() { return 0 }
+            w.u32(rows.len().to_u32())
+            for x in rows {
                 w.pointer(true)
                 w.pointer(true)
-                w.u32(mine)
+                w.u32(x.2)
                 w.u32(0)
-                w.u32(2)
-                w.u32(0)
+                w.u32(x.3)
+                w.u32(x.4)
                 w.pointer(true)
-                if c.dit.get(c.dit.heads.domain) is .Some(o) { w.guid(o.guid) }
-                w.wide_string(c.dit.netbios_name())
-                w.wide_string(c.dit.dns_domain())
-                w.sid(c.dit.sid_realm().domain)
+                w.guid(x.6)
+            }
+            for x in rows {
+                w.wide_string(x.0)
+                w.wide_string(x.1)
+                w.sid(x.5)
             }
             0
         }

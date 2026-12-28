@@ -9,7 +9,7 @@ pub struct RpcKerberos {
     /// The authentication type and context number that the client uses in its trailers.
     pub kind: u8
     pub id: u32
-    pub account: u64
+    pub viewer: dir.Viewer
     /// Set until the client proves that it can read our reply: the ticket's own key.
     pub waiting: Option<crypt.Key>
     pub mechanisms: Vec<u8>
@@ -98,20 +98,20 @@ pub fn RpcSession.bind_kerberos(mut s: RpcSession, mut c: Core, t: rpc.Trailer) 
         .Accepted(w) => {
             let three = w.flags & gss.C_DCE_STYLE != 0
             s.shield = .Some(.Kerberos(RpcKerberos {
-                context: w.context.clone(), level: t.level, kind: t.kind, id: t.context, account: w.account, mechanisms: w.mechanisms.clone(),
+                context: w.context.clone(), level: t.level, kind: t.kind, id: t.context, viewer: w.viewer.clone(), mechanisms: w.mechanisms.clone(),
                 waiting: if three { .Some(w.session.clone()) } else { .None },
             }))
-            if !three { s.signed_in(mut c, w.account, w.context.key) }
+            if !three { s.signed_in(mut c, w.viewer, w.context.key) }
             .Some(w.reply.clone())
         }
     }
 }
 
-priv fn RpcSession.signed_in(mut s: RpcSession, mut c: Core, account: u64, key: crypt.Key) {
-    s.viewer = dir.Viewer.new(c.dit.token_for(account), account)
+priv fn RpcSession.signed_in(mut s: RpcSession, mut c: Core, viewer: dir.Viewer, key: crypt.Key) {
+    s.viewer = viewer.clone()
     s.key = key.bytes.clone()
     s.handles = []
-    c.log("RPC sign-in by ${c.dit.dn(account)}")
+    c.log("RPC sign-in by ${viewer.name}")
 }
 
 /// The client's own AP-REP, which shows that it read the number in ours.
@@ -139,6 +139,6 @@ pub fn RpcSession.third_step(mut s: RpcSession, mut c: Core, k: RpcKerberos, tok
         answer = gss.encode_resp(0, .None, [], ours)
     }
     s.shield = .Some(.Kerberos(n))
-    s.signed_in(mut c, k.account, k.context.key)
+    s.signed_in(mut c, k.viewer, k.context.key)
     .Some(answer)
 }

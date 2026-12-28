@@ -43,6 +43,7 @@ priv fn is_server_owned(attr: u32) -> bool {
         A_BAD_PASSWORD_TIME | A_LAST_LOGON | A_LAST_LOGON_TIMESTAMP | A_LOGON_COUNT | A_LAST_KNOWN_PARENT => true
         A_MSDS_LAST_KNOWN_RDN | A_MSDS_CREATOR_SID | A_SID_HISTORY | A_RID_AVAILABLE_POOL | A_RID_ALLOCATION_POOL => true
         A_RID_PREVIOUS_ALLOCATION_POOL | A_RID_USED_POOL | A_RID_NEXT_RID | A_IS_CRITICAL_SYSTEM_OBJECT => true
+        A_TRUST_AUTH_INCOMING | A_TRUST_AUTH_OUTGOING => true
         _ => false
     }
 }
@@ -496,7 +497,29 @@ priv fn Dit.check_special(d: Dit, o: Obj) fails { Fault } {
 }
 
 /// Change an object's attributes.
-pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) fails { Fault } {
+/// A group may list someone from a trusted domain by SID, as `<SID=S-1-5-21-...>`. They need an
+/// object here to stand for them, which the server makes (MS-ADTS section 3.1.1.5.2.3). If the
+/// caller turns out not to be allowed to change the group, the transaction takes it back out.
+priv fn Dit.welcome_foreigner(mut d: Dit, group: u64, value: str) needs { std.sys.Random } fails { Fault } {
+    if !fold(value).starts_with("<sid=") || !value.ends_with(">") { return }
+    let sid = sec.Sid.parse(value[5..value.len() - 1].clone()) catch { _ => return }
+    if d.by_sid(sid).is_some() { return }
+    let known = false
+    if d.child_named(d.heads.domain, "System") is .Some(system) {
+        for t in d.child_ids(system) {
+            if d.get(t) is .Some(o) { if !o.is_deleted() && o.first(A_SECURITY_IDENTIFIER) == .Some(sid.domain().b) { known = true } }
+        }
+    }
+    if !known { return }
+    let .Some(g) = d.get(group) else { return }
+    if (g.int(A_GROUP_TYPE) ?? 0) & GROUP_LOCAL == 0 { fail fault(UNWILLING, 0x2144, "Only a domain local group can hold members from another forest") }
+    let _ = d.add(Viewer.system(), "CN=${sid.text()},CN=ForeignSecurityPrincipals,${d.dn(d.heads.domain)}", [put("objectClass", "foreignSecurityPrincipal"), put_bytes("objectSid", sid.b)], How {})?
+}
+
+pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) needs { std.sys.Random } fails { Fault } {
+    for m in mods {
+        if !(m.kind is .Delete) && fold(m.attr) == "member" { for x in m.values { d.welcome_foreigner(id, bytes_text(x))? } }
+    }
     let o = d.edit(id)?
     let before = o.clone()
     if o.is_deleted() {

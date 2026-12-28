@@ -245,7 +245,7 @@ priv fn Core.issue(c: Core, body: krb.TicketBody, client: dir.Obj, service: dir.
 }
 
 /// The unsigned PAC buffers for an account (MS-KILE section 3.3.5.6.4).
-priv fn Core.pac_buffers(c: Core, o: dir.Obj, body: krb.TicketBody, with_local: bool) -> Vec<ndr.Buffer> {
+pub fn Core.pac_buffers(c: Core, o: dir.Obj, body: krb.TicketBody, with_local: bool) -> Vec<ndr.Buffer> {
     let d = c.dit
     let sid = o.sid() ?? sec.anonymous()
     let domain = sid.domain()
@@ -292,21 +292,24 @@ priv fn Core.grant(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, std
     let ap = krb.decode_ap_request(raw) catch { _ => fail deny(krb.E_GENERIC) }
     let .Some(tgt_id) = c.krbtgt() else { fail deny(krb.E_GENERIC) }
     if ap.ticket.sname.parts.len() != 2 || dir.fold(ap.ticket.sname.parts[0]) != "krbtgt" { fail deny(krb.E_NOT_US) }
+    if dir.fold(ap.ticket.realm) != c.dit.dns_domain() { return c.grant_visitor(q, ap)? }
     let tgt = c.open_ticket(tgt_id, ap.ticket) catch { Refused { code } => fail deny(code) }
     if tgt.end < now && q.options & krb.O_RENEW == 0 { fail deny(krb.E_TKT_EXPIRED) }
     let auth = c.open_authenticator(tgt, ap.authenticator, krb.U_TGS_REQ_AUTH) catch { Refused { code } => fail deny(code) }
-    // The authenticator's checksum binds the request body to the ticket.
-    let .Some(sum) = auth.checksum else { fail deny(krb.E_INAPP_CKSUM) }
-    if (crypt.checksum_type(tgt.key.etype) ?? 0) != sum.kind { fail deny(krb.E_SUMTYPE_NOSUPP) }
-    crypt.verify_checksum(tgt.key, krb.U_TGS_REQ_CHECKSUM, q.body, sum.data) catch { _ => fail deny(krb.E_MODIFIED) }
+    check_request(q, tgt.key, auth)?
     let .Some(caller_id) = c.ticket_account(tgt, ap.ticket, tgt_id) else { fail deny(krb.E_TGT_REVOKED) }
     let caller: dir.Obj = c.dit.edit(caller_id) catch { _ => fail deny(krb.E_TGT_REVOKED) }
     if c.dit.sign_in_refusal(caller, false) is .Some(r) { fail refusal_error(r) }
 
     let .Some(sname) = q.sname else { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
     let is_tgt = dir.fold(sname.parts[0]) == "krbtgt"
-    if is_tgt && sname.parts.len() == 2 && std.text.upper(sname.parts[1]) != realm { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
-    let .Some(service_id) = c.find_service(sname) else { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
+    let elsewhere = is_tgt && sname.parts.len() == 2 && std.text.upper(sname.parts[1]) != realm
+    let found: Option<u64> = if elsewhere { .None } else { c.find_service(sname) }
+    let .Some(service_id) = found else {
+        // The service may be in a forest that trusts this one.
+        let .Some(t) = c.partner_for(sname) else { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
+        return c.grant_referral(q, tgt, auth, caller, t)?
+    }
     let service: dir.Obj = c.dit.edit(service_id) catch { _ => fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
     if (service.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & dir.UAC_DISABLED != 0 && service_id != tgt_id { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
 
@@ -379,16 +382,83 @@ priv fn Core.grant(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, std
     let body = krb.TicketBody { flags, key: new_key(st)?, crealm: tgt.crealm.clone(), cname: cname.clone(), transited: tgt.transited.clone(), auth_time, start, end, renew_till }
     let ticket = c.issue(body, subject, service, tk, served, is_tgt, true)?
     if q.options & krb.O_ENC_TKT_IN_SKEY != 0 { ticket.sealed.kvno = .None }
+    c.reply_to(q, tgt, auth, body, ticket)?
+}
+
+/// Check that a request was made by the holder of the ticket in it: the authenticator's checksum
+/// binds the request body to the ticket.
+priv fn check_request(q: krb.KdcRequest, key: crypt.Key, auth: krb.Authenticator) fails { Deny } {
+    let .Some(sum) = auth.checksum else { fail deny(krb.E_INAPP_CKSUM) }
+    if (crypt.checksum_type(key.etype) ?? 0) != sum.kind { fail deny(krb.E_SUMTYPE_NOSUPP) }
+    crypt.verify_checksum(key, krb.U_TGS_REQ_CHECKSUM, q.body, sum.data) catch { _ => fail deny(krb.E_MODIFIED) }
+}
+
+/// Wrap a finished ticket in a reply that only the client can open.
+priv fn Core.reply_to(mut c: Core, q: krb.KdcRequest, tgt: krb.TicketBody, auth: krb.Authenticator, body: krb.TicketBody, ticket: krb.Ticket) -> Vec<u8> needs { std.sys.Random } fails { Deny } {
     let reply = krb.ReplyBody {
-        kind: krb.TGS_REP, key: body.key.clone(), nonce: q.nonce, flags, auth_time, start, end, renew_till, srealm: realm.clone(), sname: served.clone(),
+        kind: krb.TGS_REP, key: body.key.clone(), nonce: q.nonce, flags: body.flags, auth_time: body.auth_time, start: body.start, end: body.end, renew_till: body.renew_till,
+        srealm: c.dit.realm(), sname: ticket.sname.clone(),
     }
     let sealed = if auth.subkey is .Some(k) {
         seal(k.clone(), krb.U_TGS_REP_SUBKEY, krb.encode_reply_body(reply), .None)?
     } else {
         seal(tgt.key, krb.U_TGS_REP_SESSION, krb.encode_reply_body(reply), .None)?
     }
-    c.log("ticket for '${cname.text()}' to '${served.text()}'")
-    krb.encode_kdc_reply(krb.TGS_REP, [], tgt.crealm, cname, ticket, sealed)
+    c.log("ticket for '${body.cname.text()}' of ${tgt.crealm} to '${ticket.sname.text()}'")
+    krb.encode_kdc_reply(krb.TGS_REP, [], tgt.crealm, body.cname, ticket, sealed)
+}
+
+/// Whether a request asks for more than a plain ticket. Delegation and renewal stay inside a forest.
+priv fn is_special(q: krb.KdcRequest) -> bool {
+    krb.find_typed(q.padata, krb.PA_FOR_USER).is_some() || q.options & (krb.O_CNAME_IN_ADDL_TKT | krb.O_ENC_TKT_IN_SKEY | krb.O_RENEW | krb.O_VALIDATE | krb.F_POSTDATED | krb.F_MAY_POSTDATE) != 0
+}
+
+/// Send one of our users on to a forest that trusts this one.
+priv fn Core.grant_referral(mut c: Core, q: krb.KdcRequest, tgt: krb.TicketBody, auth: krb.Authenticator, caller: dir.Obj, t: Trust) -> Vec<u8> needs { std.sys.Random } fails { Deny } {
+    if is_special(q) { fail deny(krb.E_BADOPTION) }
+    let .Some(st) = c.session_type(q.etypes, [crypt.AES256_SHA1, crypt.AES128_SHA1]) else { fail deny(krb.E_ETYPE_NOSUPP) }
+    let now = c.dit.now
+    let end = std.num.min(tgt.end, now + c.config.service_life)
+    if q.till > 0 { end = std.num.min(end, q.till) }
+    if end <= now { fail deny(krb.E_NEVER_VALID) }
+    let flags = tgt.flags & (krb.F_FORWARDABLE | krb.F_PROXIABLE | krb.F_PRE_AUTHENT)
+    let body = krb.TicketBody { flags, key: new_key(st)?, crealm: tgt.crealm.clone(), cname: tgt.cname.clone(), auth_time: tgt.auth_time, start: now, end, renew_till: .None }
+    let ticket = c.refer(t, body, caller) catch { Refused { code } => fail deny(code) }
+    c.reply_to(q, tgt, auth, body, ticket)?
+}
+
+/// Give a user of a trusted forest a ticket to a service here.
+priv fn Core.grant_visitor(mut c: Core, q: krb.KdcRequest, ap: krb.ApRequest) -> Vec<u8> needs { std.sys.Random } fails { Deny } {
+    let (tgt, key, t) = c.open_referral(ap.ticket) catch { Refused { code } => fail deny(code) }
+    let auth = c.open_authenticator(tgt, ap.authenticator, krb.U_TGS_REQ_AUTH) catch { Refused { code } => fail deny(code) }
+    check_request(q, tgt.key, auth)?
+    if is_special(q) { fail deny(krb.E_BADOPTION) }
+    let who = c.referred_user(tgt, key, t) catch { Refused { code } => fail deny(code) }
+    let .Some(sname) = q.sname else { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
+    // Visitors get tickets to services. The KDC's own names would let them act as if they lived here.
+    if dir.fold(sname.parts[0]) is "krbtgt" | "kadmin" { fail deny(krb.E_POLICY) }
+    let .Some(id) = c.find_service(sname) else { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
+    let service: dir.Obj = c.dit.edit(id) catch { _ => fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
+    if c.krbtgt() == .Some(id) || (service.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & dir.UAC_DISABLED != 0 { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
+    let types = c.service_types(service)
+    let .Some(tk) = first_key(service, types) else { fail deny(krb.E_ETYPE_NOSUPP) }
+    let .Some(st) = c.session_type(q.etypes, types) else { fail deny(krb.E_ETYPE_NOSUPP) }
+    let now = c.dit.now
+    let end = std.num.min(tgt.end, now + c.config.service_life)
+    if q.till > 0 { end = std.num.min(end, q.till) }
+    if end <= now { fail deny(krb.E_NEVER_VALID) }
+    let flags = tgt.flags & krb.F_PRE_AUTHENT
+    if q.options & krb.F_FORWARDABLE != 0 { flags = flags | (tgt.flags & krb.F_FORWARDABLE) }
+    let body = krb.TicketBody { flags, key: new_key(st)?, crealm: tgt.crealm.clone(), cname: tgt.cname.clone(), auth_time: tgt.auth_time, start: now, end, renew_till: .None }
+    let .Some(krbtgt_id) = c.krbtgt() else { fail deny(krb.E_GENERIC) }
+    let .Some(krbtgt) = c.dit.get(krbtgt_id) else { fail deny(krb.E_GENERIC) }
+    let .Some(own) = account_key(krbtgt, crypt.AES256_SHA1, .None) else { fail deny(krb.E_GENERIC) }
+    let b = body.clone()
+    b.auth_data = krb.pac_auth_data([0])
+    let pac = ndr.sign(c.visitor_buffers(who, body, t), tk.0, own.0, .Some(krb.encode_ticket_body(b))) catch { _ => fail deny(krb.E_GENERIC) }
+    b.auth_data = krb.pac_auth_data(pac)
+    let ticket = krb.Ticket { realm: c.dit.realm(), sname: sname.clone(), sealed: seal(tk.0, krb.U_TICKET, krb.encode_ticket_body(b), .Some(tk.1))? }
+    c.reply_to(q, tgt, auth, body, ticket)?
 }
 
 /// S4U2Self: a service asks for a ticket to itself in a user's name (MS-SFU section 3.2.5.1).
@@ -469,6 +539,7 @@ priv const PW_DENIED: u16 = 5
 
 priv fn Core.kpasswd_change(mut c: Core, a: Accepted, version: u64, message: [u8]) -> (u16, str) needs { Store, std.sys.Random } {
     let bad: (u16, str) = (PW_MALFORMED, "The request is not valid")
+    if a.account == 0 { return (PW_DENIED, "Change this password in your own domain") }
     let sealed = krb.decode_priv(message) catch { _ => return bad }
     let plain = crypt.decrypt(a.key, krb.U_PRIV, sealed.cipher) catch { _ => return bad }
     let body = krb.decode_priv_body(plain) catch { _ => return bad }

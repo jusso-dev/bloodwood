@@ -497,7 +497,9 @@ priv fn Session.welcome(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mu
                 return .None
             }
             s.context = .Some(w.context.clone())
-            s.sign_in(c, w.account)
+            s.viewer = w.viewer.clone()
+            s.who = w.viewer.name.clone()
+            s.bound = true
             .Some(w.clone())
         }
     }
@@ -537,6 +539,7 @@ priv fn Session.extended(mut s: Session, mut c: Core, id: i64, oid: str, value: 
         // Who am I? (RFC 4532)
         "1.3.6.1.4.1.4203.1.11.3" => {
             let name: str = ""
+            if s.viewer.account == 0 && s.bound && !s.viewer.name.is_empty() { name = "u:${s.viewer.name}" }
             if c.dit.get(s.viewer.account) is .Some(o) { name = "u:${c.dit.netbios_name()}\\${o.text(dir.A_SAM_ACCOUNT_NAME)}" }
             out.push_bytes(ldap.encode_extended(id, ldap.Outcome {}, "", .Some(dir.text_bytes(name))))
         }

@@ -159,6 +159,23 @@ pub fn Dit.token_for(d: Dit, id: u64) -> sec.Token {
     sec.Token { sids }
 }
 
+/// The token of someone from a trusted domain, from the SIDs that their own domain vouched for.
+pub fn Dit.foreign_token(d: Dit, theirs: Vec<sec.Sid>) -> sec.Token {
+    let sids: Vec<sec.Sid> = theirs.clone()
+    for s in theirs {
+        // An object in ForeignSecurityPrincipals stands for them in groups here.
+        let .Some(id) = d.by_sid(s) else { continue }
+        for g in d.groups_of(id) {
+            if d.get(g) is .Some(o) { if o.sid() is .Some(gs) { if is_security_group(o) && !sids.contains(gs) { sids.push(gs) } } }
+        }
+    }
+    sids.push(sec.everyone())
+    sids.push(sec.authenticated_users())
+    sids.push(sec.this_organization())
+    d.add_well_known_groups(mut sids)
+    sec.Token { sids }
+}
+
 /// The token of a client that has not authenticated.
 pub fn Dit.anonymous_token(d: Dit) -> sec.Token {
     let sids: Vec<sec.Sid> = [sec.anonymous()]

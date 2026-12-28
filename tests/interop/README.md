@@ -13,6 +13,7 @@ settings, and no real domain is involved.
 | `linux-smb.sh` | Container | Samba `smbclient`, `rpcclient` and `net rpc`, Impacket |
 | `linux-rpc.sh` | Container | Samba `rpcclient` and Impacket over TCP |
 | `linux-policy.sh` | Container | `samba-tool gpo`, `samba-gpupdate`, `smbclient` |
+| `trust.sh`, `linux-trust.sh` | Both | Two forests, MIT Kerberos, OpenLDAP, Samba |
 | `linux-winbind.sh` | Container | Samba `net ads join` and winbind, Impacket |
 
 ```sh

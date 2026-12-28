@@ -1,0 +1,308 @@
+/// Trusts with other forests (MS-ADTS section 6.1.6, MS-KILE section 3.3.5.7).
+///
+/// A trust is a shared password. The KDC of a user's forest seals a referral ticket with a key made
+/// from it, and the KDC of the other forest opens that ticket and issues one for its own service.
+/// Nothing else crosses: neither side learns the other's secrets.
+namespace dc
+
+/// The partner's users may come here.
+pub const TRUST_OUTGOING: i64 = 2
+/// Our users may go to the partner.
+pub const TRUST_INCOMING: i64 = 1
+/// A trust between whole forests, which is the only kind made here.
+priv const FOREST_TRANSITIVE: i64 = 8
+
+pub struct Trust {
+    pub id: u64
+    /// The partner's DNS name in lower case, and its NetBIOS name.
+    pub name: str
+    pub flat: str
+    pub sid: sec.Sid
+    pub direction: i64
+    pub kind: i64
+    pub attributes: i64
+    /// The passwords in use, newest first.
+    pub incoming: Vec<str>
+    pub outgoing: Vec<str>
+}
+
+/// Read the current and previous passwords (MS-ADTS section 6.1.6.9.1).
+priv fn read_secrets(b: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    if b.len() < 12 { return out }
+    for start in [sec.le32(b, 4).to_u64(), sec.le32(b, 8).to_u64()] {
+        // Each entry: the time it was set, its type, its length and the bytes. Type 2 is a password.
+        if start < 12 || start + 16 > b.len() || sec.le32(b, start + 8) != 2 { continue }
+        let n = sec.le32(b, start + 12).to_u64()
+        if n > b.len() - start - 16 { continue }
+        let p = ndr.from_utf16(b.slice(start + 16, start + 16 + n))
+        if !p.is_empty() && !out.contains(p) { out.push(p) }
+    }
+    out
+}
+
+priv fn secret_entry(now: i64, p: str) -> Vec<u8> {
+    let e: Vec<u8> = []
+    let t = crypt.utf16le(p)
+    e.push_u64_le(dir.filetime(now).to_u64())
+    e.push_u32_le(2)
+    e.push_u32_le(t.len().to_u32())
+    e.push_bytes(t)
+    while e.len() % 4 != 0 { e.push(0) }
+    e
+}
+
+pub fn write_secrets(now: i64, current: str, previous: str) -> Vec<u8> {
+    let a: Vec<u8> = secret_entry(now, current)
+    let b: Vec<u8> = secret_entry(now, previous)
+    let out: Vec<u8> = []
+    out.push_u32_le(1)
+    out.push_u32_le(12)
+    out.push_u32_le((12 + a.len()).to_u32())
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out
+}
+
+pub fn Core.trusts(c: Core) -> Vec<Trust> {
+    let out: Vec<Trust> = []
+    let .Some(system) = c.dit.child_named(c.dit.heads.domain, "System") else { return out }
+    for id in c.dit.child_ids(system) {
+        let .Some(o) = c.dit.get(id) else { continue }
+        if o.is_deleted() || !c.dit.is_a(o, "trustedDomain") { continue }
+        let sid = sec.Sid.from_bytes(o.first(dir.A_SECURITY_IDENTIFIER) ?? []) catch { _ => continue }
+        out.push(Trust {
+            id, name: dir.fold(o.text(dir.A_TRUST_PARTNER)), flat: o.text(dir.A_FLAT_NAME), sid,
+            direction: o.int(dir.A_TRUST_DIRECTION) ?? 0, kind: o.int(dir.A_TRUST_TYPE) ?? 0, attributes: o.int(dir.A_TRUST_ATTRIBUTES) ?? 0,
+            incoming: read_secrets(o.first(dir.A_TRUST_AUTH_INCOMING) ?? []), outgoing: read_secrets(o.first(dir.A_TRUST_AUTH_OUTGOING) ?? []),
+        })
+    }
+    out
+}
+
+/// The trust with a domain, by its DNS or NetBIOS name, in one direction or 0 for either.
+pub fn Core.trust_with(c: Core, name: str, direction: i64) -> Option<Trust> {
+    let n = dir.fold(name)
+    for t in c.trusts() {
+        if (t.name == n || dir.fold(t.flat) == n) && (direction == 0 || t.direction & direction != 0) { return .Some(t.clone()) }
+    }
+    .None
+}
+
+/// The key that seals tickets from one realm to another. The salt names both (MS-KILE section 3.1.1.2).
+pub fn trust_key(password: str, from: str, to: str, etype: i32) -> Option<crypt.Key> {
+    if !(etype is 17 | 18) { return .None }
+    let salt = dir.text_bytes("${std.text.upper(from)}krbtgt${std.text.upper(to)}")
+    .Some(crypt.string_to_key(etype, password, salt, 0) catch { _ => return .None })
+}
+
+/// The partner whose forest holds a service, going by the host in its name.
+pub fn Core.partner_for(c: Core, sname: krb.Name) -> Option<Trust> {
+    if sname.parts.len() < 2 { return .None }
+    let host = dir.fold(sname.parts[1].split(":")[0])
+    let asks_tgt = dir.fold(sname.parts[0]) == "krbtgt"
+    for t in c.trusts() {
+        if t.direction & TRUST_INCOMING == 0 || t.incoming.is_empty() { continue }
+        if host == t.name || (!asks_tgt && host.ends_with(".${t.name}")) { return .Some(t.clone()) }
+    }
+    .None
+}
+
+/// A referral: a ticket for the partner's KDC, sealed with the trust's key.
+pub fn Core.refer(c: Core, t: Trust, body: krb.TicketBody, client: dir.Obj) -> krb.Ticket needs { std.sys.Random } fails { Refused } {
+    let bad = Refused { code: krb.E_GENERIC }
+    let ours = c.dit.realm()
+    let .Some(key) = trust_key(t.incoming[0], ours, t.name, crypt.AES256_SHA1) else { fail bad }
+    let .Some(tgt_id) = c.krbtgt() else { fail bad }
+    let .Some(tgt) = c.dit.get(tgt_id) else { fail bad }
+    let .Some(own) = account_key(tgt, crypt.AES256_SHA1, .None) else { fail bad }
+    let b = body.clone()
+    let pac = ndr.sign(c.pac_buffers(client, body, false), key, own.0, .None) catch { _ => fail bad }
+    b.auth_data = krb.pac_auth_data(pac)
+    let conf = std.sys.Random.bytes(16) catch { _ => fail bad }
+    let cipher = crypt.encrypt(key, krb.U_TICKET, conf, krb.encode_ticket_body(b)) catch { _ => fail bad }
+    krb.Ticket { realm: ours, sname: krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", std.text.upper(t.name)] }, sealed: krb.Sealed { etype: key.etype, cipher } }
+}
+
+/// Someone from a partner forest.
+pub struct Visitor {
+    pub trust: Trust
+    pub logon: ndr.Logon
+}
+
+/// Open a referral ticket from a partner's KDC.
+pub fn Core.open_referral(c: Core, t: krb.Ticket) -> (krb.TicketBody, crypt.Key, Trust) fails { Refused } {
+    let .Some(trust) = c.trust_with(t.realm, TRUST_OUTGOING) else { fail Refused { code: krb.E_POLICY } }
+    if t.sname.parts.len() != 2 || dir.fold(t.sname.parts[1]) != c.dit.dns_domain() { fail Refused { code: krb.E_NOT_US } }
+    for p in trust.outgoing {
+        let .Some(key) = trust_key(p, trust.name, c.dit.dns_domain(), t.sealed.etype) else { continue }
+        let plain = crypt.decrypt(key, krb.U_TICKET, t.sealed.cipher) catch { _ => continue }
+        let body = krb.decode_ticket_body(plain) catch { _ => fail Refused { code: krb.E_MODIFIED } }
+        let now = c.dit.now
+        if body.flags & krb.F_INVALID != 0 || body.start > now + c.config.max_skew { fail Refused { code: krb.E_TKT_NYV } }
+        if body.end + c.config.max_skew < now { fail Refused { code: krb.E_TKT_EXPIRED } }
+        // The partner speaks for its own users only, not for those of a forest it trusts.
+        if dir.fold(body.crealm) != trust.name { fail Refused { code: krb.E_POLICY } }
+        return (body, key, trust)
+    }
+    fail Refused { code: krb.E_BAD_INTEGRITY }
+}
+
+/// Take out every SID that the partner has no say over (MS-PAC section 4.1.2.2). What is left is
+/// about its own domain, and S-1-18-1, which says how the user proved who they are.
+priv fn filter_sids(t: Trust, l: ndr.Logon) -> Option<ndr.Logon> {
+    if l.domain_sid != t.sid { return .None }
+    let out = l.clone()
+    let proof = sec.Sid.from_parts(18, [1])
+    out.extra_sids.retain({ s => s == proof || (s.b.len() == t.sid.b.len() + 4 && s.domain() == t.sid) })
+    out.resource_groups = []
+    out.resource_domain = .None
+    out.domain = t.flat.clone()
+    .Some(out)
+}
+
+/// Read the user out of the PAC in a referral, which the trust's key has signed.
+pub fn Core.referred_user(c: Core, body: krb.TicketBody, key: crypt.Key, t: Trust) -> ndr.Logon fails { Refused } {
+    let _ = c
+    let bad = Refused { code: krb.E_TGT_REVOKED }
+    let .Some(p) = krb.find_pac(body.auth_data) else { fail bad }
+    let list = ndr.verify(p, key, .None, .None) catch { _ => fail bad }
+    user_in(list, body, t)?
+}
+
+priv fn user_in(list: Vec<ndr.Buffer>, body: krb.TicketBody, t: Trust) -> ndr.Logon fails { Refused } {
+    let bad = Refused { code: krb.E_TGT_REVOKED }
+    // This buffer ties the PAC to the name and sign-in time in the ticket.
+    if ndr.find(list, ndr.CLIENT_INFO) != .Some(ndr.client_info(dir.filetime(body.auth_time), body.cname.text())) { fail bad }
+    let raw = ndr.Logon.decode(ndr.find(list, ndr.LOGON_INFO) ?? []) catch { _ => fail bad }
+    let .Some(l) = filter_sids(t, raw) else { fail Refused { code: krb.E_POLICY } }
+    l
+}
+
+/// The SIDs that a visitor brings.
+priv fn visitor_sids(l: ndr.Logon) -> Vec<sec.Sid> {
+    let out: Vec<sec.Sid> = [l.domain_sid.child(l.user_rid)]
+    for g in l.groups { out.push(l.domain_sid.child(g)) }
+    for s in l.extra_sids { out.push(s.clone()) }
+    out
+}
+
+/// The access token of a visitor: their own SIDs, and the groups here that list any of them.
+pub fn Core.visitor_viewer(c: Core, l: ndr.Logon) -> dir.Viewer {
+    let v = dir.Viewer.new(c.dit.foreign_token(visitor_sids(l)), 0)
+    v.name = "${l.domain}\\${l.account}"
+    v
+}
+
+/// PAC buffers for a visitor's ticket to a service here.
+pub fn Core.visitor_buffers(c: Core, l: ndr.Logon, body: krb.TicketBody, t: Trust) -> Vec<ndr.Buffer> {
+    let n = l.clone()
+    let here = c.dit.sid_realm().domain
+    for s in c.dit.foreign_token(visitor_sids(l)).sids {
+        if s.b.len() == here.b.len() + 4 && s.domain() == here { n.resource_groups.push(s.rid()) }
+    }
+    n.resource_domain = .Some(here)
+    [
+        ndr.Buffer { kind: ndr.LOGON_INFO, data: n.encode() },
+        ndr.Buffer { kind: ndr.CLIENT_INFO, data: ndr.client_info(dir.filetime(body.auth_time), body.cname.text()) },
+        ndr.Buffer { kind: ndr.UPN_DNS_INFO, data: ndr.upn_dns_info("${l.account}@${t.name}", std.text.upper(t.name), false, l.account, l.domain_sid.child(l.user_rid)) },
+    ]
+}
+
+/// The visitor a service ticket belongs to. This server's own KDC signed `list`, after filtering.
+pub fn Core.visitor_from(c: Core, body: krb.TicketBody, list: Vec<ndr.Buffer>) -> Option<dir.Viewer> {
+    // Without the trust, tickets issued under it stop working at once.
+    let .Some(t) = c.trust_with(body.crealm, TRUST_OUTGOING) else { return .None }
+    let l = user_in(list, body, t) catch { _ => return .None }
+    .Some(c.visitor_viewer(l))
+}
+
+/// What the `trust` command asks for.
+pub struct TrustRequest {
+    pub verb: str
+    pub name: str
+    pub flat: str = ""
+    pub sid: str = ""
+    pub direction: i64 = 3
+    pub password: str = ""
+}
+
+pub fn TrustRequest.encode(t: TrustRequest) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for s in [t.verb.clone(), t.name.clone(), t.flat.clone(), t.sid.clone(), "${t.direction}", t.password.clone()] {
+        out.push_u32_le(s.len().to_u32())
+        out.push_str(s)
+    }
+    out
+}
+
+pub fn TrustRequest.decode(b: [u8]) -> TrustRequest fails { dir.Corrupt } {
+    let c = dir.Cursor { d: b, at: 0 }
+    let verb = c.text()?
+    let name = c.text()?
+    let flat = c.text()?
+    let sid = c.text()?
+    let direction = dir.parse_i64(dir.text_bytes(c.text()?)) ?? 0
+    TrustRequest { verb, name, flat, sid, direction, password: c.text()? }
+}
+
+priv fn wrong(text: str) -> dir.Fault { dir.fault(dir.UNWILLING, 0x57, text) }
+
+/// Make, change, remove or list trusts.
+pub fn Core.manage_trust(mut c: Core, r: TrustRequest) -> str needs { Store, std.sys.Random } fails { dir.Fault } {
+    if r.verb == "list" {
+        let out = "this domain\t${c.dit.dns_domain()}\t${c.dit.netbios_name()}\t${c.dit.sid_realm().domain.text()}\n"
+        for t in c.trusts() {
+            let way = match t.direction { 1 => "incoming", 2 => "outgoing", 3 => "two-way", _ => "off" }
+            out.push("trust\t${t.name}\t${t.flat}\t${t.sid.text()}\t$way\n")
+        }
+        return out
+    }
+    let name = dir.fold(r.name)
+    let existing = c.trust_with(name, 0)
+    if r.verb == "delete" {
+        let .Some(t) = existing else { fail wrong("There is no trust with '$name'") }
+        c.dit.begin()
+        let done = try c.dit.delete(dir.Viewer.system(), t.id, dir.How {})
+        c.finish(done.is_ok())?
+        if done is .Err(f) { fail f.clone() }
+        c.log("the trust with ${t.name} was removed")
+        return ""
+    }
+    if r.password.len() < 14 { fail wrong("A trust password needs at least 14 characters. Both sides use the same one") }
+    if r.verb == "password" {
+        let .Some(t) = existing else { fail wrong("There is no trust with '$name'") }
+        let mods: Vec<dir.Mod> = []
+        // The old password keeps working, so the two sides need not change at the same moment.
+        if t.incoming.len() > 0 { mods.push(dir.Mod { kind: .Replace, attr: "trustAuthIncoming", values: [write_secrets(c.dit.now, r.password, t.incoming[0])] }) }
+        if t.outgoing.len() > 0 { mods.push(dir.Mod { kind: .Replace, attr: "trustAuthOutgoing", values: [write_secrets(c.dit.now, r.password, t.outgoing[0])] }) }
+        c.dit.begin()
+        let done = try c.dit.modify(dir.Viewer.system(), t.id, mods, dir.How {})
+        c.finish(done.is_ok())?
+        if done is .Err(f) { fail f.clone() }
+        c.log("the password of the trust with ${t.name} was changed")
+        return ""
+    }
+    if r.verb != "add" { fail wrong("Unknown trust command") }
+    let sid = sec.Sid.parse(r.sid) catch { _ => fail wrong("'${r.sid}' is not a SID") }
+    let mine = c.dit.sid_realm().domain
+    if existing.is_some() || c.trust_with(r.flat, 0).is_some() { fail wrong("There is already a trust with that name") }
+    if name == c.dit.dns_domain() || sid == mine || dir.fold(r.flat) == dir.fold(c.dit.netbios_name()) { fail wrong("A domain cannot trust itself, or one with the same name or SID") }
+    // A partner inside our own name, or around it, would make it unclear who owns a host.
+    if name.ends_with(".${c.dit.dns_domain()}") || c.dit.dns_domain().ends_with(".$name") { fail wrong("The two names overlap") }
+    if !name.contains(".") || sid.b.len() != mine.b.len() || r.flat.is_empty() || !(r.direction is 1 | 2 | 3) { fail wrong("Give the partner's DNS name, NetBIOS name, domain SID and direction") }
+    let attrs: Vec<dir.Mod> = [
+        dir.put("objectClass", "trustedDomain"), dir.put("trustPartner", name), dir.put("flatName", std.text.upper(r.flat)),
+        dir.put_bytes("securityIdentifier", sid.b), dir.put("trustDirection", "${r.direction}"), dir.put("trustType", "2"),
+        dir.put("trustAttributes", "$FOREST_TRANSITIVE"), dir.put("msDS-SupportedEncryptionTypes", "24"),
+    ]
+    let secret = write_secrets(c.dit.now, r.password, "")
+    if r.direction & TRUST_INCOMING != 0 { attrs.push(dir.put_bytes("trustAuthIncoming", secret)) }
+    if r.direction & TRUST_OUTGOING != 0 { attrs.push(dir.put_bytes("trustAuthOutgoing", secret)) }
+    c.dit.begin()
+    let made = try c.dit.add(dir.Viewer.system(), "CN=$name,CN=System,${c.dit.dn(c.dit.heads.domain)}", attrs, dir.How {})
+    c.finish(made.is_ok())?
+    if made is .Err(f) { fail f.clone() }
+    c.log("a trust with $name was made")
+    ""
+}

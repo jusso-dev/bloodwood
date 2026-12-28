@@ -130,12 +130,24 @@ SYSVOL has one owner, the PDC emulator. The other servers send it a list of thei
 files with hashes, and it answers with what to change. They refuse writes
 themselves, because the next copy would undo them.
 
+## Trusts (`pkg/dc/trust.blood`)
+
+A trust is one password that both forests know. The KDC in a user's forest seals a
+referral with a key made from it. The other KDC opens the referral, drops every SID
+that the partner has no say over, adds the local groups that list the user, and
+issues a ticket for its own service. Neither side learns the other's secrets.
+
+Only the direct partner's own users are accepted. Visitors never get a ticket for the
+KDC itself, and delegation stops at the border. A test plays a dishonest partner that
+claims to be an administrator, a user of this domain and a user of a third one, and
+checks that every claim is dropped or refused.
+
 ## Growing to cover the roadmap
 
 | Area | Where it goes |
 |---|---|
 | Replication with Windows servers | MS-DRSR over RPC, feeding the merge that exists now. |
-| Trusts | Accounts and referrals in `dc`, using keys kept in `dir`. |
+| Trusts with Windows | Creating them over LSA, and chains of trust through several domains. |
 | AD LDS | The same `dir` package without the account rules. |
 | AD CS, AD FS and AD RMS | Separate programs that use `dir` through LDAP. |
 

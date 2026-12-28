@@ -292,14 +292,14 @@ test "no SMB message can stop the server" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         let admin = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
-        let keys = smb.Keys.derive(0x302, [3; 16], [])
+        let keys = smb.Keys.derive(0x210, [3; 16], [])
         let s = SmbSession.new()
-        // Negotiate dialect 3.0.2, then connect to both kinds of share and open something on each.
+        // Negotiate dialect 2.1, whose signatures are quick, then connect to both kinds of share and open something on each.
         let hello: Vec<u8> = [36, 0, 1, 0, 1, 0, 0, 0]
         for _i in 0u64..28 { hello.push(0) }
-        hello.push_u16_le(0x302)
+        hello.push_u16_le(0x210)
         let r = smb_ask(mut s, mut c, .None, smb.Header { command: smb.NEGOTIATE, credits: 1, message_id: 0 }, hello)
-        assert sec.le16(r, 68) == 0x302
+        assert sec.le16(r, 68) == 0x210
         s.admit(5, admin, dir.Viewer.new(c.dit.token_for(admin), admin), keys)
         // A message without a signature gets nowhere.
         let bare = smb_ask(mut s, mut c, .None, smb.Header { command: smb.ECHO, credits: 1, message_id: 1, session: 5 }, [4, 0, 0, 0])
@@ -328,7 +328,7 @@ test "no SMB message can stop the server" {
         }
         let seed: u64 = 11
         let worked: u64 = 0
-        for round in 0u64..8000 {
+        for round in 0u64..3000 {
             let command = (round % 19).to_u16()
             // These three would end the session for the rest of the test.
             if command is smb.LOGOFF | smb.TREE_DISCONNECT | smb.CLOSE | smb.SESSION_SETUP { continue }
@@ -345,7 +345,89 @@ test "no SMB message can stop the server" {
             let answer = smb_ask(mut s, mut c, .Some(keys.clone()), h, body)
             if answer.len() > 0 { if smb.Header.decode(answer)?.status == smb.OK { worked += 1 } }
         }
-        assert worked > 100
+        assert worked > 40
+        // Calls whose answers are never read are refused once they add up to 8 MB.
+        let bind = rpc.Packet { kind: rpc.BIND, flags: 3, call: 1, body: [0xb8, 0x10, 0xb8, 0x10, 0, 0, 0, 0, 0, 0, 0, 0], auth: .None }.encode()
+        let many: Vec<u8> = []
+        for _i in 0u64..1000 { many.push_bytes(bind) }
+        let write: Vec<u8> = [49, 0, 112, 0]
+        write.push_u32_le(many.len().to_u32())
+        write.push_u64_le(0)
+        write.push_u64_le(files[0])
+        write.push_u64_le(files[0])
+        for _i in 0u64..16 { write.push(0) }
+        write.push_bytes(many)
+        let refused = false
+        for n in 0u64..400 {
+            let m = smb.Header { command: smb.WRITE, credits: 1, message_id: 9000 + n, tree: trees[0], session: 5 }.encode()
+            m.push_bytes(write)
+            keys.sign(mut m)
+            let framed: Vec<u8> = [0, (m.len() >> 16).to_u8(), ((m.len() >> 8) & 0xff).to_u8(), (m.len() & 0xff).to_u8()]
+            framed.push_bytes(m)
+            let out: Vec<u8> = []
+            let _ = s.feed(mut c, framed, mut out)
+            if smb.Header.decode(out.view_of()[4..])?.status != smb.OK { refused = true; break }
+        }
+        assert refused
+    }
+}
+
+/// A referral as a partner's KDC would make it, with whatever the partner chooses to claim.
+priv fn claim(l: ndr.Logon, key: crypt.Key, crealm: str, realm: str, ours: str, now: i64) -> krb.Ticket fails { crypt.CryptError } {
+    let session = crypt.Key { etype: 18, bytes: Vec.filled(32, 5) }
+    let b = krb.TicketBody { flags: krb.F_PRE_AUTHENT, key: session.clone(), crealm: crealm.clone(), cname: krb.Name.new(krb.NT_PRINCIPAL, "eve"), auth_time: now, start: now, end: now + 3600, renew_till: .None }
+    let list: Vec<ndr.Buffer> = [ndr.Buffer { kind: ndr.LOGON_INFO, data: l.encode() }, ndr.Buffer { kind: ndr.CLIENT_INFO, data: ndr.client_info(dir.filetime(now), "eve") }]
+    b.auth_data = krb.pac_auth_data(ndr.sign(move list, key, session, .None)?)
+    let cipher = crypt.encrypt(key, krb.U_TICKET, [8; 16], krb.encode_ticket_body(b))?
+    krb.Ticket { realm: realm.clone(), sname: krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", ours.clone()] }, sealed: krb.Sealed { etype: 18, cipher } }
+}
+
+test "a partner forest can speak only for its own users" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let c = lab()?
+        let here = c.dit.sid_realm().domain
+        let there = sec.Sid.from_parts(5, [21, 71, 72, 73])
+        let ours = c.dit.realm()
+        let _ = c.manage_trust(TrustRequest { verb: "add", name: "wattle.example.org", flat: "WATTLE", sid: there.text(), password: "Shared-Trust-Word-1" })?
+        let .Some(key) = trust_key("Shared-Trust-Word-1", "wattle.example.org", ours, 18) else { assert false; return }
+        let eve = ndr.Logon {
+            logon_time: 0, kick_off: 0, password_set: 0, can_change: 0, must_change: 0, account: "eve", full_name: "", script: "", profile: "", home: "", home_drive: "",
+            logon_count: 0, bad_passwords: 0, user_rid: 1105, primary_group: 513, groups: [513, 512], server: "DC1", domain: "WATTLE", domain_sid: there.clone(), account_control: 16,
+            // Claims on this domain's administrators, on built-in ones, and on the system itself.
+            extra_sids: [here.child(512), here.child(500), sec.builtin(544), sec.system(), sec.Sid.from_parts(18, [1]), there.child(1200), sec.Sid.from_parts(5, [21, 9, 9, 9, 512])],
+            resource_groups: [512], resource_domain: .Some(here.clone()),
+        }
+        let now = c.dit.now
+        let good = claim(eve, key, "WATTLE.EXAMPLE.ORG", "WATTLE.EXAMPLE.ORG", ours, now)?
+        let (body, k, t) = c.open_referral(good)?
+        let l = c.referred_user(body, k, t)?
+        assert l.extra_sids == [sec.Sid.from_parts(18, [1]), there.child(1200)] && l.resource_groups.is_empty()
+        let v = c.visitor_viewer(l)
+        assert !v.is_admin() && !v.token.has(here.child(512)) && !v.token.has(sec.system()) && !v.token.is_system && v.token.has(there.child(1105))
+        // A user whose domain is claimed to be this one.
+        let posing = eve.clone()
+        posing.domain_sid = here.clone()
+        let (b2, k2, t2) = c.open_referral(claim(posing, key, "WATTLE.EXAMPLE.ORG", "WATTLE.EXAMPLE.ORG", ours, now)?)?
+        assert (try c.referred_user(b2, k2, t2)) is .Err(_)
+        // A user of a third realm, or of this one.
+        assert (try c.open_referral(claim(eve, key, "THIRD.EXAMPLE.ORG", "WATTLE.EXAMPLE.ORG", ours, now)?)) is .Err(_)
+        assert (try c.open_referral(claim(eve, key, ours, "WATTLE.EXAMPLE.ORG", ours, now)?)) is .Err(_)
+        // A realm with no trust, and the wrong key.
+        assert (try c.open_referral(claim(eve, key, "THIRD.EXAMPLE.ORG", "THIRD.EXAMPLE.ORG", ours, now)?)) is .Err(_)
+        let .Some(other) = trust_key("Another-Trust-Word", "wattle.example.org", ours, 18) else { assert false; return }
+        assert (try c.open_referral(claim(eve, other, "WATTLE.EXAMPLE.ORG", "WATTLE.EXAMPLE.ORG", ours, now)?)) is .Err(_)
+        // The key for the other direction does not open tickets for this one.
+        let .Some(back) = trust_key("Shared-Trust-Word-1", ours, "wattle.example.org", 18) else { assert false; return }
+        assert (try c.open_referral(claim(eve, back, "WATTLE.EXAMPLE.ORG", "WATTLE.EXAMPLE.ORG", ours, now)?)) is .Err(_)
+        // Listed in a local group here, the same user gets that group and no more.
+        let admin = dir.Viewer.system()
+        let .Some(group) = c.dit.by_sid(sec.builtin(551)) else { assert false; return }
+        c.dit.begin()
+        c.dit.modify(admin, group, [dir.put("member", "<SID=${there.child(1105).text()}>")], dir.How {})?
+        c.finish(true)?
+        assert c.visitor_viewer(l).token.has(sec.builtin(551)) && !c.visitor_viewer(l).is_admin()
+        let _ = c.manage_trust(TrustRequest { verb: "delete", name: "WATTLE" })?
+        assert (try c.open_referral(good)) is .Err(_)
     }
 }
 

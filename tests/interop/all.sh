@@ -1,17 +1,24 @@
 #!/bin/bash
-# Run every client suite, each against its own lab. The container suites run side by side.
-#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind policy
+# Run every client suite, each against its own lab, JOBS of them (3) at a time.
+#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind policy trust
 # DOCKER names the docker command, such as "docker --context colima".
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 [ -x build/bloodwood ] || { echo "build/bloodwood is missing. Build it first" >&2; exit 1; }
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
-suites=${*:-host smb rpc join kerberos winbind policy}
+suites=${*:-host smb rpc join kerberos winbind policy trust}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
     case $1 in winbind | policy) settings=allow_netlogon=true ;; esac
     LAB_OFFSET=$2 LAB_SETTINGS=$settings tests/interop/lab.sh start "$lab" || return 1
+    if [ "$1" = trust ]; then
+        # A second forest, half a step up from the first.
+        LAB_DOMAIN=wattle.example.test LAB_NETBIOS=WATTLE LAB_OFFSET=$(($2 + 500)) tests/interop/lab.sh start "$lab-b" || return 1
+        DOCKER=$docker tests/interop/trust.sh "$lab" "$2" "$lab-b" $(($2 + 500)); local r=$?
+        tests/interop/lab.sh stop "$lab"; tests/interop/lab.sh stop "$lab-b"
+        return $r
+    fi
     if [ "$1" = host ]; then
         tests/interop/host.sh "$lab"; local a=$?
         tests/interop/replication.sh "$lab" "$root/lab-second"; local b=$?
@@ -32,6 +39,8 @@ offset=0
 pids=()
 for s in $suites; do
     n=0; [ "$s" = host ] || { offset=$((offset + 1000)); n=$((offset + 1000)); }
+    # Too many at once and clients time out, which says nothing about the server.
+    while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-3}" ]; do sleep 0.3; done
     ( run "$s" "$n" > "$root/$s.log" 2>&1; echo $? > "$root/$s.code" ) &
     pids+=($!)
 done

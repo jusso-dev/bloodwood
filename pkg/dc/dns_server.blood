@@ -232,6 +232,8 @@ priv fn Core.dns_tkey(mut c: Core, mut keys: DnsKeys, q: dns.Message, move r: dn
 
 priv fn Core.dns_context(mut c: Core, token: Vec<u8>) -> (DnsKey, Vec<u8>) needs { std.sys.Random } fails { Refused } {
     let .Accepted(w) = c.greet(token, "dns")? else { fail Refused { code: krb.E_GENERIC } }
+    // Only accounts of this domain may update its records.
+    if w.account == 0 { fail Refused { code: krb.E_POLICY } }
     (DnsKey { context: w.context.clone(), account: w.account, expires: c.dit.now + 3600 }, w.reply.clone())
 }
 

@@ -44,6 +44,8 @@ pub struct Logon {
     pub extra_sids: Vec<sec.Sid>
     /// Domain local groups of the service's domain. Empty in a ticket-granting ticket.
     pub resource_groups: Vec<u32>
+    /// The service's domain, when it is not the account's own.
+    pub resource_domain: Option<sec.Sid> = .None
 }
 
 priv const NEVER: i64 = 0x7fff_ffff_ffff_ffff
@@ -101,13 +103,99 @@ pub fn Logon.encode(l: Logon) -> Vec<u8> {
         for s in l.extra_sids { w.sid(s) }
     }
     if l.resource_groups.len() > 0 {
-        w.sid(l.domain_sid)
+        w.sid(l.resource_domain ?? l.domain_sid)
         put_groups(mut w, l.resource_groups)
     }
     w.align(8)
     let n = (w.b.len() - 16).to_u32()
     for i in 0u64..4 { w.b[8 + i] = (n >> (8 * i.to_u32())).to_u8() }
     w.b
+}
+
+/// Read KERB_VALIDATION_INFO that another KDC wrote.
+pub fn Logon.decode(b: [u8]) -> Logon fails { Bad } {
+    if b.len() < 24 || b[0] != 1 || b[1] != 0x10 { fail Bad { at: 0 } }
+    let r = Reader.new(b[16..])
+    if !r.pointer()? { fail Bad { at: 16 } }
+    let times: Vec<i64> = []
+    for _i in 0u64..6 {
+        let low = r.u32()?.to_u64()
+        times.push((low | (r.u32()?.to_u64() << 32)).to_i64())
+    }
+    let has: Vec<bool> = []
+    for _i in 0u64..6 { has.push(r.string_head()?) }
+    let logon_count = r.u16()?
+    let bad_passwords = r.u16()?
+    let user_rid = r.u32()?
+    let primary_group = r.u32()?
+    let n_groups = r.u32()?.to_u64()
+    let has_groups = r.pointer()?
+    let _ = r.u32()?
+    r.align(4)
+    let _ = r.take(16)?
+    let has_server = r.string_head()?
+    let has_domain = r.string_head()?
+    let has_sid = r.pointer()?
+    let _ = r.take(8)?
+    let account_control = r.u32()?
+    let _ = r.take(28)?
+    let n_extra = r.u32()?.to_u64()
+    let has_extra = r.pointer()?
+    let has_resource = r.pointer()?
+    let n_resource = r.u32()?.to_u64()
+    let has_resource_groups = r.pointer()?
+    let texts: Vec<str> = []
+    for h in has { texts.push(if h { r.wide_string()? } else { "" }) }
+    let groups: Vec<u32> = if has_groups { read_groups(mut r, n_groups)? } else { [] }
+    let server = if has_server { r.wide_string()? } else { "" }
+    let domain = if has_domain { r.wide_string()? } else { "" }
+    if !has_sid { fail Bad { at: r.at } }
+    let domain_sid = r.sid()?
+    let extra_sids: Vec<sec.Sid> = []
+    if has_extra {
+        if r.count(8)? != n_extra { fail Bad { at: r.at } }
+        let set: Vec<bool> = []
+        for _i in 0..n_extra {
+            set.push(r.pointer()?)
+            let _ = r.u32()?
+        }
+        for x in set { if x { extra_sids.push(r.sid()?) } }
+    }
+    let resource_domain: Option<sec.Sid> = if has_resource { .Some(r.sid()?) } else { .None }
+    let resource_groups: Vec<u32> = if has_resource_groups { read_groups(mut r, n_resource)? } else { [] }
+    Logon {
+        logon_time: times[0], kick_off: times[2], password_set: times[3], can_change: times[4], must_change: times[5], account: texts[0].clone(), full_name: texts[1].clone(),
+        script: texts[2].clone(), profile: texts[3].clone(), home: texts[4].clone(), home_drive: texts[5].clone(), logon_count, bad_passwords, user_rid, primary_group,
+        groups, server, domain, domain_sid, account_control, extra_sids, resource_groups, resource_domain,
+    }
+}
+
+priv fn read_groups(mut r: Reader, n: u64) -> Vec<u32> fails { Bad } {
+    if r.count(8)? != n { fail Bad { at: r.at } }
+    let out: Vec<u32> = []
+    for _i in 0..n {
+        out.push(r.u32()?)
+        let _ = r.u32()?
+    }
+    out
+}
+
+test "a sign-in record reads back, and damage is an error" {
+    let d = sec.Sid.from_parts(5, [21, 1, 2, 3])
+    let l = Logon {
+        logon_time: 5, kick_off: 6, password_set: 7, can_change: 8, must_change: 9, account: "ann", full_name: "Ann Lee", script: "", profile: "", home: "", home_drive: "",
+        logon_count: 1, bad_passwords: 2, user_rid: 1103, primary_group: 513, groups: [513, 1105], server: "DC1", domain: "WATTLE", domain_sid: d.clone(), account_control: 16,
+        extra_sids: [sec.Sid.from_parts(18, [1])], resource_groups: [1200], resource_domain: .Some(sec.Sid.from_parts(5, [21, 9, 9, 9])),
+    }
+    let b = l.encode()
+    let q = Logon.decode(b)?
+    assert q.encode() == b && q.account == "ann" && q.groups == [513, 1105] && q.extra_sids == l.extra_sids && q.resource_domain == l.resource_domain && q.must_change == 9
+    for n in 0..b.len() - 8 { let _ = try Logon.decode(b.view_of()[..n]) }
+    for i in 16..b.len() {
+        let x = b.clone()
+        x[i] = 0xff
+        let _ = try Logon.decode(x)
+    }
 }
 
 priv fn put_groups(mut w: Writer, rids: Vec<u32>) {

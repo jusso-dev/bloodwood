@@ -202,6 +202,8 @@ pub struct ErrorInfo {
     pub sname: Name
     pub text: str = ""
     pub data: Vec<u8> = []
+    /// Where the client should ask instead, with E_WRONG_REALM.
+    pub client_realm: str = ""
 }
 
 pub fn encode_error(e: ErrorInfo) -> Vec<u8> {
@@ -213,6 +215,7 @@ pub fn encode_error(e: ErrorInfo) -> Vec<u8> {
     put_time(mut w, 4, e.now)
     w.ctx_int(5, 0)
     w.ctx_int(6, e.code.to_i64())
+    if e.client_realm.len() > 0 { put_text(mut w, 7, e.client_realm) }
     put_text(mut w, 9, e.realm)
     put_name(mut w, 10, e.sname)
     if e.text.len() > 0 { put_text(mut w, 11, e.text) }

@@ -6,8 +6,9 @@ namespace dc
 pub struct Refused { code: i32 }
 
 pub struct Accepted {
-    /// The account that signed in.
+    /// The account that signed in, or 0 for someone from a trusted domain.
     pub account: u64
+    pub viewer: dir.Viewer
     pub auth: krb.Authenticator
     pub ticket: krb.TicketBody
     /// The key both sides use from here on: the client's subkey, or the session key.
@@ -74,12 +75,24 @@ pub fn Core.accept(mut c: Core, ap: krb.ApRequest, class: str, usage: u32) -> Ac
     let auth = c.open_authenticator(body, ap.authenticator, usage)?
     let tag = std.enc.hex_str(std.crypto.sha256(ap.authenticator.cipher))
     if !c.first_use(tag) { fail Refused { code: krb.E_REPEAT } }
-    let .Some(account) = c.ticket_account(body, ap.ticket, owner) else { fail Refused { code: krb.E_TGT_REVOKED } }
-    let .Some(o) = c.dit.get(account) else { fail Refused { code: krb.E_TGT_REVOKED } }
-    if c.dit.sign_in_refusal(o, false).is_some() { fail Refused { code: krb.E_CLIENT_REVOKED } }
+    let revoked = Refused { code: krb.E_TGT_REVOKED }
+    let account: u64 = 0
+    let viewer = dir.Viewer.new(c.dit.anonymous_token(), 0)
+    if dir.fold(body.crealm) == c.dit.dns_domain() {
+        let .Some(id) = c.ticket_account(body, ap.ticket, owner) else { fail revoked }
+        let .Some(o) = c.dit.get(id) else { fail revoked }
+        if c.dit.sign_in_refusal(o, false).is_some() { fail Refused { code: krb.E_CLIENT_REVOKED } }
+        account = id
+        viewer = dir.Viewer.new(c.dit.token_for(id), id)
+        viewer.name = c.dit.dn(id)
+    } else {
+        let .Some(list) = c.ticket_pac(body, ap.ticket, owner) else { fail revoked }
+        let .Some(v) = c.visitor_from(body, list) else { fail revoked }
+        viewer = v
+    }
     let key = auth.subkey.clone() ?? body.key.clone()
     if (crypt.key_len(key.etype) ?? 0) != key.bytes.len() { fail Refused { code: krb.E_ETYPE_NOSUPP } }
-    Accepted { account, auth, ticket: body, key, options: ap.options }
+    Accepted { account, viewer, auth, ticket: body, key, options: ap.options }
 }
 
 /// The ticket as the KDC signed it: its PAC replaced by one zero byte (MS-PAC section 2.8.3).
@@ -97,9 +110,8 @@ pub fn ticket_without_pac(b: krb.TicketBody) -> Vec<u8> {
     krb.encode_ticket_body(t)
 }
 
-/// The account a ticket belongs to, after checking its PAC. The name must still belong to the SID
-/// the ticket was issued to, so a deleted and recreated account cannot use an old ticket.
-pub fn Core.ticket_account(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: u64) -> Option<u64> {
+/// The PAC of a ticket that this domain's KDC issued, after checking every signature on it.
+priv fn Core.ticket_pac(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: u64) -> Option<Vec<ndr.Buffer>> {
     let .Some(p) = krb.find_pac(body.auth_data) else { return .None }
     let server = c.ticket_key(owner, t.sealed) catch { _ => return .None }
     let .Some(tgt_id) = c.krbtgt() else { return .None }
@@ -115,7 +127,14 @@ pub fn Core.ticket_account(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: 
             checked = .Some(ndr.verify(p, server, .Some(k.clone()), around) catch { _ => continue })
         }
     }
-    let .Some(list) = checked else { return .None }
+    checked
+}
+
+/// The account a ticket belongs to, after checking its PAC. The name must still belong to the SID
+/// the ticket was issued to, so a deleted and recreated account cannot use an old ticket.
+pub fn Core.ticket_account(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: u64) -> Option<u64> {
+    if dir.fold(body.crealm) != c.dit.dns_domain() { return .None }
+    let .Some(list) = c.ticket_pac(body, t, owner) else { return .None }
     // The SID in the signed PAC says who this is.
     let info = ndr.find(list, ndr.UPN_DNS_INFO) ?? []
     if info.len() < 20 { return .None }
