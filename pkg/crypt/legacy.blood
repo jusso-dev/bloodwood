@@ -1,0 +1,106 @@
+/// MD4 (RFC 1320), HMAC-MD5 (RFC 2104) and RC4, which the NT hash, NTLM and the old Kerberos
+/// encryption type need. They are broken. Callers gate them behind settings that start off.
+namespace crypt
+
+@overflow(wrap)
+priv fn md4_round(mut s: [u32; 4], x: [u32; 16]) {
+    let a = s[0]
+    let b = s[1]
+    let c = s[2]
+    let d = s[3]
+    let r1: [u32; 4] = [3, 7, 11, 19]
+    let r2: [u32; 4] = [3, 5, 9, 13]
+    let r3: [u32; 4] = [3, 9, 11, 15]
+    let k3: [u64; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
+    for i in 0u64..48 {
+        let t: u32 = 0
+        if i < 16 {
+            t = (a + ((b & c) | (~b & d)) + x[i]).rotate_left(r1[i % 4])
+        } else if i < 32 {
+            let k = ((i - 16) % 4) * 4 + (i - 16) / 4
+            t = (a + ((b & c) | (b & d) | (c & d)) + x[k] + 0x5a827999).rotate_left(r2[i % 4])
+        } else {
+            t = (a + (b ^ c ^ d) + x[k3[i - 32]] + 0x6ed9eba1).rotate_left(r3[i % 4])
+        }
+        a = d
+        d = c
+        c = b
+        b = t
+    }
+    s[0] = s[0] + a
+    s[1] = s[1] + b
+    s[2] = s[2] + c
+    s[3] = s[3] + d
+}
+
+pub fn md4(data: [u8]) -> Vec<u8> {
+    let msg: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len() + 72)
+    msg.push_bytes(data)
+    msg.push_byte(0x80)
+    while msg.len() % 64 != 56 { msg.push_byte(0) }
+    msg.push_u64_le(data.len() * 8)
+    let s: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    for block in 0..msg.len() / 64 {
+        let x: [u32; 16] = [0; 16]
+        for i in 0u64..16 { x[i] = le32(msg, block * 64 + i * 4) }
+        md4_round(mut s, x)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
+    for w in s { out.push_u32_le(w) }
+    out.into_vec()
+}
+
+priv fn le32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+pub fn hmac_md5(key: [u8], data: [u8]) -> Vec<u8> {
+    let k: Vec<u8> = if key.len() > 64 { std.crypto.md5(key).to_vec() } else { key.to_vec() }
+    while k.len() < 64 { k.push(0) }
+    let inner: Vec<u8> = [b ^ 0x36 for b in k]
+    inner.push_bytes(data)
+    let outer: Vec<u8> = [b ^ 0x5c for b in k]
+    outer.push_bytes(std.crypto.md5(inner))
+    std.crypto.md5(outer).to_vec()
+}
+
+pub fn rc4(key: [u8], data: [u8]) -> Vec<u8> {
+    let s: [u8; 256] = [0; 256]
+    for i in 0u64..256 { s[i] = i.to_u8() }
+    let j: u64 = 0
+    for i in 0u64..256 {
+        j = (j + s[i].to_u64() + key[i % key.len()].to_u64()) % 256
+        let t = s[i]
+        s[i] = s[j]
+        s[j] = t
+    }
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let i: u64 = 0
+    j = 0
+    for b in data {
+        i = (i + 1) % 256
+        j = (j + s[i].to_u64()) % 256
+        let t = s[i]
+        s[i] = s[j]
+        s[j] = t
+        out.push(b ^ s[(s[i].to_u64() + s[j].to_u64()) % 256])
+    }
+    out
+}
+
+/// The NT hash: MD4 over the UTF-16LE password.
+pub fn nt_hash(password: str) -> Vec<u8> { md4(utf16le(password)) }
+
+pub fn utf16le(s: str) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() * 2)
+    for c in s.chars() {
+        if c < 0x10000 {
+            out.push_u16_le(c.to_u16())
+        } else {
+            let v = c - 0x10000
+            out.push_u16_le((0xd800 + (v >> 10)).to_u16())
+            out.push_u16_le((0xdc00 + (v & 0x3ff)).to_u16())
+        }
+    }
+    out.into_vec()
+}

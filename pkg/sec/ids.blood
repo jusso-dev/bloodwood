@@ -1,0 +1,126 @@
+/// Security identifiers (MS-DTYP section 2.4.2) and GUIDs (MS-DTYP section 2.3.4).
+namespace sec
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+/// A SID in its binary packet form.
+@derive(Eq, Ord, Hash)
+pub struct Sid { pub b: Vec<u8> }
+
+/// A GUID in its on-the-wire byte order.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Guid { pub b: [u8; 16] }
+
+pub fn Sid.from_parts(authority: u64, subs: [u32]) -> Sid {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(1)
+    b.push_byte(subs.len().to_u8())
+    for i in 0u64..6 { b.push_byte((authority >> (8 * (5 - i))).to_u8()) }
+    for s in subs { b.push_u32_le(s) }
+    Sid { b: b.into_vec() }
+}
+
+/// Read a SID that fills `b` exactly.
+pub fn Sid.from_bytes(b: [u8]) -> Sid fails { Bad } {
+    if sid_len(b, 0)? != b.len() { fail Bad { at: 0 } }
+    Sid { b: b.to_vec() }
+}
+
+/// The length of the SID that starts at `at`.
+pub fn sid_len(b: [u8], at: u64) -> u64 fails { Bad } {
+    if at + 8 > b.len() || b[at] != 1 || b[at + 1] > 15 { fail Bad { at } }
+    let n = 8 + 4 * b[at + 1].to_u64()
+    if n > b.len() - at { fail Bad { at } }
+    n
+}
+
+/// Parse `S-1-5-21-...`.
+pub fn Sid.parse(s: str) -> Sid fails { Bad } {
+    let parts = s.split("-")
+    if parts.len() < 3 || parts.len() > 18 || (parts[0] != "S" && parts[0] != "s") || parts[1] != "1" {
+        fail Bad { at: 0 }
+    }
+    let authority = std.num.parse_u64(parts[2]) catch { _ => fail Bad { at: 2 } }
+    let subs: Vec<u32> = []
+    for i in 3..parts.len() {
+        let v = std.num.parse_u64(parts[i]) catch { _ => fail Bad { at: i } }
+        if v > 0xffff_ffff { fail Bad { at: i } }
+        subs.push(v.to_u32())
+    }
+    Sid.from_parts(authority, subs)
+}
+
+pub fn Sid.text(s: Sid) -> str {
+    let authority: u64 = 0
+    for i in 2u64..8 { authority = (authority << 8) | s.b[i].to_u64() }
+    let out = "S-1-$authority"
+    for i in 0..s.b[1].to_u64() { out.push("-${le32(s.b, 8 + 4 * i)}") }
+    out
+}
+
+/// The last subauthority: the RID of a domain account.
+pub fn Sid.rid(s: Sid) -> u32 { if s.b.len() < 12 { 0 } else { le32(s.b, s.b.len() - 4) } }
+
+/// The SID with `rid` added on the end.
+pub fn Sid.child(s: Sid, rid: u32) -> Sid {
+    let b: Vec<u8> = s.b.clone()
+    b[1] = b[1] + 1
+    b.push_u32_le(rid)
+    Sid { b: move b }
+}
+
+/// The SID without its last subauthority.
+pub fn Sid.domain(s: Sid) -> Sid {
+    if s.b[1] == 0 { return s.clone() }
+    let b: Vec<u8> = s.b.slice(0, s.b.len() - 4)
+    b[1] = b[1] - 1
+    Sid { b: move b }
+}
+
+pub fn le16(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
+
+pub fn le32(b: [u8], at: u64) -> u32 { le16(b, at).to_u32() | (le16(b, at + 2).to_u32() << 16) }
+
+pub fn Guid.from_bytes(b: [u8]) -> Guid fails { Bad } {
+    if b.len() != 16 { fail Bad { at: b.len() } }
+    let g: [u8; 16] = [0; 16]
+    for i in 0u64..16 { g[i] = b[i] }
+    Guid { b: g }
+}
+
+/// The text form swaps the first three groups, which are little-endian on the wire.
+priv const GUID_ORDER: [u64; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// Parse `bf967aba-0de6-11d0-a285-00aa003049e2`, with or without braces.
+pub fn Guid.parse(s: str) -> Guid fails { Bad } {
+    let raw: Vec<u8> = []
+    let plain = s.replace("-", "").replace("{", "").replace("}", "")
+    if plain.len() != 32 { fail Bad { at: plain.len() } }
+    let _ = raw.push_hex_decoded(plain) catch { _ => fail Bad { at: 0 } }
+    let g: [u8; 16] = [0; 16]
+    for i in 0u64..16 { g[GUID_ORDER[i]] = raw[i] }
+    Guid { b: g }
+}
+
+pub fn Guid.text(g: Guid) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(36)
+    for i in 0u64..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push_byte('-') }
+        out.push_hex(g.b[GUID_ORDER[i]].to_u64(), 2, .Lower)
+    }
+    out.to_str() ?? ""
+}
+
+// Well-known SIDs (MS-DTYP section 2.4.2.4).
+pub fn everyone() -> Sid { Sid.from_parts(1, [0]) }
+pub fn creator_owner() -> Sid { Sid.from_parts(3, [0]) }
+pub fn creator_group() -> Sid { Sid.from_parts(3, [1]) }
+pub fn owner_rights() -> Sid { Sid.from_parts(3, [4]) }
+pub fn anonymous() -> Sid { Sid.from_parts(5, [7]) }
+pub fn enterprise_dcs() -> Sid { Sid.from_parts(5, [9]) }
+pub fn principal_self() -> Sid { Sid.from_parts(5, [10]) }
+pub fn authenticated_users() -> Sid { Sid.from_parts(5, [11]) }
+pub fn this_organization() -> Sid { Sid.from_parts(5, [15]) }
+pub fn system() -> Sid { Sid.from_parts(5, [18]) }
+pub fn builtin(rid: u32) -> Sid { Sid.from_parts(5, [32, rid]) }

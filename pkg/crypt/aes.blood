@@ -1,0 +1,204 @@
+/// AES (FIPS 197) and the CBC ciphertext-stealing mode Kerberos uses (RFC 3962 section 5).
+///
+/// `std.crypto` keeps its AES block cipher private and offers only GCM, so this file has its own.
+/// S-boxes are computed as field inversions over SIMD lanes. Nothing indexes memory by a secret.
+namespace crypt
+
+pub const BLOCK: u64 = 16
+
+/// An expanded key, for both directions.
+@derive(Copy)
+pub struct AesKey {
+    priv rounds: u64
+    priv rk: [simd<u8, 16>; 15]
+}
+
+pub enum CryptError {
+    /// The key length does not fit the algorithm.
+    BadKey
+    /// The input is shorter than the algorithm allows.
+    TooShort
+    /// The checksum or integrity tag does not match.
+    Integrity
+    /// The encryption or checksum type is unknown, or switched off.
+    Unsupported { etype: i32 }
+}
+
+@inline
+priv fn splat(x: u8) -> simd<u8, 16> { std.simd.u8x16.splat(x) }
+
+/// Multiply every lane by x in GF(2^8).
+@inline
+priv fn xtime(a: simd<u8, 16>) -> simd<u8, 16> {
+    let carry = std.simd.u8x16.wrapping_sub(splat(0), a >> splat(7))
+    (a << splat(1)) ^ (carry & splat(0x1b))
+}
+
+@inline
+priv fn gf_mul(a0: simd<u8, 16>, b0: simd<u8, 16>) -> simd<u8, 16> {
+    let a = a0
+    let b = b0
+    let r = splat(0)
+    for _i in 0u64..8 {
+        r = r ^ (a & std.simd.u8x16.wrapping_sub(splat(0), b & splat(1)))
+        a = xtime(a)
+        b = b >> splat(1)
+    }
+    r
+}
+
+/// x^254, which is the inverse of x, and 0 for 0.
+@inline
+priv fn gf_inverse(x: simd<u8, 16>) -> simd<u8, 16> {
+    let x2 = gf_mul(x, x)
+    let x3 = gf_mul(x2, x)
+    let x6 = gf_mul(x3, x3)
+    let x12 = gf_mul(x6, x6)
+    let x15 = gf_mul(x12, x3)
+    let y = x15
+    for _i in 0u64..4 { y = gf_mul(y, y) }
+    gf_mul(gf_mul(y, x12), x2)
+}
+
+@inline
+priv fn rotl8(x: simd<u8, 16>, n: u8) -> simd<u8, 16> { (x << splat(n)) | (x >> splat(8 - n)) }
+
+@inline
+priv fn sub_bytes(x: simd<u8, 16>) -> simd<u8, 16> {
+    let b = gf_inverse(x)
+    b ^ rotl8(b, 1) ^ rotl8(b, 2) ^ rotl8(b, 3) ^ rotl8(b, 4) ^ splat(0x63)
+}
+
+@inline
+priv fn inv_sub_bytes(s: simd<u8, 16>) -> simd<u8, 16> {
+    gf_inverse(rotl8(s, 1) ^ rotl8(s, 3) ^ rotl8(s, 6) ^ splat(0x05))
+}
+
+@inline
+priv fn permute(x: simd<u8, 16>, p: [u8; 16]) -> simd<u8, 16> {
+    std.simd.u8x16.swizzle(x, std.simd.u8x16.from_array(p))
+}
+
+priv const SHIFT: [u8; 16] = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11]
+priv const UNSHIFT: [u8; 16] = [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3]
+priv const COL1: [u8; 16] = [1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]
+priv const COL2: [u8; 16] = [2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13]
+
+@inline
+priv fn mix_columns(a: simd<u8, 16>) -> simd<u8, 16> {
+    let r1 = permute(a, COL1)
+    let pair = a ^ r1
+    let all = pair ^ permute(pair, COL2)
+    a ^ all ^ xtime(pair)
+}
+
+@inline
+priv fn inv_mix_columns(a: simd<u8, 16>) -> simd<u8, 16> {
+    mix_columns(a ^ xtime(xtime(a ^ permute(a, COL2))))
+}
+
+/// Expand a 16-byte or 32-byte key.
+pub fn AesKey.new(key: [u8]) -> AesKey fails { CryptError } {
+    let nk: u64 = match key.len() {
+        16 => 4
+        32 => 8
+        _ => fail CryptError.BadKey
+    }
+    let rounds = nk + 6
+    let words = 4 * (rounds + 1)
+    let w: [u8; 240] = [0; 240]
+    for i in 0..key.len() { w[i] = key[i] }
+    let rcon: u8 = 1
+    for i in nk..words {
+        let t: [u8; 16] = [0; 16]
+        for j in 0u64..4 { t[j] = w[4 * (i - 1) + j] }
+        if i % nk == 0 {
+            let first = t[0]
+            t[0] = t[1]
+            t[1] = t[2]
+            t[2] = t[3]
+            t[3] = first
+            t = sub_bytes(std.simd.u8x16.from_array(t)).to_array()
+            t[0] = t[0] ^ rcon
+            rcon = (rcon << 1) ^ (if rcon >= 128 { 0x1b } else { 0 })
+        } else if nk == 8 && i % 8 == 4 {
+            t = sub_bytes(std.simd.u8x16.from_array(t)).to_array()
+        }
+        for j in 0u64..4 { w[4 * i + j] = w[4 * (i - nk) + j] ^ t[j] }
+    }
+    let rk: [simd<u8, 16>; 15] = [splat(0); 15]
+    for r in 0..rounds + 1 { rk[r] = std.simd.u8x16.load(w, r * 16) }
+    AesKey { rounds, rk }
+}
+
+/// Encrypt one block held in a vector.
+pub fn AesKey.encrypt(k: AesKey, block: simd<u8, 16>) -> simd<u8, 16> {
+    let s = block ^ k.rk[0]
+    for r in 1..k.rounds { s = mix_columns(permute(sub_bytes(s), SHIFT)) ^ k.rk[r] }
+    permute(sub_bytes(s), SHIFT) ^ k.rk[k.rounds]
+}
+
+/// Decrypt one block held in a vector.
+pub fn AesKey.decrypt(k: AesKey, block: simd<u8, 16>) -> simd<u8, 16> {
+    let s = permute(block ^ k.rk[k.rounds], UNSHIFT)
+    s = inv_sub_bytes(s)
+    let r = k.rounds - 1
+    while r > 0 {
+        s = inv_sub_bytes(permute(inv_mix_columns(s ^ k.rk[r]), UNSHIFT))
+        r -= 1
+    }
+    s ^ k.rk[0]
+}
+
+/// CBC with ciphertext stealing and a zero initial vector. `data` must be at least one block.
+pub fn cts_encrypt(k: AesKey, data: [u8]) -> Vec<u8> fails { CryptError } {
+    let n = data.len()
+    if n < BLOCK { fail CryptError.TooShort }
+    if n == BLOCK {
+        let only: Vec<u8> = Vec.filled(BLOCK, 0)
+        std.simd.u8x16.store(k.encrypt(std.simd.u8x16.load(data, 0)), mut only, 0)
+        return only
+    }
+    let blocks = (n + BLOCK - 1) / BLOCK
+    let tail = n - (blocks - 1) * BLOCK
+    let padded: Vec<u8> = data.to_vec()
+    for _i in tail..BLOCK { padded.push(0) }
+    let prev = splat(0)
+    for i in 0..blocks {
+        prev = k.encrypt(prev ^ std.simd.u8x16.load(padded, i * BLOCK))
+        std.simd.u8x16.store(prev, mut padded, i * BLOCK)
+    }
+    // Swap the last two blocks and cut the stolen bytes.
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let last = (blocks - 1) * BLOCK
+    out.push_bytes(padded.view_of()[..last - BLOCK])
+    out.push_bytes(padded.view_of()[last..last + BLOCK])
+    out.push_bytes(padded.view_of()[last - BLOCK..last - BLOCK + tail])
+    out
+}
+
+/// Undo [[cts_encrypt]].
+pub fn cts_decrypt(k: AesKey, data: [u8]) -> Vec<u8> fails { CryptError } {
+    let n = data.len()
+    if n < BLOCK { fail CryptError.TooShort }
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if n == BLOCK {
+        std.simd.u8x16.store(k.decrypt(std.simd.u8x16.load(data, 0)), mut out, 0)
+        return out
+    }
+    let blocks = (n + BLOCK - 1) / BLOCK
+    let tail = n - (blocks - 1) * BLOCK
+    let prev = splat(0)
+    for i in 0..blocks - 2 {
+        let c = std.simd.u8x16.load(data, i * BLOCK)
+        std.simd.u8x16.store(k.decrypt(c) ^ prev, mut out, i * BLOCK)
+        prev = c
+    }
+    let at = (blocks - 2) * BLOCK
+    let mixed = k.decrypt(std.simd.u8x16.load(data, at)).to_array()
+    let stolen: [u8; 16] = mixed
+    for i in 0..tail { stolen[i] = data[at + BLOCK + i] }
+    for i in 0..tail { out[at + BLOCK + i] = mixed[i] ^ stolen[i] }
+    std.simd.u8x16.store(k.decrypt(std.simd.u8x16.from_array(stolen)) ^ prev, mut out, at)
+    out
+}

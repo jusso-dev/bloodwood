@@ -1,0 +1,6 @@
+/// BER and DER reading and writing for LDAP and Kerberos. Pure functions: no host access.
+Package {
+    name: "asn1"
+    version: "0.1.0"
+    caps: []
+}

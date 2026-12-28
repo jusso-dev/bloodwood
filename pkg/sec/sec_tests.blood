@@ -1,0 +1,102 @@
+namespace sec
+
+priv fn lab() -> Realm {
+    let d = Sid.from_parts(5, [21, 1, 2, 3])
+    Realm { domain: d.clone(), root: move d }
+}
+
+priv const WRITE_MEMBER: str = "bf9679c0-0de6-11d0-a285-00aa003049e2"
+priv const USER_CLASS: str = "bf967aba-0de6-11d0-a285-00aa003049e2"
+priv const GROUP_CLASS: str = "bf967a9c-0de6-11d0-a285-00aa003049e2"
+
+test "SIDs convert between text and bytes" {
+    let s = Sid.parse("S-1-5-21-3623811015-3361044348-30300820-1013")?
+    assert s.text() == "S-1-5-21-3623811015-3361044348-30300820-1013"
+    assert s.rid() == 1013
+    assert s.domain().child(1013) == s
+    assert Sid.from_bytes(s.b)? == s
+    assert builtin(544).text() == "S-1-5-32-544"
+    assert (try Sid.from_bytes([1, 2, 0, 0, 0, 0, 0, 5, 1])).is_err()
+    assert (try Sid.parse("S-1-5-99999999999")).is_err()
+}
+
+test "GUID text swaps the first three groups" {
+    let g = Guid.parse(USER_CLASS)?
+    assert g.b[0] == 0xba && g.b[3] == 0xbf && g.b[8] == 0xa2
+    assert g.text() == USER_CLASS
+    assert Guid.parse("{BF967ABA-0DE6-11D0-A285-00AA003049E2}")? == g
+}
+
+test "SDDL survives text and binary round trips" {
+    let r = lab()
+    let s = "O:DAG:DAD:P(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(OA;CIIO;WP;$WRITE_MEMBER;$GROUP_CLASS;AO)(D;;WP;;;WD)S:AI(AU;SA;WDWO;;;WD)"
+    let d = Descriptor.parse(s, r)?
+    assert d.text(r) == s
+    let again = Descriptor.from_bytes(d.to_bytes())?
+    assert again.text(r) == s
+}
+
+test "object entries cover only the named property" {
+    let r = lab()
+    let helper = r.domain.child(1500)
+    let d = Descriptor.parse("O:DAG:DAD:(OA;;WP;$WRITE_MEMBER;;${helper.text()})(A;;RPLC;;;AU)", r)?
+    let t = Token { sids: [helper.clone(), authenticated_users()] }
+    let member = Guid.parse(WRITE_MEMBER)?
+    let other = Guid.parse(USER_CLASS)?
+    assert allowed(d, t, .None, WRITE_PROPERTY, [member])
+    assert !allowed(d, t, .None, WRITE_PROPERTY, [other])
+    assert !allowed(d, t, .None, WRITE_PROPERTY, [])
+    assert allowed(d, t, .None, READ_PROPERTY, [other])
+}
+
+test "an earlier deny wins and the owner keeps control rights" {
+    let r = lab()
+    let who = r.domain.child(1500)
+    let d = Descriptor.parse("O:${who.text()}G:DAD:(D;;RP;;;AU)(A;;RPWP;;;AU)", r)?
+    let t = Token { sids: [who.clone(), authenticated_users()] }
+    assert granted(d, t, .None, READ_PROPERTY | WRITE_PROPERTY | WRITE_DACL, []) == WRITE_PROPERTY | WRITE_DACL
+    let limited = Descriptor.parse("O:${who.text()}G:DAD:(A;;RC;;;OW)(A;;RP;;;AU)", r)?
+    assert granted(limited, t, .None, READ_CONTROL | WRITE_DACL, []) == READ_CONTROL
+}
+
+test "PRINCIPAL SELF matches only the object's own SID" {
+    let r = lab()
+    let a = r.domain.child(1500)
+    let b = r.domain.child(1501)
+    let d = Descriptor.parse("O:DAG:DAD:(A;;WP;;;PS)", r)?
+    let t = Token { sids: [a.clone()] }
+    assert allowed(d, t, .Some(a), WRITE_PROPERTY, [])
+    assert !allowed(d, t, .Some(b), WRITE_PROPERTY, [])
+}
+
+test "children inherit by class, and a protected list does not" {
+    let r = lab()
+    let parent = Descriptor.parse("O:DAG:DAD:(A;CI;RP;;;AU)(OA;CIIO;WP;;$USER_CLASS;AO)(A;;WP;;;WD)(A;CIIO;GA;;;CO)", r)?
+    let base = Descriptor.parse("D:(A;;LC;;;WD)", r)?
+    let user = Guid.parse(USER_CLASS)?
+    let group = Guid.parse(GROUP_CLASS)?
+    let me = r.domain.child(1500)
+    let du = r.domain.child(513)
+    let as_user = with_inheritance(base, .Some(parent.clone()), user, me, du)
+    assert as_user.text(r) == "O:S-1-5-21-1-2-3-1500G:DUD:AI(A;;LC;;;WD)(A;CIID;RP;;;AU)(OA;CIID;WP;;$USER_CLASS;AO)(A;ID;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;S-1-5-21-1-2-3-1500)(A;CIIOID;GA;;;CO)"
+    let as_group = with_inheritance(base, .Some(parent.clone()), group, me, du)
+    let helper = Token { sids: [builtin(548)] }
+    assert allowed(as_user, helper, .None, WRITE_PROPERTY, [])
+    assert !allowed(as_group, helper, .None, WRITE_PROPERTY, [])
+    let guarded = Descriptor.parse("D:P(A;;LC;;;WD)", r)?
+    assert with_inheritance(guarded, .Some(parent.clone()), user, me, du).text(r) == "O:S-1-5-21-1-2-3-1500G:DUD:P(A;;LC;;;WD)"
+}
+
+test "random bytes never trap the descriptor parser" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let good = (try Descriptor.parse("O:DAG:DAD:(OA;;WP;$WRITE_MEMBER;;AU)(A;;RP;;;WD)", lab())).ok()
+    let .Some(d) = good else { return }
+    let b = d.to_bytes()
+    for _i in 0..1 + t.pick(4) {
+        let at = t.pick(b.len())
+        b[at] = t.pick(256).to_u8()
+    }
+    if (try Descriptor.from_bytes(b)).ok() is .Some(back) {
+        assert (try Descriptor.from_bytes(back.to_bytes())).is_ok()
+    }
+}

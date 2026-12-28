@@ -1,0 +1,110 @@
+/// Known answers from FIPS 197, RFC 1320, RFC 3961, RFC 3962, RFC 4757 and RFC 8009.
+namespace crypt
+
+priv fn hex(s: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = b.push_hex_decoded(s.replace(" ", "")) ?? 0
+    b.into_vec()
+}
+
+priv fn repeat(x: u8, n: u64) -> Vec<u8> { Vec.filled(n, x) }
+
+test "FIPS 197 appendix C blocks round trip" {
+    let plain = hex("00112233445566778899aabbccddeeff")
+    let k128 = AesKey.new(hex("000102030405060708090a0b0c0d0e0f"))?
+    let c128 = k128.encrypt(std.simd.u8x16.load(plain, 0))
+    assert c128.to_array().to_vec() == hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    assert k128.decrypt(c128).to_array().to_vec() == plain
+    let k256 = AesKey.new(hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))?
+    let c256 = k256.encrypt(std.simd.u8x16.load(plain, 0))
+    assert c256.to_array().to_vec() == hex("8ea2b7ca516745bfeafc49904b496089")
+    assert k256.decrypt(c256).to_array().to_vec() == plain
+}
+
+test "RFC 3962 ciphertext stealing vectors" {
+    let k = AesKey.new(std.bytes.of_str("chicken teriyaki"))?
+    let text = std.bytes.of_str("I would like the General Gau's Chicken, please, and wonton soup.")
+    let c17 = cts_encrypt(k, text.view_of()[..17])?
+    assert c17 == hex("c6353568f2bf8cb4d8a580362da7ff7f97")
+    let c31 = cts_encrypt(k, text.view_of()[..31])?
+    assert c31 == hex("fc00783e0efdb2c1d445d4c8eff7ed2297687268d6ecccc0c07b25e25ecfe5")
+    let c32 = cts_encrypt(k, text.view_of()[..32])?
+    assert c32 == hex("39312523a78662d5be7fcbcc98ebf5a897687268d6ecccc0c07b25e25ecfe584")
+    for n in 16..text.len() + 1 {
+        assert cts_decrypt(k, cts_encrypt(k, text.view_of()[..n])?)? == text.slice(0, n)
+    }
+}
+
+test "RFC 3961 n-fold vectors" {
+    assert n_fold(std.bytes.of_str("012345"), 8) == hex("be072631276b1955")
+    assert n_fold(std.bytes.of_str("password"), 7) == hex("78a07b6caf85fa")
+    assert n_fold(std.bytes.of_str("Rough Consensus, and Running Code"), 8) == hex("bb6ed30870b7f0e0")
+    assert n_fold(std.bytes.of_str("kerberos"), 16) == hex("6b65726265726f737b9b5b2b93132b93")
+}
+
+test "RFC 3962 string to key vectors" {
+    let salt = std.bytes.of_str("ATHENA.MIT.EDUraeburn")
+    assert string_to_key(AES128_SHA1, "password", salt, 1)?.bytes == hex("42263c6e89f4fc28b8df68ee09799f15")
+    assert string_to_key(AES256_SHA1, "password", salt, 1)?.bytes
+        == hex("fe697b52bc0d3ce14432ba036a92e65bbb52280990a2fa27883998d72af30161")
+    assert string_to_key(AES256_SHA1, "password", salt, 1200)?.bytes
+        == hex("55a6ac740ad17b4846941051e1e8b0a7548d93b0ab30a8bc3ff16280382b8c2a")
+}
+
+test "RFC 8009 string to key vectors" {
+    let salt = hex("10df9dd783e5bc8acea1730e74355f61")
+    salt.push_bytes(std.bytes.of_str("ATHENA.MIT.EDUraeburn"))
+    assert string_to_key(AES128_SHA2, "password", salt, 32768)?.bytes == hex("089bca48b105ea6ea77ca5d2f39dc5e7")
+    assert string_to_key(AES256_SHA2, "password", salt, 32768)?.bytes
+        == hex("45bd806dbf6a833a9cffc1c94589a222367a79bc21c413718906e9f578a78467")
+}
+
+test "RFC 8009 encryption vectors" {
+    let k128 = Key { etype: AES128_SHA2, bytes: hex("3705d96080c17728a0e800eab6e0d23c") }
+    let plain = hex("000102030405")
+    let sealed = encrypt(k128, 2, hex("7bca285e2fd4130fb55b1a5c83bc5b24"), plain)?
+    assert sealed == hex("84d7f30754ed987bab0bf3506beb09cfb55402cef7e6877ce99e247e52d16ed4421dfdf8976c")
+    assert decrypt(k128, 2, sealed)? == plain
+    let k256 = Key { etype: AES256_SHA2, bytes: hex("6d404d37faf79f9df0d33568d320669800eb4836472ea8a026d16b7182460c52") }
+    let sealed256 = encrypt(k256, 2, hex("b80d3251c1f6471494256ffe712d0b9a"), plain)?
+    assert sealed256
+        == hex("4ed7b37c2bcac8f74f23c1cf07e62bc7b75fb3f637b9f559c7f664f69eab7b6092237526ea0d1f61cb20d69d10f2")
+    assert decrypt(k256, 2, sealed256)? == plain
+}
+
+test "RFC 8009 checksum vectors" {
+    let k = Key { etype: AES128_SHA2, bytes: hex("3705d96080c17728a0e800eab6e0d23c") }
+    assert checksum(k, 2, hex("000102030405060708090a0b0c0d0e0f1011121314"))? == hex("d78367186643d67b411cba9139fc1dee")
+}
+
+test "RFC 1320 MD4 and the NT hash" {
+    assert md4([]) == hex("31d6cfe0d16ae931b73c59d7e0c089c0")
+    assert md4(std.bytes.of_str("message digest")) == hex("d9130a8164549fe818874806e1c7014b")
+    assert nt_hash("password") == hex("8846f7eaee8fb117ad06bdd830b7586c")
+}
+
+test "RFC 2202 HMAC-MD5 and an RC4 vector" {
+    assert hmac_md5(std.bytes.of_str("Jefe"), std.bytes.of_str("what do ya want for nothing?"))
+        == hex("750c783e6ab0b503eaa86e310a5db738")
+    assert rc4(std.bytes.of_str("Key"), std.bytes.of_str("Plaintext")) == hex("bbf316e8d940af0ad3")
+}
+
+test "every profile round trips and refuses a changed byte" {
+    for etype in [AES128_SHA1, AES256_SHA1, AES128_SHA2, AES256_SHA2, RC4_HMAC] {
+        let k = Key { etype, bytes: repeat(7, key_len(etype)?) }
+        for n in 0u64..40 {
+            let plain = repeat(n.to_u8(), n)
+            let sealed = encrypt(k, 11, repeat(9, confounder_len(etype)), plain)?
+            assert decrypt(k, 11, sealed)? == plain
+            assert (try decrypt(k, 12, sealed)).is_err()
+            sealed[n % sealed.len()] = sealed[n % sealed.len()] ^ 1
+            assert (try decrypt(k, 11, sealed)).is_err()
+        }
+    }
+}
+
+test "RFC 6113 KRB-FX-CF2 vector for AES256" {
+    let a = string_to_key(AES256_SHA1, "key1", std.bytes.of_str("key1"), 0)?
+    let b = string_to_key(AES256_SHA1, "key2", std.bytes.of_str("key2"), 0)?
+    assert combine(a, b, "a", "b")?.bytes == hex("4d6ca4e629785c1f01baf55e2e548566b9617ae3a96868c337cb93b5e72b1c7b")
+}

@@ -1,0 +1,272 @@
+/// A strict definite-length BER reader and a DER writer.
+///
+/// LDAP (RFC 4511 section 5.1) allows only definite lengths, and Kerberos uses DER, so indefinite
+/// lengths are refused. Neither protocol needs tag numbers above 30, so those are refused too.
+/// Every length is checked against the bytes that remain before it is used.
+namespace asn1
+
+pub const BOOL: u8 = 0x01
+pub const INT: u8 = 0x02
+pub const BITS: u8 = 0x03
+pub const OCTETS: u8 = 0x04
+pub const NULL: u8 = 0x05
+pub const OID: u8 = 0x06
+pub const ENUM: u8 = 0x0a
+pub const UTF8: u8 = 0x0c
+pub const SEQ: u8 = 0x30
+pub const SET: u8 = 0x31
+pub const GENERAL_TIME: u8 = 0x18
+pub const GENERAL_STRING: u8 = 0x1b
+
+/// Constructed context tag `[n]`.
+pub fn ctx(n: u8) -> u8 { 0xa0 | n }
+
+/// Primitive context tag `[n]`.
+pub fn ctx_prim(n: u8) -> u8 { 0x80 | n }
+
+/// Constructed application tag.
+pub fn app(n: u8) -> u8 { 0x60 | n }
+
+/// Input that breaks the encoding rules, or does not have the expected shape.
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+/// A cursor over one level of an encoding.
+pub struct Reader {
+    priv d: [u8]
+    priv at: u64
+}
+
+/// One element: its tag and its contents.
+pub struct Element {
+    pub tag: u8
+    pub body: [u8]
+}
+
+pub fn Reader.new(d: [u8]) -> Reader from { d } { Reader { d, at: 0 } }
+
+pub fn Reader.done(r: Reader) -> bool { r.at >= r.d.len() }
+
+/// The tag of the next element, or 0 at the end. Tag 0 is reserved, so no element has it.
+pub fn Reader.peek(r: Reader) -> u8 { if r.at < r.d.len() { r.d[r.at] } else { 0 } }
+
+/// What is left at this level.
+pub fn Reader.rest(r: Reader) -> [u8] from { r } { r.d[r.at..] }
+
+/// Read the next element, whatever it is.
+pub fn Reader.any(mut r: Reader) -> Element from { r } fails { Bad } {
+    let from = r.at
+    let head = header(r.d, from)?
+    let .Some(h) = head else { fail Bad { at: from } }
+    if h.len > r.d.len() - h.body { fail Bad { at: from } }
+    r.at = h.body + h.len
+    Element { tag: r.d[from], body: r.d[h.body..h.body + h.len] }
+}
+
+/// Read the next element, which must have this tag, and open it.
+pub fn Reader.open(mut r: Reader, tag: u8) -> Reader from { r } fails { Bad } {
+    Reader { d: r.bytes(tag)?, at: 0 }
+}
+
+/// Read the contents of the next element, which must have this tag.
+pub fn Reader.bytes(mut r: Reader, tag: u8) -> [u8] from { r } fails { Bad } {
+    if r.peek() != tag { fail Bad { at: r.at } }
+    let e = r.any()?
+    e.body
+}
+
+/// Like [[Reader.open]] for an optional element: `None` when the next tag is different.
+pub fn Reader.open_opt(mut r: Reader, tag: u8) -> Option<Reader> from { r } fails { Bad } {
+    if r.peek() != tag { return .None }
+    .Some(r.open(tag)?)
+}
+
+pub fn Reader.int(mut r: Reader, tag: u8) -> i64 fails { Bad } {
+    let at = r.at
+    let b = r.bytes(tag)?
+    parse_int(b) catch { _ => fail Bad { at } }
+}
+
+pub fn Reader.boolean(mut r: Reader, tag: u8) -> bool fails { Bad } {
+    let at = r.at
+    let b = r.bytes(tag)?
+    if b.len() != 1 { fail Bad { at } }
+    b[0] != 0
+}
+
+/// An octet string or restricted string that must be UTF-8.
+pub fn Reader.text(mut r: Reader, tag: u8) -> str fails { Bad } {
+    let at = r.at
+    let b = r.bytes(tag)?
+    std.text.from_utf8_slice(b) catch { _ => fail Bad { at } }
+}
+
+/// Two's complement integer contents of 1 to 8 bytes.
+pub fn parse_int(b: [u8]) -> i64 fails { Bad } {
+    if b.len() == 0 || b.len() > 8 { fail Bad { at: 0 } }
+    let v: u64 = if b[0] >= 0x80 { std.u64.MAX } else { 0 }
+    for x in b { v = (v << 8) | x.to_u64() }
+    v.to_i64()
+}
+
+@derive(Copy)
+pub struct Header {
+    /// Offset of the contents.
+    pub body: u64
+    /// Length of the contents.
+    pub len: u64
+}
+
+/// Read the tag and length at `from`. `None` means more bytes are needed to tell.
+pub fn header(d: [u8], from: u64) -> Option<Header> fails { Bad } {
+    if from >= d.len() { return .None }
+    let tag = d[from]
+    if tag == 0 || tag & 0x1f == 0x1f { fail Bad { at: from } }
+    if from + 1 >= d.len() { return .None }
+    let first = d[from + 1]
+    if first < 0x80 { return .Some(Header { body: from + 2, len: first.to_u64() }) }
+    let n = (first & 0x7f).to_u64()
+    if n == 0 || n > 4 { fail Bad { at: from } }
+    if d.len() - from - 2 < n { return .None }
+    let len: u64 = 0
+    for i in 0..n { len = (len << 8) | d[from + 2 + i].to_u64() }
+    .Some(Header { body: from + 2 + n, len })
+}
+
+/// Builds DER. Constructed elements are opened, filled and closed.
+pub struct Writer { pub out: std.bytes.Bytes }
+
+pub fn Writer.new() -> Writer { Writer { out: std.bytes.Bytes.new() } }
+
+pub fn Writer.finish(move w: Writer) -> Vec<u8> { std.bytes.Bytes.into_vec(move w.out) }
+
+/// Start a constructed element. Pass the result to [[Writer.close]].
+pub fn Writer.open(mut w: Writer, tag: u8) -> u64 {
+    w.out.push_byte(tag)
+    w.out.push_byte(0)
+    w.out.len()
+}
+
+/// End the element that `mark` started, now that its length is known.
+pub fn Writer.close(mut w: Writer, mark: u64) {
+    let len = w.out.len() - mark
+    if len < 0x80 {
+        w.out.set(mark - 1, len.to_u8())
+        return
+    }
+    let n = len_bytes(len)
+    for _i in 0..n { w.out.push_byte(0) }
+    w.out.copy_within(mark + n, mark, len)
+    w.out.set(mark - 1, 0x80 | n.to_u8())
+    for i in 0..n { w.out.set(mark + i, (len >> (8 * (n - 1 - i))).to_u8()) }
+}
+
+priv fn len_bytes(len: u64) -> u64 {
+    let n: u64 = 1
+    let v = len >> 8
+    while v != 0 {
+        n += 1
+        v = v >> 8
+    }
+    n
+}
+
+pub fn Writer.bytes(mut w: Writer, tag: u8, body: [u8]) {
+    w.out.push_byte(tag)
+    let len = body.len()
+    if len < 0x80 {
+        w.out.push_byte(len.to_u8())
+    } else {
+        let n = len_bytes(len)
+        w.out.push_byte(0x80 | n.to_u8())
+        for i in 0..n { w.out.push_byte((len >> (8 * (n - 1 - i))).to_u8()) }
+    }
+    w.out.push_bytes(body)
+}
+
+pub fn Writer.text(mut w: Writer, tag: u8, s: str) {
+    w.bytes(tag, std.bytes.of_str(s))
+}
+
+pub fn Writer.int(mut w: Writer, tag: u8, v: i64) {
+    let n: u64 = 8
+    // Drop leading bytes that only repeat the sign.
+    while n > 1 {
+        let top = v >> (8 * (n - 1) - 1).to_i64()
+        if top != 0 && top != -1 { break }
+        n -= 1
+    }
+    let body: Vec<u8> = []
+    for i in 0..n { body.push((v.to_u64() >> (8 * (n - 1 - i))).to_u8()) }
+    w.bytes(tag, body)
+}
+
+pub fn Writer.boolean(mut w: Writer, tag: u8, v: bool) {
+    let b: u8 = if v { 0xff } else { 0 }
+    w.bytes(tag, [b])
+}
+
+/// Bytes that are already encoded.
+pub fn Writer.raw(mut w: Writer, encoded: [u8]) { w.out.push_bytes(encoded) }
+
+/// An explicitly tagged integer: `[n] INTEGER`.
+pub fn Writer.ctx_int(mut w: Writer, n: u8, v: i64) {
+    let m = w.open(ctx(n))
+    w.int(INT, v)
+    w.close(m)
+}
+
+/// An explicitly tagged octet string: `[n] OCTET STRING`.
+pub fn Writer.ctx_octets(mut w: Writer, n: u8, body: [u8]) {
+    let m = w.open(ctx(n))
+    w.bytes(OCTETS, body)
+    w.close(m)
+}
+
+/// Dotted text to OID contents.
+pub fn oid_encode(dotted: str) -> Vec<u8> fails { Bad } {
+    let parts: Vec<u64> = []
+    for p in dotted.split(".") {
+        parts.push(std.num.parse_u64(p) catch { _ => fail Bad { at: parts.len() } })
+    }
+    if parts.len() < 2 || parts[0] > 2 || (parts[0] < 2 && parts[1] > 39) || parts[1] > 0xffff_ffff {
+        fail Bad { at: 0 }
+    }
+    let out: Vec<u8> = []
+    push_base128(mut out, parts[0] * 40 + parts[1])
+    for i in 2..parts.len() { push_base128(mut out, parts[i]) }
+    out
+}
+
+priv fn push_base128(mut out: Vec<u8>, v: u64) {
+    let shift: u64 = 0
+    while shift + 7 < 64 && (v >> (shift + 7)) != 0 { shift += 7 }
+    loop {
+        let more: u8 = if shift > 0 { 0x80 } else { 0 }
+        out.push(((v >> shift) & 0x7f).to_u8() | more)
+        if shift == 0 { break }
+        shift -= 7
+    }
+}
+
+/// OID contents to dotted text.
+pub fn oid_decode(b: [u8]) -> str fails { Bad } {
+    let out: str = ""
+    let v: u64 = 0
+    let first = true
+    if b.len() == 0 || b[b.len() - 1] >= 0x80 { fail Bad { at: 0 } }
+    for i in 0..b.len() {
+        if v >> 56 != 0 { fail Bad { at: i } }
+        v = (v << 7) | (b[i] & 0x7f).to_u64()
+        if b[i] >= 0x80 { continue }
+        if first {
+            let top: u64 = if v < 40 { 0 } else if v < 80 { 1 } else { 2 }
+            out.push("$top.${v - top * 40}")
+            first = false
+        } else {
+            out.push(".$v")
+        }
+        v = 0
+    }
+    out
+}

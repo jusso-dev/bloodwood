@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="t d">
+  <title id="t">Bloodwood</title>
+  <desc id="d">A triangular tree canopy with a directory hierarchy cut out of it as branches. Red sap drips from the trunk.</desc>
+  <defs>
+    <mask id="m">
+      <rect width="256" height="256" fill="#fff"/>
+      <g fill="none" stroke="#000" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M128 200V74"/>
+        <path d="M128 116l27 -0M128 116h-27"/>
+        <path d="M80 158h96"/>
+      </g>
+      <g fill="#000">
+        <circle cx="128" cy="70" r="11"/>
+        <circle cx="98" cy="116" r="10"/><circle cx="158" cy="116" r="10"/>
+        <circle cx="74" cy="158" r="10"/><circle cx="182" cy="158" r="10"/>
+      </g>
+    </mask>
+  </defs>
+  <path d="M128 22 28 188h200z" fill="#1F4D3A" stroke="#1F4D3A" stroke-width="20" stroke-linejoin="round" mask="url(#m)"/>
+  <path d="M121 186h14c0 14 1 18 7 26a17.500 17.500 0 1 1-28 0c6-8 7-12 7-26z" fill="#D7263D"/>
+</svg>

@@ -1,0 +1,147 @@
+/// Access checks (MS-ADTS section 5.1.3.3) and inheritance (MS-DTYP section 2.5.3.4).
+namespace sec
+
+/// Who is asking: the user, then every group and well-known SID that applies.
+pub struct Token {
+    pub sids: Vec<Sid>
+    /// The directory service itself, which no descriptor limits.
+    pub is_system: bool = false
+}
+
+pub fn Token.has(t: Token, sid: Sid) -> bool { t.sids.any({ s => s == sid }) }
+
+/// Turn the generic rights into directory rights (MS-ADTS section 5.1.3.2).
+pub fn map_generic(mask: u32) -> u32 {
+    let m = mask & 0x0fff_ffff
+    if mask & GENERIC_ALL != 0 { m = m | FULL_CONTROL }
+    if mask & GENERIC_READ != 0 { m = m | READ_CONTROL | LIST_CONTENTS | READ_PROPERTY | LIST_OBJECT }
+    if mask & GENERIC_WRITE != 0 { m = m | READ_CONTROL | VALIDATED_WRITE | WRITE_PROPERTY }
+    if mask & GENERIC_EXECUTE != 0 { m = m | READ_CONTROL | LIST_CONTENTS }
+    m
+}
+
+/// Which of the rights in `want` the token gets.
+///
+/// `chain` names the thing being touched, narrowest first: a property then its property set, an
+/// extended right, or a child class. An entry with an object GUID counts only when that GUID is
+/// in `chain`. `self_sid` is the SID of the object, which stands in for PRINCIPAL SELF.
+pub fn granted(d: Descriptor, t: Token, self_sid: Option<Sid>, want: u32, chain: [Guid]) -> u32 {
+    if t.is_system { return want }
+    let left = want
+    let got: u32 = 0
+    let is_self = if self_sid is .Some(s) { t.has(s) } else { false }
+    let me = principal_self()
+    let owner_entry = owner_rights()
+    let owns = if d.owner is .Some(o) { t.has(o) } else { false }
+    let .Some(acl) = d.dacl else { return want }
+    if owns && !acl.any({ a => a.flags & INHERIT_ONLY == 0 && a.sid == owner_entry }) {
+        got = want & (READ_CONTROL | WRITE_DACL)
+        left = left & ~got
+    }
+    for a in acl {
+        if left == 0 { break }
+        if a.flags & INHERIT_ONLY != 0 { continue }
+        let allow = a.kind == ALLOW || a.kind == ALLOW_OBJECT
+        let deny = a.kind == DENY || a.kind == DENY_OBJECT
+        if !allow && !deny { continue }
+        let hit = map_generic(a.mask) & left
+        if hit == 0 { continue }
+        if a.object is .Some(g) {
+            let named = false
+            for c in chain { if c == g { named = true } }
+            if !named { continue }
+        }
+        if !(t.has(a.sid) || (is_self && a.sid == me) || (owns && a.sid == owner_entry)) { continue }
+        left = left & ~hit
+        if allow { got = got | hit }
+    }
+    got
+}
+
+pub fn allowed(d: Descriptor, t: Token, self_sid: Option<Sid>, want: u32, chain: [Guid]) -> bool {
+    granted(d, t, self_sid, want, chain) == want
+}
+
+/// The entries a child of class `class` gets from its parent's list.
+priv fn inherited(parent: Vec<Ace>, class: Guid, owner: Sid, group: Sid) -> Vec<Ace> {
+    let out: Vec<Ace> = []
+    let co = creator_owner()
+    let cg = creator_group()
+    for a in parent {
+        if a.flags & CONTAINER_INHERIT == 0 { continue }
+        let applies = if a.inherits is .Some(g) { g == class } else { true }
+        let goes_on = a.flags & NO_PROPAGATE == 0
+        let generic = a.mask & 0xf000_0000 != 0
+        let creator = a.sid == co || a.sid == cg
+        if applies && (generic || creator) {
+            // Split: an effective copy with real rights and SID, then the template for grandchildren.
+            let sid = if a.sid == co { owner.clone() } else if a.sid == cg { group.clone() } else { a.sid.clone() }
+            out.push(Ace {
+                kind: a.kind, flags: INHERITED, mask: map_generic(a.mask), object: a.object,
+                inherits: .None, sid, extra: a.extra.clone(),
+            })
+            if goes_on {
+                let keep = a.clone()
+                keep.flags = (a.flags & ~NO_PROPAGATE) | INHERIT_ONLY | INHERITED
+                out.push(keep)
+            }
+            continue
+        }
+        if !applies && !goes_on { continue }
+        let copy = a.clone()
+        copy.flags = (a.flags & (OBJECT_INHERIT | CONTAINER_INHERIT)) | INHERITED
+        if !goes_on { copy.flags = INHERITED }
+        if !applies { copy.flags = copy.flags | INHERIT_ONLY }
+        out.push(copy)
+    }
+    out
+}
+
+/// Explicit entries in canonical order: denies first, then allows.
+priv fn explicit(acl: Vec<Ace>, class: Guid, owner: Sid, group: Sid) -> Vec<Ace> {
+    let _ = class
+    let deny: Vec<Ace> = []
+    let allow: Vec<Ace> = []
+    let co = creator_owner()
+    let cg = creator_group()
+    for a in acl {
+        if a.flags & INHERITED != 0 { continue }
+        let c = a.clone()
+        if c.flags & INHERIT_ONLY == 0 {
+            if c.sid == co { c.sid = owner.clone() } else if c.sid == cg { c.sid = group.clone() }
+            c.mask = map_generic(c.mask)
+        }
+        if a.kind == DENY || a.kind == DENY_OBJECT { deny.push(c) } else { allow.push(c) }
+    }
+    deny.append_move(move allow)
+    deny
+}
+
+/// The descriptor of an object: its explicit entries plus what its parent passes down.
+///
+/// `base` holds the explicit part: the class default, the creator's descriptor, or the
+/// descriptor already on the object when a parent changed.
+pub fn with_inheritance(base: Descriptor, parent: Option<Descriptor>, class: Guid, owner: Sid, group: Sid) -> Descriptor {
+    let own = base.owner ?? owner
+    let grp = base.group ?? group
+    let out = Descriptor {
+        control: (base.control & (DACL_PROTECTED | SACL_PROTECTED)) | SELF_RELATIVE,
+        owner: .Some(own.clone()),
+        group: .Some(grp.clone()),
+    }
+    let dacl: Vec<Ace> = if base.dacl is .Some(a) { explicit(a, class, own, grp) } else { [] }
+    let sacl: Vec<Ace> = if base.sacl is .Some(a) { explicit(a, class, own, grp) } else { [] }
+    if parent is .Some(p) {
+        if base.control & DACL_PROTECTED == 0 {
+            out.control = out.control | DACL_AUTO_INHERITED
+            if p.dacl is .Some(a) { dacl.append_move(inherited(a, class, own, grp)) }
+        }
+        if base.control & SACL_PROTECTED == 0 {
+            out.control = out.control | SACL_AUTO_INHERITED
+            if p.sacl is .Some(a) { sacl.append_move(inherited(a, class, own, grp)) }
+        }
+    }
+    out.dacl = .Some(move dacl)
+    if sacl.len() > 0 { out.sacl = .Some(move sacl) }
+    out
+}

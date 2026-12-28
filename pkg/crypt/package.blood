@@ -1,0 +1,6 @@
+/// Kerberos and NT cryptographic profiles. Pure functions: no host access.
+Package {
+    name: "crypt"
+    version: "0.1.0"
+    caps: []
+}

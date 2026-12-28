@@ -1,0 +1,204 @@
+/// Security descriptors, ACLs and ACEs in their self-relative form (MS-DTYP sections 2.4.4 to 2.4.6).
+namespace sec
+
+// Access rights on directory objects (MS-ADTS section 5.1.3.2).
+pub const CREATE_CHILD: u32 = 0x1
+pub const DELETE_CHILD: u32 = 0x2
+pub const LIST_CONTENTS: u32 = 0x4
+pub const VALIDATED_WRITE: u32 = 0x8
+pub const READ_PROPERTY: u32 = 0x10
+pub const WRITE_PROPERTY: u32 = 0x20
+pub const DELETE_TREE: u32 = 0x40
+pub const LIST_OBJECT: u32 = 0x80
+pub const CONTROL_ACCESS: u32 = 0x100
+pub const DELETE: u32 = 0x1_0000
+pub const READ_CONTROL: u32 = 0x2_0000
+pub const WRITE_DACL: u32 = 0x4_0000
+pub const WRITE_OWNER: u32 = 0x8_0000
+pub const SYSTEM_SECURITY: u32 = 0x100_0000
+pub const GENERIC_ALL: u32 = 0x1000_0000
+pub const GENERIC_EXECUTE: u32 = 0x2000_0000
+pub const GENERIC_WRITE: u32 = 0x4000_0000
+pub const GENERIC_READ: u32 = 0x8000_0000
+/// Everything a directory object defines.
+pub const FULL_CONTROL: u32 = 0xf_01ff
+
+// ACE types.
+pub const ALLOW: u8 = 0
+pub const DENY: u8 = 1
+pub const AUDIT: u8 = 2
+pub const ALLOW_OBJECT: u8 = 5
+pub const DENY_OBJECT: u8 = 6
+pub const AUDIT_OBJECT: u8 = 7
+
+// ACE flags.
+pub const OBJECT_INHERIT: u8 = 0x01
+pub const CONTAINER_INHERIT: u8 = 0x02
+pub const NO_PROPAGATE: u8 = 0x04
+pub const INHERIT_ONLY: u8 = 0x08
+pub const INHERITED: u8 = 0x10
+
+// Control flags.
+pub const OWNER_DEFAULTED: u16 = 0x0001
+pub const DACL_PRESENT: u16 = 0x0004
+pub const SACL_PRESENT: u16 = 0x0010
+pub const DACL_AUTO_INHERITED: u16 = 0x0400
+pub const SACL_AUTO_INHERITED: u16 = 0x0800
+pub const DACL_PROTECTED: u16 = 0x1000
+pub const SACL_PROTECTED: u16 = 0x2000
+pub const SELF_RELATIVE: u16 = 0x8000
+
+/// One access control entry.
+pub struct Ace {
+    pub kind: u8
+    pub flags: u8
+    pub mask: u32
+    /// The property, property set, extended right or child class this entry covers.
+    pub object: Option<Guid> = .None
+    /// The class that inherits this entry.
+    pub inherits: Option<Guid> = .None
+    pub sid: Sid
+    /// Condition bytes of a callback entry, or the whole body of a type this code does not know.
+    pub extra: Vec<u8> = []
+}
+
+pub struct Descriptor {
+    pub control: u16 = 0
+    pub owner: Option<Sid> = .None
+    pub group: Option<Sid> = .None
+    pub dacl: Option<Vec<Ace>> = .None
+    pub sacl: Option<Vec<Ace>> = .None
+}
+
+/// Whether the entry type carries the two optional GUIDs.
+priv fn is_object(kind: u8) -> bool { kind is 5 | 6 | 7 | 8 | 11 | 12 | 15 | 16 }
+
+/// Whether this code understands the layout of the entry type.
+priv fn is_known(kind: u8) -> bool { kind <= 3 || (kind >= 5 && kind <= 18) }
+
+priv fn read_sid(b: [u8], at: u64, end: u64) -> Sid fails { Bad } {
+    let n = sid_len(b, at)?
+    if at + n > end { fail Bad { at } }
+    Sid.from_bytes(b[at..at + n])?
+}
+
+priv fn read_acl(b: [u8], at: u64) -> Vec<Ace> fails { Bad } {
+    if at + 8 > b.len() { fail Bad { at } }
+    let size = le16(b, at + 2).to_u64()
+    if size < 8 || size > b.len() - at { fail Bad { at } }
+    let end = at + size
+    let out: Vec<Ace> = []
+    let p = at + 8
+    for _i in 0..le16(b, at + 4) {
+        if p + 8 > end { fail Bad { at: p } }
+        let n = le16(b, p + 2).to_u64()
+        if n < 8 || n > end - p { fail Bad { at: p } }
+        let stop = p + n
+        let kind = b[p]
+        let flags = b[p + 1]
+        if !is_known(kind) {
+            out.push(Ace { kind, flags, mask: 0, sid: everyone(), extra: b[p + 4..stop].to_vec() })
+            p = stop
+            continue
+        }
+        let mask = le32(b, p + 4)
+        let q = p + 8
+        let object: Option<Guid> = .None
+        let inherits: Option<Guid> = .None
+        if is_object(kind) {
+            if q + 4 > stop { fail Bad { at: q } }
+            let present = le32(b, q)
+            q += 4
+            if present & 1 != 0 {
+                if q + 16 > stop { fail Bad { at: q } }
+                object = .Some(Guid.from_bytes(b[q..q + 16])?)
+                q += 16
+            }
+            if present & 2 != 0 {
+                if q + 16 > stop { fail Bad { at: q } }
+                inherits = .Some(Guid.from_bytes(b[q..q + 16])?)
+                q += 16
+            }
+        }
+        let sid = read_sid(b, q, stop)?
+        q += sid.b.len()
+        out.push(Ace { kind, flags, mask, object, inherits, sid, extra: b[q..stop].to_vec() })
+        p = stop
+    }
+    out
+}
+
+pub fn Descriptor.from_bytes(b: [u8]) -> Descriptor fails { Bad } {
+    if b.len() < 20 || b[0] != 1 { fail Bad { at: 0 } }
+    let control = le16(b, 2)
+    if control & SELF_RELATIVE == 0 { fail Bad { at: 2 } }
+    let owner_at = le32(b, 4).to_u64()
+    let group_at = le32(b, 8).to_u64()
+    let sacl_at = le32(b, 12).to_u64()
+    let dacl_at = le32(b, 16).to_u64()
+    let d = Descriptor { control }
+    if owner_at != 0 { d.owner = .Some(read_sid(b, owner_at, b.len())?) }
+    if group_at != 0 { d.group = .Some(read_sid(b, group_at, b.len())?) }
+    if control & SACL_PRESENT != 0 && sacl_at != 0 { d.sacl = .Some(read_acl(b, sacl_at)?) }
+    if control & DACL_PRESENT != 0 && dacl_at != 0 { d.dacl = .Some(read_acl(b, dacl_at)?) }
+    d
+}
+
+priv fn write_ace(mut out: std.bytes.Bytes, a: Ace) {
+    let start = out.len()
+    out.push_byte(a.kind)
+    out.push_byte(a.flags)
+    out.push_u16_le(0)
+    if is_known(a.kind) {
+        out.push_u32_le(a.mask)
+        if is_object(a.kind) {
+            let present: u32 = (if a.object.is_some() { 1 } else { 0 }) | (if a.inherits.is_some() { 2 } else { 0 })
+            out.push_u32_le(present)
+            if a.object is .Some(g) { out.push_bytes(g.b) }
+            if a.inherits is .Some(g) { out.push_bytes(g.b) }
+        }
+        out.push_bytes(a.sid.b)
+    }
+    out.push_bytes(a.extra)
+    while (out.len() - start) % 4 != 0 { out.push_byte(0) }
+    out.put_u16_le(start + 2, (out.len() - start).to_u16())
+}
+
+priv fn write_acl(mut out: std.bytes.Bytes, acl: Vec<Ace>) {
+    let start = out.len()
+    let revision: u8 = if acl.any({ a => a.kind >= 5 }) { 4 } else { 2 }
+    out.push_byte(revision)
+    out.push_byte(0)
+    out.push_u16_le(0)
+    out.push_u16_le(acl.len().to_u16())
+    out.push_u16_le(0)
+    for a in acl { write_ace(mut out, a) }
+    out.put_u16_le(start + 2, (out.len() - start).to_u16())
+}
+
+pub fn Descriptor.to_bytes(d: Descriptor) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(20)
+    out.set(0, 1)
+    let control = d.control & ~(DACL_PRESENT | SACL_PRESENT)
+    control = control | SELF_RELATIVE
+    if d.sacl is .Some(acl) {
+        control = control | SACL_PRESENT
+        out.put_u32_le(12, out.len().to_u32())
+        write_acl(mut out, acl)
+    }
+    if d.dacl is .Some(acl) {
+        control = control | DACL_PRESENT
+        out.put_u32_le(16, out.len().to_u32())
+        write_acl(mut out, acl)
+    }
+    if d.owner is .Some(s) {
+        out.put_u32_le(4, out.len().to_u32())
+        out.push_bytes(s.b)
+    }
+    if d.group is .Some(s) {
+        out.put_u32_le(8, out.len().to_u32())
+        out.push_bytes(s.b)
+    }
+    out.put_u16_le(2, control)
+    out.into_vec()
+}

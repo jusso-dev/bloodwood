@@ -1,0 +1,6 @@
+/// SIDs, GUIDs, security descriptors and access checks. Pure functions: no host access.
+Package {
+    name: "sec"
+    version: "0.1.0"
+    caps: []
+}

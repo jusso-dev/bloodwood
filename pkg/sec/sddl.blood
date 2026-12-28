@@ -1,0 +1,244 @@
+/// The security descriptor definition language (MS-DTYP section 2.5.1).
+namespace sec
+
+/// The SIDs that relative aliases such as `DA` and `EA` depend on.
+pub struct Realm {
+    pub domain: Sid
+    pub root: Sid
+}
+
+@derive(Copy)
+priv struct Name32 { name: str, value: u32 }
+
+priv const RIGHTS: [(str, u32); 21] = [
+    ("GA", 0x1000_0000), ("GX", 0x2000_0000), ("GW", 0x4000_0000), ("GR", 0x8000_0000),
+    ("CC", 0x1), ("DC", 0x2), ("LC", 0x4), ("SW", 0x8), ("RP", 0x10), ("WP", 0x20), ("DT", 0x40),
+    ("LO", 0x80), ("CR", 0x100), ("SD", 0x1_0000), ("RC", 0x2_0000), ("WD", 0x4_0000), ("WO", 0x8_0000),
+    ("AS", 0x100_0000), ("MA", 0x200_0000), ("FA", 0x1f_01ff), ("KA", 0xf_003f),
+]
+
+priv const FLAGS: [(str, u32); 7] = [
+    ("OI", 0x1), ("CI", 0x2), ("NP", 0x4), ("IO", 0x8), ("ID", 0x10), ("SA", 0x40), ("FA", 0x80),
+]
+
+priv const KINDS: [(str, u32); 7] = [
+    ("A", 0), ("D", 1), ("AU", 2), ("OA", 5), ("OD", 6), ("OU", 7), ("ML", 17),
+]
+
+/// Aliases for `S-1-5-32-x`.
+priv const BUILTIN: [(str, u32); 21] = [
+    ("BA", 544), ("BU", 545), ("BG", 546), ("PU", 547), ("AO", 548), ("SO", 549), ("PO", 550), ("BO", 551),
+    ("RE", 552), ("RU", 554), ("RD", 555), ("NO", 556), ("MU", 558), ("LU", 559), ("IS", 568), ("CY", 569),
+    ("ER", 573), ("CD", 574), ("HA", 578), ("AA", 579), ("RM", 580),
+]
+
+/// Aliases for a RID in the domain.
+priv const DOMAIN: [(str, u32); 14] = [
+    ("LA", 500), ("LG", 501), ("DA", 512), ("DU", 513), ("DG", 514), ("DC", 515), ("DD", 516), ("CA", 517),
+    ("PA", 520), ("CN", 522), ("AP", 525), ("KA", 526), ("RS", 553), ("RO", 498),
+]
+
+/// Aliases for a RID in the forest root domain.
+priv const ROOT: [(str, u32); 3] = [("SA", 518), ("EA", 519), ("EK", 527)]
+
+/// Aliases for `S-1-5-x`.
+priv const NT: [(str, u32); 12] = [
+    ("NU", 2), ("IU", 4), ("SU", 6), ("AN", 7), ("ED", 9), ("PS", 10), ("AU", 11), ("RC", 12),
+    ("SY", 18), ("LS", 19), ("NS", 20), ("WR", 33),
+]
+
+priv fn find(table: [(str, u32)], name: str) -> Option<u32> {
+    for e in table { if e.0 == name { return .Some(e.1) } }
+    .None
+}
+
+priv fn name_of(table: [(str, u32)], value: u32) -> Option<str> {
+    for e in table { if e.1 == value { return .Some(e.0.clone()) } }
+    .None
+}
+
+priv fn sid_from(token: str, r: Realm) -> Sid fails { Bad } {
+    if token.starts_with("S-") { return Sid.parse(token)? }
+    match token {
+        "WD" => return everyone()
+        "CO" => return creator_owner()
+        "CG" => return creator_group()
+        "OW" => return owner_rights()
+        _ => {}
+    }
+    if find(NT, token) is .Some(v) { return Sid.from_parts(5, [v]) }
+    if find(BUILTIN, token) is .Some(v) { return builtin(v) }
+    if find(ROOT, token) is .Some(v) { return r.root.child(v) }
+    if find(DOMAIN, token) is .Some(v) { return r.domain.child(v) }
+    fail Bad { at: 0 }
+}
+
+/// Sum two-letter codes from a table, or read a hexadecimal number.
+priv fn bits(s: str, table: [(str, u32)]) -> u32 fails { Bad } {
+    if s.starts_with("0x") {
+        let v: u32 = 0
+        for i in 2..s.len() {
+            let c = s.byte(i)
+            let digit: u8 = match c {
+                _ if c >= '0' && c <= '9' => c - '0'
+                _ if c >= 'a' && c <= 'f' => c - 'a' + 10
+                _ if c >= 'A' && c <= 'F' => c - 'A' + 10
+                _ => fail Bad { at: i }
+            }
+            if v >> 28 != 0 { fail Bad { at: i } }
+            v = (v << 4) | digit.to_u32()
+        }
+        return v
+    }
+    if s.len() % 2 != 0 { fail Bad { at: s.len() } }
+    let v: u32 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let .Some(b) = find(table, s[i..i + 2]) else { fail Bad { at: i } }
+        v = v | b
+        i += 2
+    }
+    v
+}
+
+priv fn acl_from(s: str, r: Realm) -> (u32, Vec<Ace>) fails { Bad } {
+    let open = s.find("(") ?? s.len()
+    let head: str = s[..open]
+    let control: u32 = 0
+    if head.starts_with("P") {
+        control = 1
+        head = head[1..]
+    }
+    if head.contains("AI") { control = control | 2 }
+    let out: Vec<Ace> = []
+    let at = open
+    while at < s.len() {
+        if s.byte(at) != '(' { fail Bad { at } }
+        let close = s.find_from(")", at) catch { _ => fail Bad { at } }
+        let entry: str = s[at + 1..close].clone()
+        let f = entry.split(";")
+        if f.len() < 6 { fail Bad { at } }
+        let .Some(kind) = find(KINDS, f[0]) else { fail Bad { at } }
+        let object: Option<Guid> = .None
+        let inherits: Option<Guid> = .None
+        if f[3].len() > 0 { object = .Some(Guid.parse(f[3])?) }
+        if f[4].len() > 0 { inherits = .Some(Guid.parse(f[4])?) }
+        out.push(Ace {
+            kind: kind.to_u8(), flags: bits(f[1], FLAGS)?.to_u8(), mask: bits(f[2], RIGHTS)?,
+            object, inherits, sid: sid_from(f[5], r)?,
+        })
+        at = close + 1
+    }
+    (control, out)
+}
+
+/// Parse SDDL text. Conditional entries are not supported.
+pub fn Descriptor.parse(s: str, r: Realm) -> Descriptor fails { Bad } {
+    let d = Descriptor { control: SELF_RELATIVE }
+    // Find each `X:` that is outside parentheses.
+    let marks: Vec<u64> = []
+    let depth: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '(' { depth += 1 }
+        if c == ')' {
+            if depth == 0 { fail Bad { at: i } }
+            depth -= 1
+        }
+        if c == ':' && depth == 0 {
+            if i == 0 { fail Bad { at: 0 } }
+            marks.push(i)
+        }
+    }
+    for m in 0..marks.len() {
+        let from = marks[m] + 1
+        let to = if m + 1 < marks.len() { marks[m + 1] - 1 } else { s.len() }
+        if to < from { fail Bad { at: from } }
+        let part: str = s[from..to]
+        match s.byte(marks[m] - 1) {
+            'O' => d.owner = .Some(sid_from(part, r)?)
+            'G' => d.group = .Some(sid_from(part, r)?)
+            'D' => {
+                let got = acl_from(part, r)?
+                if got.0 & 1 != 0 { d.control = d.control | DACL_PROTECTED }
+                if got.0 & 2 != 0 { d.control = d.control | DACL_AUTO_INHERITED }
+                d.dacl = .Some(got.1.clone())
+            }
+            'S' => {
+                let got = acl_from(part, r)?
+                if got.0 & 1 != 0 { d.control = d.control | SACL_PROTECTED }
+                if got.0 & 2 != 0 { d.control = d.control | SACL_AUTO_INHERITED }
+                d.sacl = .Some(got.1.clone())
+            }
+            _ => fail Bad { at: marks[m] }
+        }
+    }
+    d
+}
+
+priv fn sid_name(s: Sid, r: Realm) -> str {
+    if s.b[1] == 1 && s.b[7] == 5 {
+        if name_of(NT, s.rid()) is .Some(n) { return n }
+    }
+    if s == everyone() { return "WD" }
+    if s == creator_owner() { return "CO" }
+    if s == creator_group() { return "CG" }
+    if s == owner_rights() { return "OW" }
+    let up = s.domain()
+    if up == Sid.from_parts(5, [32]) {
+        if name_of(BUILTIN, s.rid()) is .Some(n) { return n }
+    }
+    if up == r.root {
+        if name_of(ROOT, s.rid()) is .Some(n) { return n }
+    }
+    if up == r.domain {
+        if name_of(DOMAIN, s.rid()) is .Some(n) { return n }
+    }
+    s.text()
+}
+
+priv fn bit_names(v: u32, table: [(str, u32)], skip: u64) -> str {
+    let out: str = ""
+    let left = v
+    for i in 0..table.len() - skip {
+        let e = table[i]
+        if left & e.1 == e.1 {
+            out.push(e.0)
+            left = left & ~e.1
+        }
+    }
+    if left == 0 { return out }
+    let hex: std.bytes.Bytes = std.bytes.Bytes.new()
+    hex.push_str("0x")
+    hex.push_hex(v.to_u64(), 8, .Lower)
+    hex.to_str() ?? ""
+}
+
+/// Write the descriptor as SDDL.
+pub fn Descriptor.text(d: Descriptor, r: Realm) -> str {
+    let out: str = ""
+    if d.owner is .Some(s) { out.push("O:${sid_name(s, r)}") }
+    if d.group is .Some(s) { out.push("G:${sid_name(s, r)}") }
+    if d.dacl is .Some(a) {
+        let p: str = if d.control & DACL_PROTECTED != 0 { "P" } else { "" }
+        let ai: str = if d.control & DACL_AUTO_INHERITED != 0 { "AI" } else { "" }
+        out.push("D:$p$ai${acl_text(a, r)}")
+    }
+    if d.sacl is .Some(a) {
+        let p: str = if d.control & SACL_PROTECTED != 0 { "P" } else { "" }
+        let ai: str = if d.control & SACL_AUTO_INHERITED != 0 { "AI" } else { "" }
+        out.push("S:$p$ai${acl_text(a, r)}")
+    }
+    out
+}
+
+priv fn acl_text(acl: Vec<Ace>, r: Realm) -> str {
+    let out: str = ""
+    for a in acl {
+        let kind = name_of(KINDS, a.kind.to_u32()) ?? "0x${a.kind}"
+        let object: str = if a.object is .Some(g) { g.text() } else { "" }
+        let inherits: str = if a.inherits is .Some(g) { g.text() } else { "" }
+        out.push("($kind;${bit_names(a.flags.to_u32(), FLAGS, 0)};${bit_names(a.mask, RIGHTS, 2)};$object;$inherits;${sid_name(a.sid, r)})")
+    }
+    out
+}
