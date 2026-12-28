@@ -184,6 +184,12 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
         out.push_bytes(ldap.encode_result(id, tag, result(dir.OPERATIONS_ERROR, 0x4dc, "A successful bind must be completed on this connection"), []))
         return true
     }
+    if q.op is .ModifyDn { delete_old, .. } {
+        if !delete_old {
+            out.push_bytes(ldap.encode_result(id, tag, result(dir.UNWILLING, 0x57, "A rename always takes the old name away"), []))
+            return true
+        }
+    }
     if c.role_asked(q.op) is .Some(asked) {
         let r = asked.0
         if !asked.1 {
@@ -673,7 +679,10 @@ priv fn Session.compare(mut s: Session, c: Core, dn: str, attr: str, value: Vec<
     match r {
         .Ok(found) => {
             if c.dit.schema.attr_id(attr).is_none() { return result(dir.NO_SUCH_ATTRIBUTE, 0x57, "Unknown attribute '$attr'") }
-            ldap.Outcome { code: if found.entries.len() == 1 { dir.COMPARE_TRUE } else { dir.COMPARE_FALSE } }
+            if found.entries.len() == 1 { return ldap.Outcome { code: dir.COMPARE_TRUE } }
+            let any = try c.dit.search(mut s.viewer, dir.Query { base: dn.clone(), scope: .Base, filter: .Present(attr.clone()), attrs: ["1.1"] })
+            if any is .Ok(x) { if x.entries.is_empty() { return result(dir.NO_SUCH_ATTRIBUTE, 0x2080, "'$attr' has no value here") } }
+            ldap.Outcome { code: dir.COMPARE_FALSE }
         }
         .Err(e) => ldap.Outcome.from_fault(e)
     }

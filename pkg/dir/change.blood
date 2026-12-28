@@ -179,7 +179,7 @@ priv fn Dit.check_covered(d: Dit, v: Viewer, o: Obj, known: Vec<Vec<u8>>) fails 
 }
 
 priv fn check_sam_name(name: str) fails { Fault } {
-    if name.len() == 0 || name.len() > 256 { fail fault(CONSTRAINT, 0x523, "The account name is empty or too long") }
+    if name.trim().is_empty() || name.len() > 256 { fail fault(CONSTRAINT, 0x523, "The account name is empty or too long") }
     for c in text_bytes(name) {
         if c < 0x20 || c is '"' | '/' | '\\' | '[' | ']' | ':' | ';' | '|' | '=' | ',' | '+' | '*' | '?' | '<' | '>' {
             fail fault(CONSTRAINT, 0x523, "The account name has a character that is not allowed")
@@ -397,6 +397,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
     }
     if is_group {
         if !o.has(A_GROUP_TYPE) { d.set_int(mut o, A_GROUP_TYPE, GROUP_SECURITY | GROUP_GLOBAL) }
+        if (o.int(A_GROUP_TYPE) ?? 0) & GROUP_BUILTIN != 0 && !v.token.is_system { fail fault(UNWILLING, 0x2141, "Only the system makes built-in groups") }
         d.check_group(o)?
         if d.sam_type(o) is .Some(t) { d.set_int(mut o, A_SAM_ACCOUNT_TYPE, t) }
     }
@@ -416,6 +417,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
         let start = uac ?? (if is_computer { UAC_WORKSTATION | UAC_DISABLED | UAC_NO_PASSWORD } else { UAC_NORMAL | UAC_DISABLED | UAC_NO_PASSWORD })
         if by_quota { start = UAC_WORKSTATION | (start & UAC_DISABLED) }
         d.apply_uac(v, mut o, 0, start)?
+        if start & UAC_SMARTCARD != 0 { d.set_random_keys(mut o, random(96)?) }
         for pair in [(A_PWD_LAST_SET, 0i64), (A_ACCOUNT_EXPIRES, NEVER), (A_BAD_PWD_COUNT, 0), (A_BAD_PASSWORD_TIME, 0),
             (A_LAST_LOGON, 0), (A_LAST_LOGOFF, 0), (A_LOGON_COUNT, 0), (A_CODE_PAGE, 0), (A_COUNTRY_CODE, 0)] {
             if !o.has(pair.0) { d.set_int(mut o, pair.0, pair.1) }
@@ -648,14 +650,40 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
         d.apply(mut o, a, ad, m, how)?
     }
     let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
-    if uac != old_uac { d.apply_uac(v, mut o, old_uac, uac)? }
+    if uac != old_uac {
+        d.apply_uac(v, mut o, old_uac, uac)?
+        // Whoever has to use a card must not know a password as well (MS-SAMR section 3.1.1.8.10).
+        if uac & ~old_uac & UAC_SMARTCARD != 0 { d.set_random_keys(mut o, random(96)?) }
+    }
     d.after_modify(v, before, mut o)?
     d.touch(mut o)
     d.check_unique(o)?
     d.check_schema(o)?
     d.check_special(o)?
+    let (was, now) = (before.int(A_PRIMARY_GROUP_ID) ?? 0, o.int(A_PRIMARY_GROUP_ID) ?? 0)
     d.put(move o)
     if sd_changed { d.reinherit(id)? }
+    // A new kind of account brings its own group, and leaves the old one for good.
+    if was != now && uac & UAC_KIND == old_uac & UAC_KIND { d.swap_primary_group(id, was, now)? }
+}
+
+/// Membership of the primary group is not listed in the group. So an account that takes a new one
+/// drops out of its list, and into that of the old one (MS-SAMR section 3.1.1.8.2).
+priv fn Dit.swap_primary_group(mut d: Dit, id: u64, old: i64, new: i64) fails { Fault } {
+    let .Some(o) = d.get(id) else { return }
+    let .Some(s) = o.sid() else { return }
+    let domain = s.domain()
+    for x in [(new, false), (old, true)] {
+        if x.0 <= 0 || x.0 > 0xffff_ffff { continue }
+        let .Some(g) = d.by_sid(domain.child(x.0.to_u32())) else { continue }
+        let group = d.edit(g)?
+        let members = group.values(A_MEMBER)
+        members.retain({ m => value_id(m) != id })
+        if x.1 { members.push(id_bytes(id)) }
+        d.set(mut group, A_MEMBER, move members)
+        d.touch(mut group)
+        d.put(move group)
+    }
 }
 
 /// A user changes their own password: the old one must be right and every rule applies.
@@ -963,8 +991,8 @@ priv fn Dit.bury(mut d: Dit, move o: Obj) fails { Fault } {
     let old_parent = o.parent
     let nc = d.nc_of(o.id)
     if d.well_known(nc, DELETED_OBJECTS) is .Some(bin_id) { o.parent = bin_id }
-    // Links to a deleted object disappear. With the Recycle Bin they would come back on restore,
-    // which needs deactivated links, so membership has to be restored by hand for now.
+    // Links to a deleted object disappear. With the Recycle Bin on, [[Dit.restore_links]] brings
+    // them back.
     d.detach(o.id)?
     if !bin { d.strip(mut o) }
     d.set_text(mut o, A_IS_DELETED, "TRUE")
@@ -1016,6 +1044,7 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
     o.parent = parent
     o.rdn = rdn.value.clone()
     d.mark_name(mut o)
+    let deleted: Option<Stamp> = if o.find(A_IS_DELETED) is .Some(x) { .Some(x.stamp) } else { .None }
     d.set(mut o, A_IS_DELETED, [])
     d.set(mut o, A_LAST_KNOWN_PARENT, [])
     if d.category_of(o.class) is .Some(cat) { d.set_one(mut o, A_OBJECT_CATEGORY, id_bytes(cat)) }
@@ -1030,6 +1059,33 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
     let id = o.id
     d.put(move o)
     d.refresh_descriptor(id)?
+    if d.recycle_bin() { if deleted is .Some(s) { d.restore_links(id, s)? } }
+}
+
+/// Put a restored object back into the groups and other links that its deletion took it out of.
+/// Those are the values that were removed by the same transaction, on whichever server that was.
+priv fn Dit.restore_links(mut d: Dit, id: u64, deleted: Stamp) fails { Fault } {
+    let holders: Vec<(u64, u32)> = []
+    d.objs.for_each { at, o => {
+        for a in o.attrs { if a.links.any({ l => went_with(l, id, deleted) }) { holders.push((at, a.id)) } }
+    } }
+    for h in holders {
+        let o = d.edit(h.0)?
+        let links: Vec<Link> = []
+        if o.find(h.1) is .Some(a) { links = a.links.clone() }
+        for i in 0..links.len() {
+            if !went_with(links[i], id, deleted) { continue }
+            links[i].present = true
+            links[i].stamp = d.stamp(links[i].stamp.version + 1)
+        }
+        o.put_links(h.1, links, d.stamp(1))
+        d.touch(mut o)
+        d.put(move o)
+    }
+}
+
+priv fn went_with(l: Link, id: u64, deleted: Stamp) -> bool {
+    !l.present && l.stamp.origin == deleted.origin && l.stamp.origin_usn == deleted.origin_usn && value_id(l.value) == id
 }
 
 /// Rename an object, move it, or both.
