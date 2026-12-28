@@ -142,6 +142,10 @@ SYSVOL has one owner, the PDC emulator. The other servers send it a list of thei
 files with hashes, and it answers with what to change. They refuse writes
 themselves, because the next copy would undo them.
 
+Of the directory replication interface (MS-DRSR), only what administration tools need
+is there: name lookups, service names, and lists of controllers, sites and role holders
+(`rpc_directory.blood`, `rpc_controllers.blood`). Replication itself is not.
+
 ## Web services (`pkg/web`, `pkg/dc/web_*.blood`)
 
 Microsoft's PowerShell module for Active Directory does not use LDAP. It sends SOAP

@@ -60,7 +60,11 @@ These were built or changed after the test, or could not be examined without Win
 - **Active Directory Web Services** with Microsoft's PowerShell module (`Get-ADUser`
   and the rest). Microsoft's WCF libraries for .NET work with it, but the module has
   not been run.
-- **"Detect Now"**, with the server's log open.
+- **"Detect Now"**. Two likely causes have been found and fixed since. The console is
+  built on .NET, which describes each domain controller with a call that Bloodwood did
+  not have (`IDL_DRSDomainControllerInfo`). An administrator who asked for a file's audit
+  list was also refused. `tests/interop/status_check.py` now reads everything that
+  Microsoft says the feature compares. Only Windows can show whether that is all of it.
 
 One version of Windows was tested, as a member server. Windows 10 and 11, older
 servers, and trusts or replication with Windows domain controllers are untested.

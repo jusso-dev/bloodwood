@@ -1,0 +1,128 @@
+/// What the directory replication interface says about domain controllers (MS-DRSR sections 4.1.4
+/// and 4.1.5). Windows consoles use it to list controllers and find out who holds which role.
+namespace dc
+
+// Lists that a name lookup gives in place of one name's translation (MS-DRSR section 4.1.4.1.2).
+priv const LIST_SITES: u32 = 0xffff_ffff
+priv const LIST_SERVERS_IN_SITE: u32 = 0xffff_fffe
+priv const LIST_DOMAINS_IN_SITE: u32 = 0xffff_fffd
+priv const LIST_SERVERS_FOR_DOMAIN_IN_SITE: u32 = 0xffff_fffc
+priv const LIST_INFO_FOR_SERVER: u32 = 0xffff_fffb
+priv const LIST_ROLES: u32 = 0xffff_fffa
+priv const LIST_DOMAINS: u32 = 0xffff_fff7
+priv const LIST_NCS: u32 = 0xffff_fff6
+priv const LIST_SERVERS_WITH_DCS_IN_SITE: u32 = 0xffff_fff3
+priv const LIST_CATALOGS: u32 = 0xffff_fff1
+
+/// The objects that describe one domain controller.
+@derive(Copy)
+pub struct Controller {
+    pub dsa: u64
+    pub server: u64
+    pub site: u64
+    /// 0 when the server object does not lead to an account.
+    pub computer: u64
+}
+
+pub fn Core.controller_of(c: Core, dsa: u64) -> Option<Controller> {
+    let d = c.dit
+    let .Some(o) = d.get(dsa) else { return .None }
+    if o.is_deleted() || !d.is_a(o, "nTDSDSA") { return .None }
+    let .Some(server) = d.get(o.parent) else { return .None }
+    let .Some(servers) = d.get(server.parent) else { return .None }
+    .Some(Controller { dsa, server: server.id, site: servers.parent, computer: server.target(dir.A_SERVER_REFERENCE) ?? 0 })
+}
+
+/// Every domain controller that the caller may see.
+pub fn Core.controllers(c: Core, mut v: dir.Viewer) -> Vec<Controller> {
+    let out: Vec<Controller> = []
+    for x in c.all_dsas() {
+        if c.controller_of(x) is .Some(k) { if c.dit.get(x) is .Some(o) { if v.can_see(c.dit, o) { out.push(k) } } }
+    }
+    out
+}
+
+priv fn Core.is_catalog(c: Core, mut v: dir.Viewer, dsa: u64) -> bool { (dir.parse_u64(c.field(mut v, dsa, "options")) ?? 0) & 1 != 0 }
+
+/// Whether a lookup asks for a list rather than for one name.
+pub fn is_list(offered: u32) -> bool { offered >= 0xffff_fff0 }
+
+/// Answer a list lookup: a status, a domain and a name for each row. `None` for a kind of list that
+/// is not here.
+pub fn Core.list_names(c: Core, mut v: dir.Viewer, what: u32, names: Vec<str>) -> Option<Vec<(u32, str, str)>> {
+    let d = c.dit
+    let out: Vec<(u32, str, str)> = []
+    // Most lists are for one site, given by its distinguished name.
+    let place = if what == LIST_SERVERS_FOR_DOMAIN_IN_SITE { 1u64 } else { 0 }
+    let site = (try d.resolve(names.get_cloned(place) ?? "")).ok() ?? 0
+    match what {
+        LIST_ROLES => for r in ["SchemaMaster", "DomainNamingMaster", "PDCEmulator", "RIDMaster", "InfrastructureMaster"] {
+            out.push(if c.role_owner(r) is .Some(id) { (N_OK, "", d.dn(id)) } else { (N_NOT_FOUND, "", "") })
+        }
+        LIST_SITES => if d.child_named(d.heads.config, "Sites") is .Some(top) {
+            for x in d.child_ids(top) { if d.get(x) is .Some(o) { if d.is_a(o, "site") && v.can_see(d, o) { out.push((N_OK, "", d.dn(x))) } } }
+        }
+        LIST_SERVERS_IN_SITE | LIST_SERVERS_WITH_DCS_IN_SITE => for k in c.controllers(mut v) { if k.site == site { out.push((N_OK, "", d.dn(k.server))) } }
+        LIST_SERVERS_FOR_DOMAIN_IN_SITE => {
+            let mine = (try d.resolve(names.get_cloned(0) ?? "")).ok() == .Some(d.heads.domain)
+            for k in c.controllers(mut v) { if mine && k.site == site { out.push((N_OK, "", d.dn(k.server))) } }
+        }
+        LIST_DOMAINS_IN_SITE => if c.controllers(mut v).any({ k => k.site == site }) { out.push((N_OK, "", d.dn(d.heads.domain))) }
+        LIST_DOMAINS => out.push((N_OK, "", d.dn(d.heads.domain)))
+        LIST_NCS => for x in d.contexts() { out.push((N_OK, "", d.dn(x))) }
+        LIST_INFO_FOR_SERVER => for k in c.controllers(mut v) {
+            // Here the name is a server's, not a site's.
+            if k.server != site { continue }
+            out.push((N_OK, "", d.dn(k.dsa)))
+            out.push((N_OK, "", c.field(mut v, k.server, "dNSHostName")))
+            out.push((N_OK, "", d.dn(k.computer)))
+        }
+        LIST_CATALOGS => for k in c.controllers(mut v) {
+            if c.is_catalog(mut v, k.dsa) { out.push((N_OK, c.field(mut v, k.server, "dNSHostName"), if d.get(k.site) is .Some(o) { o.rdn.clone() } else { "" })) }
+        }
+        _ => return .None
+    }
+    .Some(out)
+}
+
+/// IDL_DRSDomainControllerInfo: levels 1 to 3, each with more than the one before.
+pub fn RpcSession.controller_info(mut s: RpcSession, c: Core, domain: str, level: u32, mut w: ndr.Writer) -> u32 {
+    let d = c.dit
+    w.u32(level)
+    w.u32(level)
+    let name = dir.fold(domain)
+    let ours = name == d.dns_domain() || name == dir.fold(d.netbios_name()) || name == "${d.dns_domain()}." || name == dir.fold(d.dn(d.heads.domain))
+    let known = level is 1 | 2 | 3
+    if !known || !ours {
+        w.u32(0)
+        w.pointer(false)
+        // ERROR_INVALID_PARAMETER and ERROR_DS_OBJ_NOT_FOUND
+        return if known { 0x208d } else { 87 }
+    }
+    let list = c.controllers(mut s.viewer)
+    w.u32(list.len().to_u32())
+    w.pointer(true)
+    w.u32(list.len().to_u32())
+    let rows: Vec<Vec<str>> = []
+    for k in list {
+        let host = c.field(mut s.viewer, k.server, "dNSHostName")
+        let account = if k.computer == 0 { "" } else { c.field(mut s.viewer, k.computer, "sAMAccountName") }
+        let short: str = if account.ends_with("$$") { account[..account.len() - 1].clone() } else { account }
+        let site = if d.get(k.site) is .Some(o) { o.rdn.clone() } else { "" }
+        let computer = if k.computer == 0 { "" } else { d.dn(k.computer) }
+        rows.push(if level == 1 { [short, host, site, computer, d.dn(k.server)] } else { [short, host, site, d.dn(k.site), computer, d.dn(k.server), d.dn(k.dsa)] })
+    }
+    for i in 0..list.len() {
+        let k = list[i]
+        for t in rows[i] { w.pointer(!t.is_empty()) }
+        w.u32(if c.role_owner("PDCEmulator") == .Some(k.dsa) { 1 } else { 0 })
+        w.u32(1)
+        if level == 1 { continue }
+        w.u32(if c.is_catalog(mut s.viewer, k.dsa) { 1 } else { 0 })
+        // No server here is read-only.
+        if level == 3 { w.u32(0) }
+        for id in [k.site, k.computer, k.server, k.dsa] { w.guid(if d.get(id) is .Some(o) { o.guid } else { sec.Guid { b: [0; 16] } }) }
+    }
+    for row in rows { for t in row { if !t.is_empty() { w.wide_string(t) } } }
+    0
+}

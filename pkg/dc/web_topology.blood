@@ -11,7 +11,7 @@ priv const CR_NOT_IN_GC: i64 = 4
 priv const ROLES: [str; 5] = ["PDCEmulator", "RIDMaster", "InfrastructureMaster", "SchemaMaster", "DomainNamingMaster"]
 
 /// Which server holds a role, as the number of its NTDS Settings object.
-priv fn Core.role_owner(c: Core, role: str) -> Option<u64> {
+pub fn Core.role_owner(c: Core, role: str) -> Option<u64> {
     let d = c.dit
     let at: Option<u64> = match role {
         "PDCEmulator" => .Some(d.heads.domain)
@@ -30,7 +30,7 @@ priv fn Core.dsa_host(c: Core, mut v: dir.Viewer, dsa: u64) -> str { if c.dit.ge
 priv fn Core.role_host(c: Core, mut v: dir.Viewer, role: str) -> str { if c.role_owner(role) is .Some(id) { c.dsa_host(mut v, id) } else { "" } }
 
 /// NTDS Settings objects of every server in the forest.
-priv fn Core.all_dsas(c: Core) -> Vec<u64> {
+pub fn Core.all_dsas(c: Core) -> Vec<u64> {
     let d = c.dit
     let out: Vec<u64> = []
     let .Some(sites) = d.child_named(d.heads.config, "Sites") else { return out }
@@ -161,12 +161,13 @@ priv fn Core.put_controller_of(c: Core, mut v: dir.Viewer, mut w: web.Writer, na
     let d = c.dit
     let bad = argument_fault("GetADDomainController", "NtdsSettingsDN", "'$name' is not a domain controller's NTDS Settings object")
     let dsa = d.resolve(web_name(name)) catch { _ => fail bad }
+    let .Some(k) = c.controller_of(dsa) else { fail bad }
     let .Some(o) = d.get(dsa) else { fail bad }
-    if !d.is_a(o, "nTDSDSA") || !v.can_see(d, o) { fail bad }
-    let .Some(server) = d.get(o.parent) else { fail bad }
-    let .Some(computer) = server.target(dir.A_SERVER_REFERENCE) else { fail bad }
-    let .Some(account) = d.get(computer) else { fail bad }
-    let site = if d.get(server.parent) is .Some(x) { if d.get(x.parent) is .Some(y) { y.rdn.clone() } else { "" } } else { "" }
+    let .Some(server) = d.get(k.server) else { fail bad }
+    let .Some(account) = d.get(k.computer) else { fail bad }
+    if !v.can_see(d, o) { fail bad }
+    let computer = k.computer
+    let site = if d.get(k.site) is .Some(x) { x.rdn.clone() } else { "" }
     w.open("", "ActiveDirectoryDomainController")
     put_field(mut w, "DefaultPartition", c.field(mut v, dsa, "msDS-HasDomainNCs"))
     put_field(mut w, "HostName", c.field(mut v, computer, "dNSHostName"))

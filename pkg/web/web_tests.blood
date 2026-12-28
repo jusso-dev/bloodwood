@@ -94,3 +94,29 @@ test "damaged documents are refused and never stop the program" {
         }
     }
 }
+
+test "a small message cannot stand for a huge one" {
+    // One long namespace, and thousands of elements inside it.
+    let long = "n".repeat(100000)
+    let w = Writer {}
+    w.open("", "a")
+    w.space("", long)
+    for _i in 0u64..1000 {
+        w.open("", "b")
+        w.close()
+    }
+    w.close()
+    let strings = Strings.new()
+    assert (try decode(w.b, mut strings, false)) is .Err(_)
+    // The same with one long name in the session's table.
+    let table: Vec<u8> = []
+    push_size(mut table, long.len())
+    table.push_bytes(std.bytes.of_str(long))
+    let m: Vec<u8> = []
+    push_size(mut m, table.len())
+    m.push_bytes(table)
+    m.push_bytes([0x40, 1, 'a'])
+    for _i in 0u64..1000 { m.push_bytes([0x42, 1, 1]) }
+    m.push(1)
+    assert (try decode(m, mut strings, true)) is .Err(_)
+}

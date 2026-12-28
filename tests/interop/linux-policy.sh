@@ -40,6 +40,7 @@ c.set_kerberos_state(MUST_USE_KERBEROS)
 conn = smb.Conn(sys.argv[1], "sysvol", lp, c)
 print(conn.get_acl(sys.argv[4], security.SECINFO_DACL | security.SECINFO_SACL).as_sddl())
 PY
+check "everything that Detect Now compares can be read, and agrees" bash -c "python3 $(dirname "$0")/status_check.py $DOMAIN administrator '$PASSWORD' | tee /tmp/st; grep -q '3 policies' /tmp/st"
 check "only an administrator may ask for the audit list" bash -c "python3 /tmp/audit.py $S administrator '$PASSWORD' '$P' | grep -q 'D:P' && python3 /tmp/audit.py $S ann New-Gum-Leaf-99 '$P' 2>&1 | grep -q 'required privilege'"
 
 as ann New-Gum-Leaf-99

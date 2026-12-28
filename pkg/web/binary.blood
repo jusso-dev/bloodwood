@@ -6,6 +6,9 @@ namespace web
 priv const MAX_DEPTH: u64 = 64
 priv const MAX_NODES: u64 = 200000
 priv const MAX_STRINGS: u64 = 131072
+/// Most text a message may stand for. A few bytes can refer to a long string or namespace, so the
+/// size of the message alone does not limit it.
+priv const MAX_TEXT: u64 = 33554432
 
 /// Strings a client has named in this session. The first has number 1, then 3, 5 and so on.
 pub struct Strings {
@@ -19,6 +22,8 @@ priv struct Reader {
     b: Vec<u8>
     at: u64 = 0
     strings: Vec<str>
+    /// How much text has been copied out so far.
+    copied: u64 = 0
 }
 
 priv struct Open {
@@ -34,6 +39,12 @@ priv fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { Bad } {
     let out = r.b.slice(r.at, r.at + n)
     r.at += n
     out
+}
+
+priv fn Reader.owned(mut r: Reader, s: str) -> str fails { Bad } {
+    r.copied += s.len()
+    if r.copied > MAX_TEXT { fail bad("The message stands for too much text") }
+    s.clone()
 }
 
 priv fn Reader.byte(mut r: Reader) -> u8 fails { Bad } {
@@ -68,10 +79,11 @@ priv fn Reader.word(mut r: Reader) -> str fails { Bad } {
     let i = n / 2
     if n % 2 == 0 {
         if i >= WORDS.len() { fail bad("A string number is unknown") }
-        return WORDS[i].clone()
+        return r.owned(WORDS[i])?
     }
     if i >= r.strings.len() { fail bad("A string number is unknown") }
-    r.strings[i].clone()
+    let s = r.strings[i].clone()
+    r.owned(s)?
 }
 
 priv fn letter(n: u8) -> str { utf8([n + 'a']) ?? "" }
@@ -276,12 +288,12 @@ priv fn Reader.element(mut r: Reader, kind: u8, mut scope: Vec<(str, str)>) -> N
         }
     }
     let .Some(space) = lookup(scope, prefix) else { fail bad("A prefix is not declared") }
-    let node = Node { space, name }
+    let node = Node { space: r.owned(space)?, name }
     for a in raw {
         // The default namespace does not apply to attributes.
         let s: Option<str> = if a.0.is_empty() { .Some("") } else { lookup(scope, a.0) }
         let .Some(space) = s else { fail bad("A prefix is not declared") }
-        node.attributes.push(Attribute { space, name: a.1.clone(), value: a.2.clone() })
+        node.attributes.push(Attribute { space: r.owned(space)?, name: a.1.clone(), value: a.2.clone() })
     }
     node
 }
@@ -327,7 +339,8 @@ pub fn decode(b: [u8], mut strings: Strings, session: bool) -> Node fails { Bad 
         }
         if !ends { continue }
         let done = stack.pop() catch { _ => fail bad("An element ends twice") }
-        done.node.text_space = text_space(scope, done.node.text)
+        let named = text_space(scope, done.node.text)
+        done.node.text_space = r.owned(named)?
         scope.truncate(done.outside)
         if stack.is_empty() {
             if r.at != r.b.len() { fail bad("There is more after the document") }

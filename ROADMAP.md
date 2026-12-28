@@ -21,6 +21,6 @@ used it successfully.
 | [releases](docs/roadmap/releases.md) | 197 | 3 | 0 | 2 | 192 |
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 149 | 70 |
 | [settings](docs/roadmap/settings.md) | 213 | 7 | 1 | 43 | 162 |
-| [topology](docs/roadmap/topology.md) | 634 | 8 | 22 | 41 | 563 |
-| **Total** | **6342** | **400** | **260** | **730** | **4952** |
+| [topology](docs/roadmap/topology.md) | 634 | 9 | 22 | 41 | 562 |
+| **Total** | **6342** | **401** | **260** | **730** | **4951** |
 <!-- summary:end -->

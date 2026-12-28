@@ -132,11 +132,19 @@ pub fn RpcSession.directory(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.
             let offered = r.u32()?
             let desired = r.u32()?
             let n = r.u32()?.to_u64()
-            if !r.pointer()? || n == 0 || n > 10000 || r.count(4)? != n { fail Status { code: 87 } }
+            let sent = r.pointer()?
+            if n > 10000 || (sent && r.count(4)? != n) || (n == 0 || !sent) && !is_list(offered) { fail Status { code: 87 } }
             let has: Vec<bool> = []
-            for _i in 0..n { has.push(r.pointer()?) }
+            if sent { for _i in 0..n { has.push(r.pointer()?) } }
+            let names: Vec<Option<str>> = []
+            for h in has { names.push(if h { .Some(r.wide_string()?) } else { .None }) }
             let rows: Vec<(u32, str, str)> = []
-            for h in has { rows.push(if h { c.crack_name(mut s.viewer, offered, desired, r.wide_string()?) } else { (N_NOT_FOUND, "", "") }) }
+            if is_list(offered) {
+                let .Some(list) = c.list_names(mut s.viewer, offered, names.map({ x => x.clone() ?? "" })) else { fail Status { code: 87 } }
+                rows = list
+            } else {
+                for x in names { rows.push(if x is .Some(t) { c.crack_name(mut s.viewer, offered, desired, t) } else { (N_NOT_FOUND, "", "") }) }
+            }
             w.u32(1)
             w.u32(1)
             w.pointer(true)
@@ -153,6 +161,14 @@ pub fn RpcSession.directory(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.
                 if !x.2.is_empty() { w.wide_string(x.2) }
             }
             0
+        }
+        // IDL_DRSDomainControllerInfo
+        16 => {
+            let _ = s.handle_of(mut r, .Directory)?
+            if r.u32()? != 1 || r.u32()? != 1 { fail Status { code: 87 } }
+            let named = r.pointer()?
+            let level = r.u32()?
+            s.controller_info(c, if named { r.wide_string()? } else { "" }, level, mut w)
         }
         // IDL_DRSWriteSPN: a computer or an administrator registers service names.
         13 => {
