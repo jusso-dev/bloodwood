@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.." || exit 1
 bw=build/bloodwood
 bad=0
 stage() {
-    ${DOCKER:-docker} run --rm --name "bloodwood-roles-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$OA" -e SECOND_OFFSET="$OB" \
+    ${DOCKER:-docker} run --rm --tmpfs /tmp:exec --name "bloodwood-roles-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$OA" -e SECOND_OFFSET="$OB" \
         -v "$PWD/tests/interop:/t:ro" bloodwood-interop timeout 100 bash /t/linux-roles.sh "$1" || bad=1
 }
 expect() { local name=$1 out; shift; if out=$(timeout 60 bash -c '"$@"' _ "$@" 2>&1); then echo "ok    $name"; else echo "FAIL  $name"; echo "$out" | sed 's/^/      /' | tail -8; bad=1; fi; }

@@ -30,6 +30,8 @@ priv struct Open {
     node: Node
     /// How many namespace declarations were in force outside this element.
     outside: u64
+    /// Its text so far, which may come in many pieces.
+    text: Vec<str> = []
 }
 
 priv fn bad(why: str) -> Bad { Bad { why: why.clone() } }
@@ -330,15 +332,17 @@ pub fn decode(b: [u8], mut strings: Strings, session: bool) -> Node fails { Bad 
             stack.push(Open { node, outside })
         } else if kind >= 0x80 {
             if stack.is_empty() { fail bad("There is text outside the document") }
+            count += 1
+            if count > MAX_NODES { fail bad("The message has too many pieces of text") }
             let t = r.value(kind & 0xfe, false)?
-            let top = stack.len() - 1
-            stack[top].node.text = if stack[top].node.text.is_empty() { t } else { "${stack[top].node.text}$t" }
+            stack[stack.len() - 1].text.push(t)
             ends = kind % 2 == 1
         } else {
             fail bad("Record type $kind is not used here")
         }
         if !ends { continue }
         let done = stack.pop() catch { _ => fail bad("An element ends twice") }
+        done.node.text = if done.text.len() == 1 { done.text[0].clone() } else { std.text.join(done.text, "") }
         let named = text_space(scope, done.node.text)
         done.node.text_space = r.owned(named)?
         scope.truncate(done.outside)

@@ -138,7 +138,11 @@ priv fn SmbSession.messages(mut s: SmbSession, mut c: Core, data: Vec<u8>) -> Ve
     let chain = Chain {}
     let last_start: u64 = 0
     let sign_last: Option<smb.Keys> = .None
+    let count: u64 = 0
     loop {
+        // One chain of requests must not ask for an endless answer.
+        count += 1
+        if count > 256 || out.len() > MAX_WAITING { return [] }
         let h = smb.Header.decode(data.view_of()[at..]) catch { _ => return [] }
         let end = if h.next == 0 { data.len() } else { at + h.next.to_u64() }
         if end > data.len() || end < at + 64 { return [] }
@@ -557,7 +561,7 @@ priv fn SmbSession.pipe_in(mut s: SmbSession, mut c: Core, i: u64, data: Vec<u8>
     let ok = true
     while ok && from < data.len() {
         let to = std.num.min(from + 4096, data.len())
-        ok = p.feed(mut c, data.view_of()[from..to], mut out)
+        ok = p.feed(mut c, data.view_of()[from..to], mut out) && out.len() <= MAX_WAITING
         from = to
     }
     s.opens[i].pipe = .Some(p)
@@ -649,6 +653,8 @@ priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: L
 }
 
 priv fn SmbSession.ioctl(mut s: SmbSession, mut c: Core, m: Vec<u8>, l: Logon, chain: Chain) -> Reply needs { Store, std.sys.Random } {
+    // The fixed part of the request, which the answer repeats a piece of.
+    if m.len() < 120 { return failed(smb.INVALID_PARAMETER) }
     let code = u32s(m, 68)
     let .Some(input) = part(m, u32s(m, 88), u32s(m, 92)) else { return failed(smb.INVALID_PARAMETER) }
     let most = u32s(m, 108)

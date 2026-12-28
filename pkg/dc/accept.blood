@@ -91,7 +91,9 @@ pub fn Core.accept(mut c: Core, ap: krb.ApRequest, class: str, usage: u32) -> Ac
         viewer = v
     }
     let key = auth.subkey.clone() ?? body.key.clone()
-    if (crypt.key_len(key.etype) ?? 0) != key.bytes.len() { fail Refused { code: krb.E_ETYPE_NOSUPP } }
+    // The client makes this key up, so its type may be one that does not exist.
+    let size = crypt.key_len(key.etype) catch { _ => fail Refused { code: krb.E_ETYPE_NOSUPP } }
+    if size != key.bytes.len() { fail Refused { code: krb.E_ETYPE_NOSUPP } }
     Accepted { account, viewer, auth, ticket: body, key, options: ap.options }
 }
 

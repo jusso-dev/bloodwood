@@ -570,6 +570,7 @@ priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.s
         let piece = l.data.view_range(from, to).to_vec()
         l.process_piece(mut c, piece)
         from = to
+        if c.tx.len() - c.sent > MAX_UNSENT { c.closing = true }
         // What a client sent before TLS starts does not count after it.
         if c.session is .Some(s) { if s.start_tls { return } }
     }

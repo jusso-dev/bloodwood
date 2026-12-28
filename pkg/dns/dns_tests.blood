@@ -30,6 +30,13 @@ test "compression pointers work, and loops are refused" {
     let bad: Vec<u8> = [0xc0, 0]
     let p: u64 = 0
     assert (try read_name(bad, mut p)).is_err()
+    // Each pointer goes back to the one before it. A few are fine, and hundreds are not.
+    let chain: Vec<u8> = [1, 'a', 0]
+    for i in 0u64..100 { chain.push_bytes(if i == 0 { [0xc0u8, 0] } else { [0xc0u8, (1 + 2 * i).to_u8()] }) }
+    let near: u64 = 3 + 2 * 10
+    assert read_name(chain, mut near)? == "a"
+    let far: u64 = 3 + 2 * 90
+    assert (try read_name(chain, mut far)).is_err()
 }
 
 test "random bytes never trap the decoder" (seed: u64, mut t: std.Tape) {

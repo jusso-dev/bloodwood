@@ -408,6 +408,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             }
             if v.token.sids.get_cloned(0) is .Some(s) { d.set_one(mut o, A_MSDS_CREATOR_SID, s.b.clone()) }
         }
+        let must_change = o.int(A_PWD_LAST_SET) == .Some(0)
         if password is .Some(p) {
             // The salt depends on the kind of account, so settle that first.
             d.set_int(mut o, A_USER_ACCOUNT_CONTROL, uac ?? (if is_computer { UAC_WORKSTATION } else { UAC_NORMAL }))
@@ -424,6 +425,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             if !o.has(pair.0) { d.set_int(mut o, pair.0, pair.1) }
         }
         if asked_at != 0 && asked_at != -1 && !v.token.is_system { fail fault(UNWILLING, 0x57, "pwdLastSet takes only 0 or -1") }
+        if must_change { d.set_int(mut o, A_PWD_LAST_SET, 0) }
         if o.int(A_PWD_LAST_SET) == .Some(-1) { d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now)) }
     }
     if given.is_some() && !v.token.is_system && !v.is_admin() {
@@ -590,7 +592,11 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
     let before = o.clone()
     if o.is_deleted() {
         if !how.show_deleted { fail no_object("") }
-        return d.reanimate(v, move o, mods)?
+        d.reanimate(v, move o, mods)?
+        // Whatever else the request asks for is an ordinary change to the live object.
+        let rest = mods.filter({ m => !(fold(m.attr) is "isdeleted" | "distinguishedname") })
+        if rest.len() > 0 { d.modify(v, id, rest, how)? }
+        return
     }
     // Seizing a role stands alone, and is not itself held back by the role.
     let seizing = mods.len() == 1 && d.schema.attr_id(mods[0].attr) == .Some(A_FSMO_ROLE_OWNER)
@@ -652,9 +658,9 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
     }
     let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
     if uac != old_uac {
-        d.apply_uac(v, mut o, old_uac, uac)?
         // Whoever has to use a card must not know a password as well (MS-SAMR section 3.1.1.8.10).
         if uac & ~old_uac & UAC_SMARTCARD != 0 { d.set_random_keys(mut o, random(96)?) }
+        d.apply_uac(v, mut o, old_uac, uac)?
     }
     d.after_modify(v, before, mut o)?
     d.touch(mut o)
@@ -890,7 +896,7 @@ priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fau
 /// A client's descriptor. Its lists must leave some room for what the parent passes down.
 priv fn read_descriptor(b: [u8]) -> sec.Descriptor fails { Fault } {
     let d = sec.Descriptor.from_bytes(b) catch { _ => fail fault(INVALID_SYNTAX, 0x53a, "The security descriptor is not valid") }
-    for list in [d.dacl.clone(), d.sacl.clone()] { if list is .Some(a) { if sec.acl_size(a) > 60000 { fail fault(ADMIN_LIMIT, 0x2024, "The security descriptor is too long") } } }
+    for list in [d.dacl.clone(), d.sacl.clone()] { if list is .Some(a) { if sec.acl_size(a.filter({ x => x.flags & sec.INHERITED == 0 })) > 60000 { fail fault(ADMIN_LIMIT, 0x2024, "The security descriptor is too long") } } }
     d
 }
 
@@ -1041,7 +1047,6 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
         if a == A_IS_DELETED && m.kind is .Delete { undelete = true }
         if a == A_DISTINGUISHED_NAME && m.kind is .Replace && m.values.len() == 1 { dn = bytes_text(m.values[0]) }
     }
-    if mods.any({ m => !(d.schema.attr_id(m.attr) is .Some(A_IS_DELETED | A_DISTINGUISHED_NAME)) }) { fail fault(UNWILLING, 0x2077, "Restore the object first, and change it afterwards") }
     if !undelete || dn.len() == 0 { fail fault(UNWILLING, 0x2077, "A deleted object can only be restored") }
     if o.flag(A_IS_RECYCLED) { fail fault(UNWILLING, 0x2077, "The object has been recycled") }
     let .Some(head) = d.get(d.nc_of(o.id)) else { fail no_object("") }

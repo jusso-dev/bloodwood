@@ -78,6 +78,14 @@ def signs_in(name, password):
 subprocess.run(["kinit", "administrator"], input=PW + "\n", text=True, check=True, stdout=subprocess.DEVNULL)
 assert add(O, "organizationalUnit") == 0
 
+
+def a_fault(name, password):
+    c = Connection(server, f"{name}@corp.example.test", password)
+    c.bind()
+    return c.result["message"]
+
+
+
 # Accounts
 check("a new user starts switched off, without a password", add(f"CN=plain,{O}", "user", sAMAccountName="plain") == 0 and get(f"CN=plain,{O}", "userAccountControl", "sAMAccountType", "primaryGroupID", "pwdLastSet", "accountExpires", "badPwdCount") == [["546"], ["805306368"], ["513"], ["0"], ["9223372036854775807"], ["0"]], get(f"CN=plain,{O}", "userAccountControl", "sAMAccountType", "primaryGroupID", "pwdLastSet", "accountExpires"))
 check("a new computer has its own kind and group", add(f"CN=pc,{O}", "computer", sAMAccountName="pc$", userAccountControl="4128") == 0 and get(f"CN=pc,{O}", "sAMAccountType", "primaryGroupID") == [["805306369"], ["515"]], get(f"CN=pc,{O}", "sAMAccountType", "primaryGroupID"))
@@ -88,6 +96,7 @@ check("a new kind of account brings its own primary group", put(f"CN=pc,{O}", us
 smart = user("smart")
 check("asking for a smart card makes the password unknown", put(smart, userAccountControl="262656") == 0 and not signs_in("smart", "Granite-Peak-Rock-61") and put(smart, userAccountControl="512") == 0 and not signs_in("smart", "Granite-Peak-Rock-61"))
 check("a new account can need a card from the start", add(f"CN=card,{O}", "user", sAMAccountName="card", userAccountControl="262656") == 0 and one(f"CN=card,{O}", "userAccountControl") == "262656", a.result)
+check("and can have to choose a new password at once", add(f"CN=fresh,{O}", "user", sAMAccountName="fresh", unicodePwd=utf16("Granite-Peak-Rock-61"), userAccountControl="512", pwdLastSet="0") == 0 and one(f"CN=fresh,{O}", "pwdLastSet") == "0" and not signs_in("fresh", "Granite-Peak-Rock-61") and "773" in a_fault("fresh", "Granite-Peak-Rock-61"), a.result)
 one_, two = user("one", userPrincipalName="shared@corp.example.test", servicePrincipalName=["web/shared"]), user("two")
 check("a principal name belongs to one account", put(two, userPrincipalName="shared@corp.example.test") != 0 and "21C8" in a.result["message"].upper(), a.result)
 check("so does a service name", put(two, servicePrincipalName="web/shared") != 0 and "21C7" in a.result["message"].upper(), a.result)
@@ -196,8 +205,8 @@ t = connect("two", "Granite-Peak-Rock-61")
 t.modify(trash[0], back, controls=[BIN])
 check("an ordinary user cannot bring it back, even to a place where they may create it", t.result["result"] == 50 and add(f"CN=may,{O}", "contact", who=t) == 0, t.result)
 subprocess.run(["samba-tool", "dsacl", "delete", "--objectdn=" + O, f"--sddl=(A;CI;CCDCLCRPWP;;;{SID})", "-H", "ldap://dc1.corp.example.test", "--use-kerberos=required"], capture_output=True)
-a.modify(trash[0], back, controls=[BIN])
-check("an administrator can, as the same object", a.result["result"] == 0 and one(gone, "sAMAccountName") == "gone" and not find("(&(sAMAccountName=gone)(isDeleted=TRUE))", controls=[BIN]), a.result)
+a.modify(trash[0], {**back, "description": [(MODIFY_REPLACE, ["back"])]}, controls=[BIN])
+check("an administrator can, as the same object, and change it on the way", a.result["result"] == 0 and one(gone, "description") == "back" and one(gone, "sAMAccountName") == "gone" and not find("(&(sAMAccountName=gone)(isDeleted=TRUE))", controls=[BIN]), a.result)
 P = f"CN=Partitions,{C}"
 a.modify("", {"enableOptionalFeature": [(MODIFY_ADD, [f"{P}:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a"])]})
 check("the recycle bin goes on", a.result["result"] == 0 and "CN=Recycle Bin Feature" in (one(P, "msDS-EnabledFeature") or ""), a.result)

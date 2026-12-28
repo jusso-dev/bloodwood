@@ -93,12 +93,15 @@ pub fn read_name(d: [u8], mut at: u64) -> str fails { Bad } {
     let p = at
     let limit = at
     let jumped = false
+    let jumps: u64 = 0
     loop {
         if p >= d.len() { fail Bad { at: p } }
         let n = d[p]
         if n & 0xc0 == 0xc0 {
             let to = (be16(d, p)? & 0x3fff).to_u64()
-            if to >= limit { fail Bad { at: p } }
+            // A long chain of pointers would cost a lot of work for a few bytes.
+            jumps += 1
+            if to >= limit || jumps > 16 { fail Bad { at: p } }
             if !jumped { at = p + 2 }
             jumped = true
             limit = to

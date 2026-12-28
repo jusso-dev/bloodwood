@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.." || exit 1
 bw=build/bloodwood
 bad=0
 stage() {
-    ${DOCKER:-docker} run --rm --name "bloodwood-trust-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$OA" -e SECOND_OFFSET="$OB" \
+    ${DOCKER:-docker} run --rm --tmpfs /tmp:exec --name "bloodwood-trust-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$OA" -e SECOND_OFFSET="$OB" \
         -v "$PWD/tests/interop:/t:ro" bloodwood-interop timeout 100 bash /t/linux-trust.sh "$1" || bad=1
 }
 sid() { $bw trust list --home "$1" | awk '/^this domain/ {print $5}'; }

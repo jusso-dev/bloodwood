@@ -147,7 +147,8 @@ pub fn Context.check_mic(mut c: Context, data: [u8], token: [u8]) fails { Bad, c
     if (flags & 1 != 0) == c.is_acceptor || (flags & 4 != 0) != c.acceptor_key { fail Bad { at: 2 } }
     let seq: u64 = 0
     for i in 8u64..16 { seq = (seq << 8) | token[i].to_u64() }
-    if seq < c.recv_seq { fail Bad { at: 8 } }
+    // Some messages may have been lost, but not billions.
+    if seq < c.recv_seq || seq - c.recv_seq > 0xffff_ffff { fail Bad { at: 8 } }
     let body = data.to_vec()
     body.push_bytes(token[..16])
     crypt.verify_checksum(c.key, if c.is_acceptor { 25 } else { ACCEPTOR_SIGN }, body, token[16..])?
@@ -216,4 +217,19 @@ test "RPC sealing opens on the other side, once, unchanged" {
             assert again is .None
         }
     }
+}
+
+test "a signature cannot jump to the end of the numbers" {
+    let key = crypt.Key { etype: 18, bytes: Vec.filled(32, 7) }
+    let b = Context { key: key.clone(), acceptor_key: false, is_acceptor: true, send_seq: 9, recv_seq: 5 }
+    for at in [std.u64.MAX, std.u64.MAX - 1, 1u64 << 40] {
+        let a = Context { key: key.clone(), acceptor_key: false, is_acceptor: false, send_seq: at, recv_seq: 9 }
+        if at == std.u64.MAX { a.send_seq = at - 1 }
+        let sum = a.mic(b"list")?
+        let taken: Option<()> = try b.check_mic(b"list", sum)
+        assert taken is .None
+    }
+    let a = Context { key, acceptor_key: false, is_acceptor: false, send_seq: 6, recv_seq: 9 }
+    b.check_mic(b"list", a.mic(b"list")?)?
+    assert b.recv_seq == 7
 }

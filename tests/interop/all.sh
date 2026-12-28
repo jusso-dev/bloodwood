@@ -42,8 +42,9 @@ run() { # suite, offset
         tests/interop/lab.sh stop "$lab"
         return $r
     fi
-    # The name lets a run that takes too long be removed.
-    $docker run --rm --name "bloodwood-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$2" $extra -v "$PWD/tests/interop:/t:ro" bloodwood-interop bash "/t/linux-$script.sh" &
+    # The name lets a run that takes too long be removed. Temporary files stay in memory, so a full
+    # Docker disk does not matter.
+    $docker run --rm --tmpfs /tmp:exec --name "bloodwood-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$2" $extra -v "$PWD/tests/interop:/t:ro" bloodwood-interop bash "/t/linux-$script.sh" &
     local pid=$!
     ( sleep "${SUITE_LIMIT:-120}"; $docker rm -f "bloodwood-$1-$$" ) > /dev/null 2>&1 &
     local guard=$!

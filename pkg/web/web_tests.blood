@@ -120,3 +120,15 @@ test "a small message cannot stand for a huge one" {
     m.push(1)
     assert (try decode(m, mut strings, true)) is .Err(_)
 }
+
+test "text in many pieces is put together, up to a limit" {
+    let m: Vec<u8> = [0x40, 1, 'a']
+    for _i in 0u64..5000 { m.push(0x80) }
+    m.push(0x81)
+    let strings = Strings.new()
+    assert decode(m, mut strings, false)?.text == "0".repeat(5001)
+    let long: Vec<u8> = [0x40, 1, 'a']
+    long.append_move(Vec.filled(250000, 0x80u8))
+    long.push(0x81)
+    assert (try decode(long, mut strings, false)) is .Err(_)
+}

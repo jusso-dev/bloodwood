@@ -61,6 +61,8 @@ priv fn duration(t: str) -> Option<i64> {
         let unit: i64 = match x { 'D' => 86400, 'H' => 3600, 'M' => 60, 'S' => 1, _ => return .None }
         if (x == 'D') == in_time { return .None }
         total += n * unit
+        // Far past any use, and long before the sum could overflow.
+        if total > 1_000_000_000_000 { return .None }
         n = 0
         digits = false
         in_fraction = false
@@ -245,6 +247,9 @@ priv fn WebSession.pull(mut s: WebSession, mut c: Core, q: web.Request, body: we
 test "durations and moments decide when a search ends" {
     assert duration("PT5M") == .Some(300) && duration("P1DT1H") == .Some(90000) && duration("PT10.5S") == .Some(10)
     for t in ["", "P", "PT", "5M", "P5M", "PT5", "PT5X", "P1Y", "PTT5M"] { assert duration(t).is_none() }
+    let endless: str = "P"
+    for _i in 0u64..12000 { endless.push("9999999999D") }
+    assert duration(endless).is_none()
     assert moment(1230000000) == "2008-12-23T02:40:00Z"
     assert search_end(1230000000, .None)? == 1230000300 && search_end(1230000000, .Some("P9D"))? == 1230001800
     assert search_end(1230000000, .Some("2008-12-23T02:41:00.5Z"))? == 1230000060
