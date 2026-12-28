@@ -51,6 +51,11 @@ as() { # user, password
 }
 export -f as
 
+# grep over a whole answer, which is shown when there is no match. `... | grep -q` closes the pipe at
+# the first match, which can cut off the program in front of it.
+has() { local t; t=$(cat); grep "$@" <<< "$t" || { head -c 1500 <<< "$t"; return 1; }; }
+export -f has
+
 finish() {
     [ -n "${KEEP:-}" ] && exec bash
     echo "$fails failed"
