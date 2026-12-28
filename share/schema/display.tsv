@@ -1,0 +1,360 @@
+# How administration tools show each class: class, attribute, value (MS-ADTS section 6.1.1.2.3.1).
+# These are the changes that Microsoft lists in "Schema updates in Windows Server", applied in order:
+# https://learn.microsoft.com/windows-server/identity/ad-ds/deploy/schema-updates
+# That list starts after Windows 2000, so what never changed since is missing from it. The first
+# pages of users and groups come from Microsoft's documentation and patent US 6,501,491, and the
+# Attribute Editor from Microsoft's support forum. A class whose first page is not known has no page
+# list here, and tools show the pages of "default" for it. Labels for users that the list lacks are
+# those it gives for contacts.
+computer	adminPropertyPages	1,{6dfe6492-a212-11d0-bcd5-00c04fd8d5b6}
+computer	adminPropertyPages	3,{77597368-7b15-11d0-a0c2-080036af3f03}
+computer	adminPropertyPages	4,{6dfe648b-a212-11d0-bcd5-00c04fd8d5b6}
+computer	adminPropertyPages	5,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+computer	adminPropertyPages	6,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+computer	adminPropertyPages	10,{0F65B1BF-740F-11d1-BBE6-0060081692B3}
+computer	adminPropertyPages	12,{c7436f12-a27f-4cab-aaca-2bd27ed1b773}
+computer	adminPropertyPages	13,{2fb1b669-59ea-4f64-b728-05309f2c11c8}
+computer	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+computer	createWizardExt	1,{D6D8C25A-4E83-11d2-8424-00C04FA372D4}
+computer	attributeDisplayNames	cn,Name
+computer	attributeDisplayNames	description,Description
+computer	attributeDisplayNames	operatingSystem,Operating System
+computer	attributeDisplayNames	operatingSystemVersion,Operating System Version
+computer	attributeDisplayNames	managedBy,Managed By
+computer	attributeDisplayNames	samAccountName,Computer name (pre-Windows 2000)
+contact	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+contact	attributeDisplayNames	assistant,Assistant
+contact	attributeDisplayNames	cn,Name
+contact	attributeDisplayNames	comment,Comment
+contact	attributeDisplayNames	department,Department
+contact	attributeDisplayNames	description,Description
+contact	attributeDisplayNames	directReports,Direct Reports
+contact	attributeDisplayNames	distinguishedName,X500 Distinguished Name
+contact	attributeDisplayNames	division,Division
+contact	attributeDisplayNames	employeeID,Employee ID
+contact	attributeDisplayNames	givenName,First Name
+contact	attributeDisplayNames	homePhone,Home Phone
+contact	attributeDisplayNames	homePostalAddress,Home Address
+contact	attributeDisplayNames	initials,Initials
+contact	attributeDisplayNames	internationalISDNNumber,International ISDN Number (Others)
+contact	attributeDisplayNames	ipPhone,IP Phone Number
+contact	attributeDisplayNames	l,City
+contact	attributeDisplayNames	mail,E-Mail Address
+contact	attributeDisplayNames	manager,Manager
+contact	attributeDisplayNames	memberOf,Group Membership
+contact	attributeDisplayNames	middleName,Middle Name
+contact	attributeDisplayNames	otherHomePhone,Home Phone Number (Others)
+contact	attributeDisplayNames	otherIpPhone,IP Phone Number (Others)
+contact	attributeDisplayNames	otherMailbox,E-Mail Address (Others)
+contact	attributeDisplayNames	otherPager,Pager Number (Others)
+contact	attributeDisplayNames	physicalDeliveryOfficeName,Office Location
+contact	attributeDisplayNames	postalCode,ZIP/Postal Code
+contact	attributeDisplayNames	postOfficeBox,Post Office Box
+contact	attributeDisplayNames	primaryInternationalISDNNumber,International ISDN Number
+contact	attributeDisplayNames	primaryTelexNumber,Telex Number
+contact	attributeDisplayNames	sn,Last Name
+contact	attributeDisplayNames	telexNumber,Telex Number (Others)
+contact	attributeDisplayNames	url,Web Page Address (Others)
+contact	attributeDisplayNames	wWWHomePage,Web Page Address
+contact	attributeDisplayNames	company,Company
+contact	attributeDisplayNames	facsimileTelephoneNumber,Fax Number
+contact	attributeDisplayNames	otherFacsimileTelephoneNumber,Fax Number (Others)
+contact	attributeDisplayNames	otherTelephone,Phone Number (Others)
+contact	attributeDisplayNames	mobile,Mobile Number
+contact	attributeDisplayNames	otherMobile,Mobile Number (Others)
+contact	attributeDisplayNames	c,Country Abbreviation
+contact	attributeDisplayNames	co,Country
+contact	attributeDisplayNames	displayName,Display Name
+contact	attributeDisplayNames	generationQualifier,Generational Suffix
+contact	attributeDisplayNames	info,Notes
+contact	attributeDisplayNames	pager,Pager Number
+contact	attributeDisplayNames	personalTitle,Title
+contact	attributeDisplayNames	st,State/Province
+contact	attributeDisplayNames	streetAddress,Street Address
+contact	attributeDisplayNames	telephoneNumber,Telephone Number
+contact	attributeDisplayNames	title,Job Title
+container	classDisplayName	Container
+container	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+container	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+container	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+container	shellPropertyPages	1,{f2c3faae-c8ac-11d0-bcdb-00c04fd8d5b6}
+container	adminContextMenu	0,{6971d64e-f335-11d0-b0bc-00c04fd8dca6}
+container	adminContextMenu	1,{6BA3F852-23C6-11D1-B91F-00A0C9A06D2D}
+container	adminContextMenu	2,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+container	contextMenu	0,{62AE1F9A-126A-11D0-A14B-0800361B1103}
+container	attributeDisplayNames	cn,Name
+container	attributeDisplayNames	description,Description
+default	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+default	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+default	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+default	adminPropertyPages	4,{c7436f12-a27f-4cab-aaca-2bd27ed1b773}
+default	shellPropertyPages	1,{f2c3faae-c8ac-11d0-bcdb-00c04fd8d5b6}
+default	adminContextMenu	0,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+default	attributeDisplayNames	cn,Name
+default	attributeDisplayNames	description,Description
+domainDNS	classDisplayName	Domain
+domainDNS	adminContextMenu	2,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+domainDNS	adminContextMenu	3,{2fb1b669-59ea-4f64-b728-05309f2c11c8}
+domainDNS	attributeDisplayNames	cn,Name
+domainDNS	attributeDisplayNames	description,Description
+domainPolicy	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+foreignSecurityPrincipal	classDisplayName	Foreign Security Principal
+foreignSecurityPrincipal	adminPropertyPages	1,{6dfe6486-a212-11d0-bcd5-00c04fd8d5b6}
+foreignSecurityPrincipal	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+foreignSecurityPrincipal	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+foreignSecurityPrincipal	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+foreignSecurityPrincipal	attributeDisplayNames	cn,Name
+foreignSecurityPrincipal	attributeDisplayNames	description,Description
+group	adminPropertyPages	1,{6dfe6489-a212-11d0-bcd5-00c04fd8d5b6}
+group	adminPropertyPages	2,{6dfe648b-a212-11d0-bcd5-00c04fd8d5b6}
+group	adminPropertyPages	3,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+group	adminPropertyPages	4,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+group	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+group	attributeDisplayNames	description,Description
+group	attributeDisplayNames	distinguishedName,X500 Distinguished Name
+group	attributeDisplayNames	managedBy,Managed By
+group	attributeDisplayNames	info,Notes
+group	attributeDisplayNames	physicalDeliveryOfficeName,Office Location
+group	attributeDisplayNames	samAccountName,Group name (pre-Windows 2000)
+group	attributeDisplayNames	url,Web Page Address (Others)
+group	attributeDisplayNames	wWWHomePage,Web Page Address
+intellimirrorGroup	classDisplayName	Intellimirror Group
+intellimirrorGroup	adminPropertyPages	1,{C641CF88-892F-11d1-BBEB-0060081692B3}
+intellimirrorGroup	shellPropertyPages	1,{C641CF88-892F-11d1-BBEB-0060081692B3}
+intellimirrorSCP	classDisplayName	Intellimirror Service
+intellimirrorSCP	adminPropertyPages	1,{AC409538-741C-11d1-BBE6-0060081692B3}
+intellimirrorSCP	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+intellimirrorSCP	adminPropertyPages	3,{4e40f770-369c-11d0-8922-00a024ab2dbb}
+intellimirrorSCP	shellPropertyPages	1,{AC409538-741C-11d1-BBE6-0060081692B3}
+interSiteTransport	classDisplayName	Inter-Site Transport
+interSiteTransport	adminPropertyPages	1,{6dfe6491-a212-11d0-bcd5-00c04fd8d5b6}
+interSiteTransport	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+interSiteTransport	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+interSiteTransport	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+interSiteTransportContainer	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+licensingSiteSettings	classDisplayName	Licensing Site Settings
+licensingSiteSettings	adminPropertyPages	1,{717ef500-ac8d-11d0-b945-00c04fd8d5b0}
+licensingSiteSettings	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+licensingSiteSettings	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+licensingSiteSettings	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+mSMQConfiguration	classDisplayName	MSMQ Configuration
+mSMQEnterpriseSettings	classDisplayName	MSMQ Enterprise
+mSMQMigratedUser	classDisplayName	MSMQ Upgraded User
+mSMQMigratedUser	adminPropertyPages	1,{fc5bf656-0b7f-11d3-883f-006094eb6406}
+mSMQMigratedUser	adminContextMenu	1,{fc5bf656-0b7f-11d3-883f-006094eb6406}
+mSMQQueue	classDisplayName	MSMQ Queue
+mSMQQueue	treatAsLeaf	TRUE
+mSMQSiteLink	classDisplayName	MSMQ Routing Link
+nTDSConnection	classDisplayName	Connection
+nTDSConnection	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+nTDSDSA	classDisplayName	Domain Controller Settings
+nTDSDSA	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+nTDSService	classDisplayName	Service
+nTDSService	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+nTDSSiteSettings	classDisplayName	Site Settings
+nTDSSiteSettings	adminPropertyPages	1,{2f280288-bb6d-11d0-b948-00c04fd8d5b0}
+nTDSSiteSettings	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+nTDSSiteSettings	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+nTDSSiteSettings	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+nTFRSMember	classDisplayName	FRS Member
+nTFRSMember	adminPropertyPages	1,{9da6fd6a-c63b-11d0-b94d-00c04fd8d5b0}
+nTFRSMember	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+nTFRSMember	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+nTFRSMember	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+nTFRSReplicaSet	classDisplayName	FRS Replica Set
+nTFRSReplicaSet	adminPropertyPages	1,{9da6fd69-c63b-11d0-b94d-00c04fd8d5b0}
+nTFRSReplicaSet	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+nTFRSReplicaSet	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+nTFRSReplicaSet	adminContextMenu	0,{6971d64e-f335-11d0-b0bc-00c04fd8dca6}
+nTFRSReplicaSet	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+nTFRSSettings	classDisplayName	FRS Settings
+nTFRSSettings	adminPropertyPages	1,{9da6fd68-c63b-11d0-b94d-00c04fd8d5b0}
+nTFRSSettings	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+nTFRSSettings	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+nTFRSSettings	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+nTFRSSubscriber	classDisplayName	FRS Subscriber
+nTFRSSubscriber	adminPropertyPages	1,{50d3055f-9911-11d1-b9af-00c04fd8d5b0}
+nTFRSSubscriber	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+nTFRSSubscriber	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+nTFRSSubscriber	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+nTFRSSubscriptions	classDisplayName	FRS Subscriptions
+nTFRSSubscriptions	adminPropertyPages	1,{50d30560-9911-11d1-b9af-00c04fd8d5b0}
+nTFRSSubscriptions	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+nTFRSSubscriptions	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+nTFRSSubscriptions	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+organizationalUnit	adminContextMenu	2,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+organizationalUnit	attributeDisplayNames	description,Description
+organizationalUnit	attributeDisplayNames	managedBy,Managed By
+organizationalUnit	attributeDisplayNames	ou,Name
+pKICertificateTemplate	classDisplayName	Certificate Template
+pKICertificateTemplate	adminPropertyPages	1,{9bff616c-3e02-11d2-a4ca-00c04fb93209}
+pKICertificateTemplate	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+pKICertificateTemplate	adminPropertyPages	3,{4e40f770-369c-11d0-8922-00a024ab2dbb}
+pKICertificateTemplate	shellPropertyPages	1,{9bff616c-3e02-11d2-a4ca-00c04fb93209}
+pKICertificateTemplate	adminContextMenu	0,{9bff616c-3e02-11d2-a4ca-00c04fb93209}
+pKICertificateTemplate	contextMenu	0,{9bff616c-3e02-11d2-a4ca-00c04fb93209}
+pKICertificateTemplate	iconPath	0,capesnpn.dll,-227
+pKICertificateTemplate	attributeDisplayNames	cn,Name
+pKICertificateTemplate	attributeDisplayNames	description,Description
+printQueue	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+printQueue	attributeDisplayNames	cn,Directory Service Name
+printQueue	attributeDisplayNames	uNCName,Network Name
+printQueue	attributeDisplayNames	assetNumber,Asset Number
+printQueue	attributeDisplayNames	bytesPerMinute,Bytes per Minute
+printQueue	attributeDisplayNames	contactName,Contact
+printQueue	attributeDisplayNames	description,Comment
+printQueue	attributeDisplayNames	driverName,Model
+printQueue	attributeDisplayNames	driverVersion,Driver Version
+printQueue	attributeDisplayNames	location,Location
+printQueue	attributeDisplayNames	portName,Port
+printQueue	attributeDisplayNames	printBinNames,Input Trays
+printQueue	attributeDisplayNames	printCollate,Supports Collation
+printQueue	attributeDisplayNames	printColor,Supports Color Printing
+printQueue	attributeDisplayNames	printDuplexSupported,Supports Double-sided Printing
+printQueue	attributeDisplayNames	printerName,Name
+printQueue	attributeDisplayNames	printFormName,Form Name
+printQueue	attributeDisplayNames	printLanguage,Data Format
+printQueue	attributeDisplayNames	printMACAddress,Physical Network Address
+printQueue	attributeDisplayNames	printMaxCopies,Maximum Number of Copies
+printQueue	attributeDisplayNames	printMaxResolutionSupported,Maximum Resolution
+printQueue	attributeDisplayNames	printMaxXExtent,Maximum Printable Width
+printQueue	attributeDisplayNames	printMaxYExtent,Maximum Printable Height
+printQueue	attributeDisplayNames	printMediaReady,Paper Available
+printQueue	attributeDisplayNames	printMediaSupported,Paper Types Supported
+printQueue	attributeDisplayNames	printMemory,Installed Memory
+printQueue	attributeDisplayNames	printMinXExtent,Minimum Printable Width
+printQueue	attributeDisplayNames	printMinYExtent,Minimum Printable Height
+printQueue	attributeDisplayNames	printNetworkAddress,Network Address
+printQueue	attributeDisplayNames	printNumberUp,Supports N-Up Printing
+printQueue	attributeDisplayNames	operatingSystem,Operating System
+printQueue	attributeDisplayNames	operatingSystemVersion,Operating System Version
+printQueue	attributeDisplayNames	printOrientationsSupported,Orientations Supported
+printQueue	attributeDisplayNames	printOwner,Owner Name
+printQueue	attributeDisplayNames	printRate,Speed
+printQueue	attributeDisplayNames	printRateUnit,Speed Units
+printQueue	attributeDisplayNames	printPagesPerMinute,Pages per Minute
+printQueue	attributeDisplayNames	printShareName,Share Name
+printQueue	attributeDisplayNames	printStaplingSupported,Supports Stapling
+printQueue	attributeDisplayNames	printStatus,State
+printQueue	attributeDisplayNames	priority,Print Job Priority
+printQueue	attributeDisplayNames	serverName,Server Name
+printQueue	attributeDisplayNames	url,Web Page Address
+printQueue	attributeDisplayNames	versionNumber,Object Version
+printQueue	attributeDisplayNames	whenChanged,Date Modified
+printQueue	attributeDisplayNames	whenCreated,Date Created
+queryPolicy	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+remoteStorageServicePoint	classDisplayName	Remote Storage Service
+remoteStorageServicePoint	adminContextMenu	0,&Manage...,RsAdmin.msc
+rpcContainer	classDisplayName	RPC Services
+rpcContainer	adminPropertyPages	1,{50d30572-9911-11d1-b9af-00c04fd8d5b0}
+rpcContainer	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+rpcContainer	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+rpcContainer	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+rpcContainer	contextMenu	0,{62AE1F9A-126A-11D0-A14B-0800361B1103}
+rpcContainer	attributeDisplayNames	cn,Name
+rpcContainer	attributeDisplayNames	description,Description
+server	classDisplayName	Server
+server	adminPropertyPages	1,{6dfe6494-a212-11d0-bcd5-00c04fd8d5b6}
+server	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+server	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+server	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+serversContainer	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+serviceAdministrationPoint	classDisplayName	Service
+serviceAdministrationPoint	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+site	adminPropertyPages	1,{717EF4FA-AC8D-11D0-B945-00C04FD8D5B0}
+site	adminPropertyPages	2,{77597368-7b15-11d0-a0c2-080036af3f03}
+site	adminPropertyPages	3,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+site	adminPropertyPages	4,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+site	adminPropertyPages	5,{bc019ba0-d46d-11d1-8091-00a024c48131}
+site	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+site	adminContextMenu	2,{6BA3F852-23C6-11D1-B91F-00A0C9A06D2D}
+siteLink	classDisplayName	Site Link
+siteLink	adminPropertyPages	1,{50d30561-9911-11d1-b9af-00c04fd8d5b0}
+siteLink	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+siteLink	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+siteLink	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+siteLinkBridge	classDisplayName	Site Link Bridge
+siteLinkBridge	adminPropertyPages	1,{50d30562-9911-11d1-b9af-00c04fd8d5b0}
+siteLinkBridge	adminPropertyPages	2,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+siteLinkBridge	adminPropertyPages	3,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+siteLinkBridge	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+sitesContainer	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+subnet	adminPropertyPages	1,{9da6fd62-c63b-11d0-b94d-00c04fd8d5b0}
+subnet	adminPropertyPages	2,{77597368-7b15-11d0-a0c2-080036af3f03}
+subnet	adminPropertyPages	3,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+subnet	adminPropertyPages	4,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+subnet	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+subnetContainer	adminPropertyPages	1,{6384e23e-736d-11d1-bd0d-00c04fd8d5b6}
+trustedDomain	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+trustedDomain	attributeDisplayNames	cn,Name
+trustedDomain	attributeDisplayNames	description,Description
+user	treatAsLeaf	TRUE
+user	adminPropertyPages	1,{6dfe6485-a212-11d0-bcd5-00c04fd8d5b6}
+user	adminPropertyPages	3,{B52C1E50-1DD2-11D1-BC43-00C04FC31FD3}
+user	adminPropertyPages	4,{FD57D295-4FD9-11D1-854E-00C04FC31FD3}
+user	adminPropertyPages	5,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}
+user	adminPropertyPages	6,{4E40F770-369C-11d0-8922-00A024AB2DBB}
+user	adminPropertyPages	7,{8c5b1b50-d46e-11d1-8091-00a024c48131}
+user	adminPropertyPages	8,{0910dd01-df8c-11d1-ae27-00c04fa35813}
+user	adminPropertyPages	11,{c7436f12-a27f-4cab-aaca-2bd27ed1b773}
+user	attributeDisplayNames	assistant,Assistant
+user	attributeDisplayNames	distinguishedName,X500 Distinguished Name
+user	attributeDisplayNames	internationalISDNNumber, International ISDN Number (Others)
+user	attributeDisplayNames	ipPhone,IP Phone Number
+user	attributeDisplayNames	otherHomePhone,Home Phone (Others)
+user	attributeDisplayNames	otherIpPhone,IP Phone Number (Others)
+user	attributeDisplayNames	otherMailbox,E-Mail Address (Others)
+user	attributeDisplayNames	otherPager,Pager Number (Others)
+user	attributeDisplayNames	personalTitle,Title
+user	attributeDisplayNames	physicalDeliveryOfficeName,Office Location
+user	attributeDisplayNames	postalCode,ZIP/Postal Code
+user	attributeDisplayNames	primaryInternationalISDNNumber,International ISDN Number
+user	attributeDisplayNames	primaryTelexNumber,Telex Number
+user	attributeDisplayNames	telexNumber,Telex Number (Others)
+user	attributeDisplayNames	url,Web Page Address (Others)
+user	attributeDisplayNames	userPrincipalName,Logon Name
+user	attributeDisplayNames	wWWHomePage,Web Page Address
+user	attributeDisplayNames	userWorkstations,Logon Workstations
+user	attributeDisplayNames	displayName,Display Name
+user	attributeDisplayNames	comment,Comment
+user	attributeDisplayNames	company,Company
+user	attributeDisplayNames	info,Notes
+user	attributeDisplayNames	facsimileTelephoneNumber,Fax Number
+user	attributeDisplayNames	otherFacsimileTelephoneNumber,Fax Number (Others)
+user	attributeDisplayNames	otherTelephone,Phone Number (Others)
+user	attributeDisplayNames	mobile,Mobile Number
+user	attributeDisplayNames	otherMobile,Mobile Number (Others)
+user	attributeDisplayNames	co,Country
+user	attributeDisplayNames	generationQualifier,Generational Suffix
+user	attributeDisplayNames	homeDirectory,Home Folder
+user	attributeDisplayNames	samAccountName,Logon Name (pre-Windows 2000)
+user	attributeDisplayNames	st,State/Province
+user	attributeDisplayNames	streetAddress,Street Address
+user	attributeDisplayNames	telephoneNumber,Telephone Number
+user	attributeDisplayNames	title,Job Title
+user	attributeDisplayNames	cn,Name
+user	attributeDisplayNames	department,Department
+user	attributeDisplayNames	description,Description
+user	attributeDisplayNames	directReports,Direct Reports
+user	attributeDisplayNames	division,Division
+user	attributeDisplayNames	employeeID,Employee ID
+user	attributeDisplayNames	givenName,First Name
+user	attributeDisplayNames	homePhone,Home Phone
+user	attributeDisplayNames	homePostalAddress,Home Address
+user	attributeDisplayNames	initials,Initials
+user	attributeDisplayNames	l,City
+user	attributeDisplayNames	mail,E-Mail Address
+user	attributeDisplayNames	manager,Manager
+user	attributeDisplayNames	memberOf,Group Membership
+user	attributeDisplayNames	middleName,Middle Name
+user	attributeDisplayNames	postOfficeBox,Post Office Box
+user	attributeDisplayNames	sn,Last Name
+user	attributeDisplayNames	c,Country Abbreviation
+user	attributeDisplayNames	pager,Pager Number
+volume	classDisplayName	Shared Folder
+volume	adminContextMenu	1,{08eb4fa6-6ffd-11d1-b0e0-00c04fd8dca6}
+volume	attributeDisplayNames	cn,Name
+volume	attributeDisplayNames	description,Description
+volume	attributeDisplayNames	uNCName,Network Path
+volume	attributeDisplayNames	managedBy,Managed By
+volume	attributeDisplayNames	keywords,Keywords

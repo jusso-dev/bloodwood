@@ -44,7 +44,7 @@ test, and everything in Azure was deleted afterwards.
   form of the secure channel that uses Kerberos. It then falls back to the older form,
   which works.
 - **Property pages and wizards** in Active Directory Users and Computers were not
-  tried. The directory lacks the entries that describe them.
+  tried. The directory lacked the entries that describe them.
 - **The Active Directory PowerShell module** (`Get-ADUser` and the rest) was not tried.
   It needs Active Directory Web Services, which Bloodwood did not have then.
 - **The DNS console** was not tried. It needs a management protocol that is missing.
@@ -60,6 +60,9 @@ These were built or changed after the test, or could not be examined without Win
 - **Active Directory Web Services** with Microsoft's PowerShell module (`Get-ADUser`
   and the rest). Microsoft's WCF libraries for .NET work with it, but the module has
   not been run.
+- **Property pages** in Active Directory Users and Computers. New forests now have the
+  entries that list them, as far as Microsoft has published them. See
+  [property-pages.md](property-pages.md).
 - **"Detect Now"**. Two likely causes have been found and fixed since. The console is
   built on .NET, which describes each domain controller with a call that Bloodwood did
   not have (`IDL_DRSDomainControllerInfo`). An administrator who asked for a file's audit

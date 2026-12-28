@@ -315,3 +315,29 @@ test "every class has a default category, and tools find the classes to offer" {
         assert offered == OFFERED.len()
     }
 }
+
+test "display specifiers come from the table, each with a first page" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let list = display_mods(std.sys.Fs.read_text("share/schema/display.tsv")?)?
+        let schema = Schema.build(read_attributes(std.sys.Fs.read_text("share/schema/attributes.tsv")?)?, read_classes(std.sys.Fs.read_text("share/schema/classes.tsv")?)?)?
+        assert list.len() > 30
+        let pages: u64 = 0
+        for x in list {
+            // Tools look a specifier up by the class's own name.
+            assert x.0 == "default" || schema.class_id(x.0).is_some()
+            for m in x.1 {
+                assert schema.attr_id(m.attr).is_some() && m.values.len() > 0
+                if m.attr != "adminPropertyPages" { continue }
+                pages += 1
+                assert m.values.any({ v => bytes_text(v).starts_with("1,{") })
+                for v in m.values {
+                    let id = bytes_text(v).split(",")[1]
+                    assert id.len() == 38 && (try sec.Guid.parse(id[1..37].clone())).is_ok()
+                }
+            }
+            if x.0 == "user" { assert x.1.any({ m => m.attr == "classDisplayName" && m.values == [b"User".to_vec()] }) }
+        }
+        assert pages > 20
+        assert (try display_mods("user\tonly-two")).is_err()
+    }
+}

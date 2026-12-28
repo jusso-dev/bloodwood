@@ -14,6 +14,8 @@ pub struct NewForest {
     pub machine_password: str
     /// Tab-separated `rightsGuid, cn, display name, validAccesses, class GUIDs`.
     pub rights: str = ""
+    /// Tab-separated `class, attribute, value`: how administration tools show each class.
+    pub display: str = ""
     pub legacy: Legacy = Legacy {}
 }
 
@@ -251,10 +253,10 @@ priv fn Dit.provision_config(mut d: Dit, m: Maker, f: NewForest, config: str, ba
     // Names that tools show for each class, in US English (code 409).
     let shown = "CN=409,CN=DisplaySpecifiers,$config"
     let _ = m.object(mut d, shown, "container", [])?
-    for x in OFFERED { let _ = m.object(mut d, "CN=${x.0}-Display,$shown", "displaySpecifier", [put("classDisplayName", x.1)])? }
-    for x in [("container", "Container"), ("domainDNS", "Domain"), ("builtinDomain", "Builtin"), ("groupPolicyContainer", "Group Policy Container"), ("foreignSecurityPrincipal", "Foreign Security Principal")] {
-        let _ = m.object(mut d, "CN=${x.0}-Display,$shown", "displaySpecifier", [put("classDisplayName", x.1)])?
-    }
+    let specifiers = display_mods(f.display)?
+    for x in specifiers { let _ = m.object(mut d, "CN=${x.0}-Display,$shown", "displaySpecifier", x.1)? }
+    // The component that tidies up after changes to accounts, such as deleting a user's mailbox.
+    let _ = m.object(mut d, "CN=DS-UI-Default-Settings,$shown", "dSUISettings", [put("dSUIAdminNotification", "1,{E62F8206-B71C-11D1-808D-00A024C48131}")])?
     let rights = "CN=Extended-Rights,$config"
     let _ = m.object(mut d, rights, "container", [])?
     for line in f.rights.lines() {
@@ -462,6 +464,46 @@ pub fn Dit.add_controller(mut d: Dit, host: str, invocation: sec.Guid, password:
     let a = if d.get(dsa) is .Some(o) { o.guid } else { fail no_object("") }
     let b = if d.get(id) is .Some(o) { o.guid } else { fail no_object("") }
     (a, b)
+}
+
+/// Names for classes that the table does not name.
+priv const CLASS_LABELS: [(str, str); 5] = [
+    ("container", "Container"), ("domainDNS", "Domain"), ("builtinDomain", "Builtin"), ("groupPolicyContainer", "Group Policy Container"),
+    ("foreignSecurityPrincipal", "Foreign Security Principal"),
+]
+
+/// The display specifiers to make: each class with its attributes.
+priv fn display_mods(table: str) -> Vec<(str, Vec<Mod>)> fails { Fault } {
+    let out: Vec<(str, Vec<Mod>)> = []
+    for line in table.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let c = line.split("\t")
+        if c.len() != 3 { fail fault(OTHER, 0x57, "Bad display line: $line") }
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].0 == c[0] { at = .Some(i) } }
+        let i = at ?? out.len()
+        if at.is_none() { out.push((c[0].clone(), [])) }
+        let done = false
+        for k in 0..out[i].1.len() {
+            if out[i].1[k].attr != c[1] { continue }
+            out[i].1[k].values.push(text_bytes(c[2]))
+            done = true
+        }
+        if !done { out[i].1.push(put(c[1], c[2])) }
+    }
+    let labels: Vec<(str, str)> = []
+    for x in OFFERED { labels.push((x.0.clone(), x.1.clone())) }
+    for x in CLASS_LABELS { labels.push((x.0.clone(), x.1.clone())) }
+    for l in labels {
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].0 == l.0 { at = .Some(i) } }
+        if at is .Some(i) {
+            if !out[i].1.any({ m => m.attr == "classDisplayName" }) { out[i].1.push(put("classDisplayName", l.1)) }
+        } else {
+            out.push((l.0.clone(), [put("classDisplayName", l.1)]))
+        }
+    }
+    out
 }
 
 /// INTERACTIVE

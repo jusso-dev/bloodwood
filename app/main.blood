@@ -152,6 +152,7 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
     let attrs = dir.read_attributes(attr_table) catch { dir.Fault { text, .. } => fail failure(text) }
     let classes = dir.read_classes(class_table) catch { dir.Fault { text, .. } => fail failure(text) }
     let rights = read_share("$share/rights.tsv")?
+    let display = read_share("$share/display.tsv")?
     let password = read_password()?
     let host = dir.fold(a.option("host") ?? "dc1")
     let settings = at_address(template_with(dir.parse_i64(dir.text_bytes(a.option("port-offset") ?? "0")) ?? 0), a.option("address") ?? "127.0.0.1")
@@ -168,7 +169,7 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
         d.now = now.ns / 1_000_000_000
         d.begin()
         d.provision(dir.NewForest { dns: dns_name.clone(), netbios: std.text.upper(a.option("netbios") ?? labels[0].clone()), host: host.clone(),
-            site: a.option("site") ?? "Default-First-Site-Name", admin_password: password, machine_password: machine, rights })?
+            site: a.option("site") ?? "Default-First-Site-Name", admin_password: password, machine_password: machine, rights, display })?
         let c = dc.Core.new(move d, s.config())
         c.setup_dns()?
         c

@@ -19,8 +19,8 @@ used it successfully.
 | [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 172 | 4 | 44 | 320 |
 | [ldap](docs/roadmap/ldap.md) | 327 | 59 | 20 | 93 | 155 |
 | [releases](docs/roadmap/releases.md) | 197 | 3 | 0 | 2 | 192 |
-| [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 149 | 70 |
+| [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 153 | 66 |
 | [settings](docs/roadmap/settings.md) | 213 | 7 | 1 | 43 | 162 |
 | [topology](docs/roadmap/topology.md) | 634 | 9 | 22 | 41 | 562 |
-| **Total** | **6342** | **414** | **263** | **723** | **4942** |
+| **Total** | **6342** | **414** | **263** | **727** | **4938** |
 <!-- summary:end -->
