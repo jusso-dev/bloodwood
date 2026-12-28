@@ -449,7 +449,9 @@ priv fn RpcSession.set_everything(mut s: RpcSession, mut c: Core, h: Handle, mut
     let has_hours = r.pointer()?
     r.align(4)
     let _ = r.take(8)?
-    let _ = r.take(4)?
+    // Whether two hashes are present, whether the password starts out expired, and a flag.
+    let bytes = r.take(4)?
+    let expired = which & 0x800_0000 != 0 && bytes[2] != 0
     let head = sealed_head(mut r)?
     let mods: Vec<dir.Mod> = []
     for i in 0u64..10 {
@@ -471,6 +473,7 @@ priv fn RpcSession.set_everything(mut s: RpcSession, mut c: Core, h: Handle, mut
         let rest = std.mem.replace(mut mods, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$password\"")] }])
         mods.append_move(rest)
     }
+    if expired { mods.push(dir.put("pwdLastSet", "0")) }
     s.change(mut c, h.object, mods, dir.How { is_private: true, legacy: c.config.legacy })?
 }
 

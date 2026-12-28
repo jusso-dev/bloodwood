@@ -656,14 +656,16 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
         if ad.is_constructed() || ad.is_back_link() { fail fault(CONSTRAINT, 0x209a, "'${ad.name}' cannot be written") }
         d.apply(mut o, a, ad, m, how)?
     }
-    // "Change it at next logon" holds even when it came before the new password.
-    if mods.any({ m => m.kind is .Replace && d.schema.attr_id(m.attr) == .Some(A_PWD_LAST_SET) && m.values.len() == 1 && parse_i64(m.values[0]) == .Some(0) }) { d.set_int(mut o, A_PWD_LAST_SET, 0) }
     let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
     if uac != old_uac {
         // Whoever has to use a card must not know a password as well (MS-SAMR section 3.1.1.8.10).
         if uac & ~old_uac & UAC_SMARTCARD != 0 { d.set_random_keys(mut o, random(96)?) }
         d.apply_uac(v, mut o, old_uac, uac)?
     }
+    // "Change it at next logon" holds even when it came before the new password. The last word counts.
+    let must_change = false
+    for m in mods { if d.schema.attr_id(m.attr) == .Some(A_PWD_LAST_SET) { must_change = m.kind is .Replace && m.values.len() == 1 && parse_i64(m.values[0]) == .Some(0) } }
+    if must_change { d.set_int(mut o, A_PWD_LAST_SET, 0) }
     d.after_modify(v, before, mut o)?
     d.touch(mut o)
     d.check_unique(o)?

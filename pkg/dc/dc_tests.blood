@@ -594,3 +594,58 @@ test "RPC over TCP needs sign-in, and damaged packets do no harm" {
         }
     }
 }
+
+/// The two ends of a security layer.
+priv fn layer_pair(fill: u8) -> (gss.Context, Layer) {
+    let key = crypt.Key { etype: crypt.AES256_SHA1, bytes: Vec.filled(32, fill) }
+    let client = gss.Context { key: key.clone(), acceptor_key: false, is_acceptor: false, send_seq: 0, recv_seq: 0 }
+    (client, Layer { context: gss.Context { key, acceptor_key: false, is_acceptor: true, send_seq: 0, recv_seq: 0 }, sealed: true })
+}
+
+priv fn seal_for(mut c: gss.Context, message: [u8]) -> Vec<u8> fails { crypt.CryptError } {
+    let t = c.wrap(message, true, [3; 16])?
+    let out: Vec<u8> = []
+    out.push_u32_be(t.len().to_u32())
+    out.push_bytes(t)
+    out
+}
+
+test "nothing in the clear counts once a sign-in has turned on a security layer" {
+    provide { CountedRandom, std.sys.SystemFs, NoFiles, NoStore } {
+        let c = lab()?
+        let ask = ldap.Request { id: 7, op: .Extended { oid: "1.3.6.1.4.1.4203.1.11.3", value: [] }, controls: [] }.encode()
+        let twice = ask.clone()
+        twice.push_bytes(ask)
+        // Without a layer to come, two requests get two answers.
+        let s = Session.new(c, .Clear, false)
+        let both: Vec<u8> = []
+        assert s.feed(mut c, twice, mut both)
+        // The first of these stands for the last step of a sign-in.
+        let (_, l) = layer_pair(7)
+        s = Session.new(c, .Clear, false)
+        s.next_layer = .Some(l)
+        let out: Vec<u8> = []
+        assert !s.feed(mut c, twice, mut out)
+        assert out.len() * 2 == both.len()
+    }
+}
+
+test "a second sign-in inside a security layer is answered in the first one" {
+    provide { CountedRandom, std.sys.SystemFs, NoFiles, NoStore } {
+        let c = lab()?
+        let ask = ldap.Request { id: 7, op: .Extended { oid: "1.3.6.1.4.1.4203.1.11.3", value: [] }, controls: [] }.encode()
+        let (first, a) = layer_pair(7)
+        let (second, b) = layer_pair(9)
+        let s = Session.new(c, .Clear, false)
+        s.layer = .Some(a)
+        s.next_layer = .Some(b)
+        let out: Vec<u8> = []
+        assert s.feed(mut c, seal_for(mut first, ask)?, mut out)
+        assert first.unwrap(out.view_of()[4..])?.1
+        // From then on only the new one counts.
+        out.clear()
+        assert s.feed(mut c, seal_for(mut second, ask)?, mut out)
+        assert second.unwrap(out.view_of()[4..])?.1
+        assert !s.feed(mut c, seal_for(mut first, ask)?, mut out)
+    }
+}

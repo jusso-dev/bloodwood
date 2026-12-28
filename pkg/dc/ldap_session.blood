@@ -18,6 +18,12 @@ priv enum Sasl {
     WantLayer
 }
 
+/// Signing, or encryption as well when `sealed`, of everything that goes over the connection.
+pub struct Layer {
+    context: gss.Context
+    sealed: bool
+}
+
 pub struct Session {
     pub channel: Channel
     /// This connection came in on a global catalog port.
@@ -30,10 +36,12 @@ pub struct Session {
     /// How much of `plain` is dealt with already.
     priv used: u64 = 0
     priv sasl: Sasl = .Idle
+    /// The sign-in that is under way, or the last one.
     priv context: Option<gss.Context> = .None
-    /// The security layer is on. `sealed` means it encrypts as well as signs.
-    priv layered: bool = false
-    priv sealed: bool = false
+    /// The security layer in force, and one that starts after the next answer. A client can sign in
+    /// again inside a layer, which then holds until that sign-in is done (RFC 4513 section 5.2.1.7).
+    priv layer: Option<Layer> = .None
+    priv next_layer: Option<Layer> = .None
     priv bound: bool = false
     /// Set when the client asked to switch to TLS. The server program does the switch.
     pub start_tls: bool = false
@@ -66,7 +74,7 @@ pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -
     s.input.push_bytes(data)
     if s.wish.is_some() { return true }
     loop {
-        if !s.layered {
+        if s.layer.is_none() {
             if s.plain.len() == 0 { s.plain = std.mem.take(mut s.input) } else { s.plain.append_move(std.mem.take(mut s.input)) }
         } else {
             // Each sealed message has a 4-byte length in front (RFC 4422 section 3.7).
@@ -74,10 +82,10 @@ pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -
                 let n = be32(s.input, 0)
                 if n > MAX_MESSAGE + 1024 || n < 16 { return false }
                 if s.input.len() >= 4 + n {
-                    let .Some(ctx) = s.context.clone() else { return false }
-                    let opened = ctx.unwrap(s.input.view_of()[4..4 + n]) catch { _ => return false }
-                    if s.sealed && !opened.1 { return false }
-                    s.context = .Some(ctx)
+                    let .Some(l) = s.layer.clone() else { return false }
+                    let opened = l.context.unwrap(s.input.view_of()[4..4 + n]) catch { _ => return false }
+                    if l.sealed && !opened.1 { return false }
+                    s.layer = .Some(l)
                     s.plain.push_bytes(opened.0)
                     s.input = s.input.slice(4 + n, s.input.len())
                 }
@@ -85,26 +93,27 @@ pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -
         }
         let len = ldap.message_len(s.plain.view_of()[s.used..]) catch { _ => return s.disconnect(mut out, "The message is not valid LDAP") }
         let .Some(n) = len else {
-            if s.layered && s.input.len() >= 4 { if s.input.len() >= 4 + be32(s.input, 0) { continue } }
+            if s.layer.is_some() && s.input.len() >= 4 { if s.input.len() >= 4 + be32(s.input, 0) { continue } }
             return true
         }
         if n > (if s.bound { MAX_MESSAGE } else { MAX_FIRST }) { return s.disconnect(mut out, "The message is too large") }
         if s.plain.len() - s.used < n {
-            if s.layered && s.input.len() >= 4 { if s.input.len() >= 4 + be32(s.input, 0) { continue } }
+            if s.layer.is_some() && s.input.len() >= 4 { if s.input.len() >= 4 + be32(s.input, 0) { continue } }
             return true
         }
         let one = s.plain.slice(s.used, s.used + n)
         s.used += n
         s.trim()
         let q = ldap.decode_request(one) catch { _ => return s.disconnect(mut out, "The message is not valid LDAP") }
-        // A bind that turns on a layer answers in the old one.
-        let was_layered = s.layered
         let reply: Vec<u8> = []
         let go_on = s.handle(mut c, q, mut reply)
-        if was_layered {
-            s.wrap_out(reply, mut out) catch { _ => return false }
-        } else {
-            out.push_bytes(reply)
+        s.send(reply, mut out) catch { _ => return false }
+        // A bind that turns on a layer is answered without it.
+        if std.mem.replace(mut s.next_layer, .None) is .Some(l) {
+            // Anyone on the way could have put this behind the sign-in, and it would count as the
+            // user's. The client itself waits for the answer.
+            if s.is_partial() { return false }
+            s.layer = .Some(l)
         }
         if !go_on || out.len() > MAX_ANSWERS { return false }
         if s.start_tls || s.wish.is_some() { return true }
@@ -118,30 +127,34 @@ priv fn be32(b: [u8], at: u64) -> u64 {
     (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
 }
 
-priv fn Session.wrap_out(mut s: Session, reply: [u8], mut out: Vec<u8>) needs { std.sys.Random } fails { crypt.CryptError } {
-    let .Some(ctx) = s.context.clone() else { fail crypt.CryptError.BadKey }
+/// Send an answer, inside the security layer if there is one.
+priv fn Session.send(mut s: Session, reply: [u8], mut out: Vec<u8>) needs { std.sys.Random } fails { crypt.CryptError } {
+    let .Some(l) = s.layer.clone() else {
+        out.push_bytes(reply)
+        return
+    }
     let at: u64 = 0
     while at < reply.len() {
         let end = std.num.min(at + 65536, reply.len())
-        let conf = std.sys.Random.bytes(crypt.confounder_len(ctx.key.etype)) catch { _ => fail crypt.CryptError.BadKey }
-        let t = ctx.wrap(reply[at..end], s.sealed, conf)?
+        let conf = std.sys.Random.bytes(crypt.confounder_len(l.context.key.etype)) catch { _ => fail crypt.CryptError.BadKey }
+        let t = l.context.wrap(reply[at..end], l.sealed, conf)?
         out.push_u32_be(t.len().to_u32())
         out.push_bytes(t)
         at = end
     }
-    s.context = .Some(ctx)
+    s.layer = .Some(l)
 }
 
 /// Notice of disconnection (RFC 4511 section 4.4.1).
 priv fn Session.disconnect(s: Session, mut out: Vec<u8>, why: str) -> bool {
-    if !s.layered {
+    if s.layer.is_none() {
         out.push_bytes(ldap.encode_extended(0, ldap.Outcome { code: 2, text: why.clone() }, "1.3.6.1.4.1.1466.20036", .None))
     }
     false
 }
 
 /// Whether the connection hides what it carries.
-priv fn Session.is_private(s: Session) -> bool { !(s.channel is .Clear) || (s.layered && s.sealed) }
+priv fn Session.is_private(s: Session) -> bool { !(s.channel is .Clear) || (if s.layer is .Some(l) { l.sealed } else { false }) }
 
 priv fn result(code: u32, win: u32, text: str) -> ldap.Outcome { ldap.Outcome.from_fault(dir.fault(code, win, text)) }
 
@@ -248,7 +261,7 @@ pub fn Session.role_settled(mut s: Session, mut c: Core, problem: Option<dir.Fau
     let .Some(w) = std.mem.replace(mut s.wish, .None) else { return true }
     let o = if problem is .Some(f) { ldap.Outcome.from_fault(f) } else { ldap.Outcome {} }
     let reply = ldap.encode_result(w.id, ldap.R_MODIFY, o, [])
-    if s.layered { s.wrap_out(reply, mut out) catch { _ => return false } } else { out.push_bytes(reply) }
+    s.send(reply, mut out) catch { _ => return false }
     s.feed(mut c, [], mut out)
 }
 
@@ -258,7 +271,7 @@ pub fn Session.tell(mut s: Session, c: Core, list: Vec<dir.Changed>, mut out: Ve
         for x in list {
             let .Some(e) = c.dit.watched_entry(mut s.viewer, w, x) else { continue }
             let one = ldap.encode_entry(w.id, e.dn, e.attrs)
-            if s.layered { s.wrap_out(one, mut out) catch { _ => return false } } else { out.push_bytes(one) }
+            s.send(one, mut out) catch { _ => return false }
         }
     }
     true
@@ -606,7 +619,6 @@ priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
                 out.push_bytes(ldap.encode_bind(id, bad, .None))
                 return
             } }
-            s.context = .Some(ctx)
             if opened.0.len() < 4 {
                 s.reset(c)
                 out.push_bytes(ldap.encode_bind(id, bad, .None))
@@ -618,8 +630,7 @@ priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
                 out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
                 return
             }
-            s.layered = layer != 1
-            s.sealed = layer == 4
+            if layer != 1 { s.next_layer = .Some(Layer { context: ctx, sealed: layer == 4 }) }
             s.bound = true
             out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .None))
         }
@@ -681,8 +692,7 @@ priv fn Session.spnego(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
         out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
         return
     }
-    s.layered = signed && s.channel is .Clear
-    s.sealed = private
+    if signed && s.channel is .Clear { s.next_layer = .Some(Layer { context: w.context.clone(), sealed: private }) }
     out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .Some(w.reply.clone())))
 }
 
@@ -712,7 +722,7 @@ priv fn Session.extended(mut s: Session, mut c: Core, id: i64, oid: str, value: 
         }
         // StartTLS (RFC 4511 section 4.14)
         "1.3.6.1.4.1.1466.20037" => {
-            if !(s.channel is .Clear) || s.layered {
+            if !(s.channel is .Clear) || s.layer.is_some() {
                 out.push_bytes(ldap.encode_extended(id, result(dir.OPERATIONS_ERROR, 0x57, "The connection is already protected"), oid, .None))
                 return
             }
