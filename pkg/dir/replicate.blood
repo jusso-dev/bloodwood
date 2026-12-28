@@ -501,3 +501,47 @@ pub fn Dit.fingerprint(d: Dit) -> str {
     rows.sort()
     std.text.join(rows, "\n")
 }
+
+/// Build a new server's directory from a partner's full set of changes. The new server has its own
+/// invocation id, and `dsa` and `computer` are the objects the partner made for it.
+pub fn adopt(message: [u8], key: std.crypto.SipKey, move record_key: Vec<u8>, invocation: sec.Guid, dsa: sec.Guid, computer: sec.Guid, now: i64) -> Dit fails { Corrupt, Fault } {
+    let c = Cursor { d: message, at: 0 }
+    if c.take(1)?[0] != FORMAT_CHANGES { fail Corrupt { at: 0 } }
+    let _source = c.guid()?
+    let vector = vector_at(mut c)?
+    let list: Vec<Change> = []
+    let attrs: Vec<AttrDef> = []
+    let classes: Vec<ClassDef> = []
+    for _i in 0..c.u32()? {
+        let x = change_at(mut c)?
+        if x.class == "attributeSchema" || x.class == "classSchema" {
+            let m: Map<str, Vec<Vec<u8>>> = Map.new()
+            for a in x.attrs { m.insert(fold(a.name), a.values.clone()) }
+            m.insert("cn", [text_bytes(x.rdn)])
+            let f = Fields { m }
+            if x.class == "attributeSchema" { attrs.push(f.attribute()?) } else { classes.push(f.class()?) }
+        }
+        list.push(x)
+    }
+    let d = Dit.new(Schema.build(move attrs, move classes)?, key, move record_key, invocation)
+    d.now = now
+    d.begin()
+    // The heads must be known before anything is repaired or looked up below them.
+    for x in list {
+        if x.nc_dn.is_empty() { continue }
+        d.create_shell(x, 0)?
+        let id = d.by_guid(x.guid) ?? 0
+        if x.class == "configuration" { d.heads.config = id }
+        if x.class == "dMD" { d.heads.schema = id }
+    }
+    let config: str = if d.get(d.heads.config) is .Some(o) { o.nc_dn.clone() } else { fail Corrupt { at: 0 } }
+    d.heads.domain = d.resolve(config["CN=Configuration,".len()..].clone())?
+    d.merge_set(list)?
+    for e in vector { if e.0 != invocation { d.seen.insert(e.0, e.1) } }
+    let .Some(a) = d.by_guid(dsa) else { fail Corrupt { at: 0 } }
+    let .Some(b) = d.by_guid(computer) else { fail Corrupt { at: 0 } }
+    d.heads.dsa = a
+    d.heads.computer = b
+    d.rebuild_schema()?
+    d
+}

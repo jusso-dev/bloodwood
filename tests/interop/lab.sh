@@ -17,6 +17,7 @@ start)
     fi
     echo 'Red-Gum-Sap-2027' | $bin init --domain corp.example.test --netbios CORP --host dc1 > /dev/null
     touch "$home/.interop-lab"
+    sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$home/bloodwood.conf"
     $bin serve > "$home/server.log" 2>&1 &
     echo $! > "$home.pid"
     for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$home/ldapi" ] && break; sleep 0.3; done

@@ -161,7 +161,7 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
             return true
         }
         .Extended { oid, value } => {
-            s.extended(c, id, oid, value, mut out)
+            s.extended(mut c, id, oid, value, mut out)
             return true
         }
         .Compare { dn, attr, value } => {
@@ -595,8 +595,7 @@ priv fn Session.compare(mut s: Session, c: Core, dn: str, attr: str, value: Vec<
     }
 }
 
-priv fn Session.extended(mut s: Session, c: Core, id: i64, oid: str, value: Vec<u8>, mut out: Vec<u8>) {
-    let _ = value
+priv fn Session.extended(mut s: Session, mut c: Core, id: i64, oid: str, value: Vec<u8>, mut out: Vec<u8>) needs { Store, std.sys.Random } {
     match oid {
         // Who am I? (RFC 4532)
         "1.3.6.1.4.1.4203.1.11.3" => {
@@ -612,6 +611,12 @@ priv fn Session.extended(mut s: Session, c: Core, id: i64, oid: str, value: Vec<
             }
             s.start_tls = true
             out.push_bytes(ldap.encode_extended(id, ldap.Outcome {}, oid, .None))
+        }
+        _ if s.bound && oid.starts_with("2.25.226789364328980999206227386426424181753.") => {
+            match (try c.partner_operation(s.viewer, s.is_private(), oid, value)) {
+                .Ok(v) => out.push_bytes(ldap.encode_extended(id, ldap.Outcome {}, "", .Some(v.clone())))
+                .Err(f) => out.push_bytes(ldap.encode_extended(id, ldap.Outcome.from_fault(f), "", .None))
+            }
         }
         _ => out.push_bytes(ldap.encode_extended(id, result(2, 0x57, "Extended operation $oid is not supported"), "", .None))
     }

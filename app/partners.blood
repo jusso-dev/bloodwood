@@ -1,0 +1,220 @@
+/// Pulling changes from other servers, without ever blocking the event loop, and joining a domain
+/// as a new server.
+namespace bloodwood
+
+/// Partners are files in `partners/`: the host name, the address, then the certificate.
+pub fn load_partners(home: str) -> Vec<dc.Partner> needs { std.sys.Fs } fails { Failure } {
+    let out: Vec<dc.Partner> = []
+    let list = std.sys.Fs.list("$home/partners") catch { _ => return out }
+    for e in list {
+        if !e.name.ends_with(".partner") { continue }
+        let text = std.sys.Fs.read_text("$home/partners/${e.name}") catch { _ => fail failure("Cannot read $home/partners/${e.name}") }
+        let lines = text.lines()
+        if lines.len() < 3 { fail failure("$home/partners/${e.name} is not a partner file") }
+        out.push(dc.Partner { host: lines[0].clone(), address: lines[1].clone(), ca_pem: dir.text_bytes(std.text.join(lines.slice(2, lines.len()), "\n")) })
+    }
+    out
+}
+
+pub fn save_partner(home: str, p: dc.Partner) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.make_dir_all("$home/partners") catch { _ => fail failure("Cannot make $home/partners") }
+    let body = dir.text_bytes("${p.host}\n${p.address}\n")
+    body.push_bytes(p.ca_pem)
+    std.sys.Fs.write_atomic("$home/partners/${p.host}.partner", body) catch { _ => fail failure("Cannot save the partner ${p.host}") }
+}
+
+pub fn client_config(p: dc.Partner) -> tls.ClientConfig fails { Failure } {
+    let roots = tls.TrustStore.from_pem(p.ca_pem) catch { _ => fail failure("The certificate of ${p.host} is not valid") }
+    tls.ClientConfig { server_name: .Dns(p.host.clone()), roots }
+}
+
+/// Start pulling from servers that have just joined.
+pub fn Loop.adopt_partners(mut l: Loop) needs { std.sys.Fs } {
+    for p in l.core.joined {
+        if (try save_partner(l.home, p)).is_err() { l.core.events.push("could not save the partner ${p.host}") }
+        l.pulls.push(Pull { partner: p.clone(), next: l.core.dit.now + 5 })
+    }
+    l.core.joined.clear()
+}
+
+pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = l.core.dit.now
+    for i in 0..l.pulls.len() {
+        if l.pulls[i].busy || l.pulls[i].next > now { continue }
+        l.pulls[i].next = now + l.interval
+        let addr = std.sys.SocketAddr.parse(l.pulls[i].partner.address) catch { _ => continue }
+        let started = std.sys.Net.connect_start(addr) catch { _ => {
+            l.pulls[i].last = "cannot connect"
+            continue
+        } }
+        let fd: std.os.Fd = match move started { .Connected { fd } => fd, .InProgress { fd } => fd }
+        let slot = l.free_slot()
+        let ok = (try std.sys.Poll.register_fd(mut poller, std.os.Fd.borrow(fd), conn_token(slot, l.ages[slot]), std.sys.Interest.of(.Readable).with(.Writable))).is_ok()
+        if !ok {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        l.pulls[i].busy = true
+        l.put_conn(mut poller, slot, Conn { kind: .Partner, wire: Wire { fd: .Some(fd) }, session: .None, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now(), writable: true, partner: i })
+    }
+    l.core.pulls = l.pulls.map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}" })
+}
+
+/// The TCP connection is up: start TLS.
+pub fn Loop.partner_connected(mut l: Loop, mut c: Conn) -> bool needs { std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let up = if c.wire.fd is .Some(fd) { (try std.sys.Net.connect_finish(fd)).is_ok() } else { false }
+    if !up { return false }
+    let config = client_config(l.pulls[c.partner].partner) catch { _ => return false }
+    let r = std.sys.Random.bytes(32) catch { _ => return false }
+    let seed: [u8; 32] = [0; 32]
+    for i in 0u64..32 { seed[i] = r[i] }
+    let .Some(fd) = std.mem.replace(mut c.wire.fd, .None) else { return false }
+    put_shake(mut c.wire.shake, tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall()))
+    c.step = .SigningIn
+    true
+}
+
+priv fn queue(mut c: Conn, id: i64, op: ldap.Op) { c.tx.push_bytes(ldap.Request { id, op: op.clone(), controls: [] }.encode()) }
+
+/// Sign in with this server's machine account.
+pub fn Loop.partner_sign_in(l: Loop, mut c: Conn) {
+    let name = if l.core.dit.get(l.core.dit.heads.computer) is .Some(o) { o.text(dir.A_SAM_ACCOUNT_NAME) } else { "" }
+    queue(mut c, 1, .Bind { version: 3, name: "$name@${l.core.dit.dns_domain()}", auth: .Simple(dir.text_bytes(l.machine_password)) })
+}
+
+/// A reply from a partner: move on to the next step.
+pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, std.sys.Random } {
+    loop {
+        let len = ldap.message_len(c.rx) catch { _ => {
+            c.closing = true
+            return
+        } }
+        let .Some(n) = len else { return }
+        if c.rx.len() < n { return }
+        let one = c.rx.slice(0, n)
+        c.rx = c.rx.slice(n, c.rx.len())
+        let r = ldap.decode_response(one) catch { _ => {
+            c.closing = true
+            return
+        } }
+        let .Result { outcome, value, .. } = r.reply else { continue }
+        let host = l.pulls[c.partner].partner.host.clone()
+        if outcome.code != 0 && !(c.step is .AskingRids) {
+            l.pulls[c.partner].last = "refused: ${outcome.text}"
+            l.core.log("replication from $host refused: ${outcome.text}")
+            c.closing = true
+            return
+        }
+        match c.step {
+            .SigningIn => {
+                if l.core.dit.wants_rids() {
+                    c.step = .AskingRids
+                    queue(mut c, 2, .Extended { oid: dc.OP_RIDS, value: [] })
+                } else {
+                    l.ask_changes(mut c)
+                }
+            }
+            .AskingRids => l.ask_changes(mut c)
+            .Pulling => {
+                match (try l.core.take_changes(value)) {
+                    .Ok(count) => {
+                        l.pulls[c.partner].last = "in step at ${dir.format_time(l.core.dit.now)}"
+                        if count > 0 { l.core.log("replicated $count objects from $host") }
+                    }
+                    .Err(f) => {
+                        l.pulls[c.partner].last = "failed: ${f.text}"
+                        l.core.log("replication from $host failed: ${f.text}")
+                    }
+                }
+                c.step = .Done
+                c.closing = true
+                return
+            }
+            _ => return
+        }
+    }
+}
+
+pub fn Loop.ask_changes(l: Loop, mut c: Conn) {
+    c.step = .Pulling
+    queue(mut c, 3, .Extended { oid: dc.OP_CHANGES, value: dir.encode_vector(l.core.dit.vector()) })
+}
+
+pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
+    l.pulls[c.partner].busy = false
+    if !(c.step is .Done) && l.pulls[c.partner].last.starts_with("in step") { l.pulls[c.partner].last = "lost the connection" }
+    if c.step is .Connecting { l.pulls[c.partner].last = "cannot connect" }
+}
+
+/// One request over TLS, for joining. This runs before there is a server, so it may wait.
+pub fn ask_partner(p: dc.Partner, user: str, password: str, op: ldap.Op) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Random, std.sys.Clock }
+    fails { Failure }
+{
+    let addr = std.sys.SocketAddr.parse(p.address) catch { _ => fail failure("'${p.address}' is not an address and port") }
+    let config = client_config(p)?
+    let r = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
+    let seed: [u8; 32] = [0; 32]
+    for i in 0u64..32 { seed[i] = r[i] }
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 })) catch { _ => fail failure("Cannot connect to ${p.address}") }
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => {} }
+    let hs = tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall())
+    let deadline = std.sys.Clock.now() + 30_000_000_000
+    let stream = loop {
+        let next = hs.advance() catch { _ => fail failure("TLS with ${p.host} failed. Is the certificate the right one?") }
+        match move next {
+            .Open { stream } => break stream
+            .Waiting { hs: w } => {
+                if std.sys.Clock.now() > deadline {
+                    w.close()
+                    fail failure("${p.host} did not answer")
+                }
+                std.sys.Clock.sleep(std.time.millis(5))
+                hs = w
+            }
+        }
+    }
+    let out = ldap.Request { id: 1, op: .Bind { version: 3, name: user.clone(), auth: .Simple(dir.text_bytes(password)) }, controls: [] }.encode()
+    out.push_bytes(ldap.Request { id: 2, op: op.clone(), controls: [] }.encode())
+    let sent: u64 = 0
+    let plain: std.bytes.Bytes = std.bytes.Bytes.new()
+    let taken: u64 = 0
+    let answer: Result<Vec<u8>, Failure> = .Err(failure("${p.host} closed the connection"))
+    loop {
+        if sent < out.len() {
+            let w = stream.write(out.view_of()[sent..])
+            let (next, flow) = move w
+            stream = next
+            if flow is .Moved { n } { sent += n }
+        }
+        let got = stream.read(mut plain)
+        let (next, flow) = move got
+        stream = next
+        let len = ldap.message_len(plain.view_of()[taken..]) catch { _ => .None }
+        if len is .Some(n) {
+            if plain.len() - taken >= n {
+                let reply = ldap.decode_response(plain.view_of()[taken..taken + n]) catch { _ => break }
+                taken += n
+                if reply.reply is .Result { outcome, value, .. } {
+                    if outcome.code != 0 {
+                        answer = .Err(failure("${p.host} refused: ${outcome.text}"))
+                        break
+                    }
+                    if reply.id == 2 {
+                        answer = .Ok(value.clone())
+                        break
+                    }
+                }
+                continue
+            }
+        }
+        if flow is .Ended | .Failed { .. } { break }
+        if std.sys.Clock.now() > deadline {
+            answer = .Err(failure("${p.host} did not answer"))
+            break
+        }
+        if flow is .Blocked { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    stream.close()
+    match answer { .Ok(v) => v.clone(), .Err(f) => fail f.clone() }
+}

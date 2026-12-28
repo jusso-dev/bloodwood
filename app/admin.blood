@@ -112,6 +112,10 @@ pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio,
             say("The Recycle Bin is on. It cannot be turned off again.")
         }
         "keytab" => c.keytab(p, a)?
+        "repl" => {
+            let v = c.ask(dc.OP_STATUS)?
+            let _ = try std.sys.Stdio.write_out(v)
+        }
         "search" => {
             let f = ldap.parse_filter(a.word(1, "a filter")?) catch { _ => fail failure("The filter is not valid") }
             let attrs: Vec<str> = a.words.slice(2, std.num.max(2, a.words.len()))

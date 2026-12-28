@@ -39,6 +39,10 @@ pub struct Core {
     priv seen: Map<str, i64>
     /// Lines for the event log.
     pub events: Vec<str>
+    /// Servers that joined through this one, for the server program to start pulling from.
+    pub joined: Vec<Partner> = []
+    /// One line about each partner, kept by the server program.
+    pub pulls: Vec<str> = []
 }
 
 pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), events: [] } }

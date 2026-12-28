@@ -7,6 +7,9 @@ Set up and run:
   init --domain corp.example.test [--netbios CORP] [--host dc1] [--site NAME]
        Create a forest. The administrator password comes from standard input.
   serve                          Run the server until it is interrupted.
+  join --server HOST --address IP:PORT --ca FILE --host dc2 [--port-offset 1000] [--user NAME]
+       Add another server to a running domain. FILE is the first server's tls/ca.pem. The
+       administrator password comes from standard input.
 
 Administer a running server:
   user      list | show NAME | add NAME [--name FULL] [--ou DN] [--upn X] [--mail X] [--disabled]
@@ -23,6 +26,7 @@ Administer a running server:
   subnet    list | add 10.1.0.0/16 SITE | delete SUBNET
   spn       list NAME | add NAME SPN | remove NAME SPN
   trash     list | restore GUID
+  repl                           Show what this server has replicated, and from where.
   feature   enable recycle-bin
   keytab    SPN --account NAME --out FILE
   search    FILTER [ATTRIBUTE...] [--base DN]
@@ -50,6 +54,74 @@ priv fn open_db(home: str) -> kv.KvDb needs { std.sys.Fs } fails { Failure } {
     }
 }
 
+/// A password no person ever types, for this server's own account.
+priv fn new_machine_password(home: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let raw = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
+    let text = std.enc.hex_str(raw)
+    write_private("$home/machine.secret", dir.text_bytes(text))?
+    text
+}
+
+priv fn make_home(home: str) needs { std.sys.Fs } fails { Failure } {
+    if std.sys.Fs.exists("$home/db") ?? false { fail failure("$home already has a database") }
+    if !(std.sys.Fs.exists(home) ?? false) { std.sys.Fs.create_dir_mode(home, 0o700) catch { _ => fail failure("Cannot make $home") } }
+}
+
+priv fn write_settings(home: str, text: str) needs { std.sys.Fs } fails { Failure } {
+    if std.sys.Fs.exists("$home/bloodwood.conf") ?? false { return }
+    std.sys.Fs.write("$home/bloodwood.conf", dir.text_bytes(text)) catch { _ => fail failure("Cannot write $home/bloodwood.conf") }
+}
+
+/// Save a directory that was just made, as one batch.
+priv fn save_new(home: str, mut core: dc.Core) needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let shared = std.sync.Shared.new_mutex<kv.KvDb>(open_db(home)?)
+    let saved = provide { DiskStore(shared) } { try core.finish(true) }
+    std.sync.Shared.release_mutex_with(move shared) { move db => db.close_quiet() }
+    if saved is .Err(f) { fail failure(f.text) }
+}
+
+/// Add this machine to a running domain as another server.
+priv fn join(a: Args, home: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Net } fails { Failure } {
+    let .Some(server) = a.option("server") else { fail failure("Give the first server's name with --server") }
+    let .Some(address) = a.option("address") else { fail failure("Give its address and LDAPS port with --address") }
+    let .Some(ca_file) = a.option("ca") else { fail failure("Give its certificate with --ca") }
+    let .Some(host) = a.option("host") else { fail failure("Give this server a name with --host") }
+    let offset = dir.parse_i64(dir.text_bytes(a.option("port-offset") ?? "0")) ?? 0
+    let dot = server.find(".") catch { _ => fail failure("--server needs the full name, such as dc1.corp.example.test") }
+    let domain = dir.fold(server[dot + 1..].clone())
+    let ca = std.sys.Fs.read(ca_file) catch { _ => fail failure("Cannot read $ca_file") }
+    let partner = dc.Partner { host: dir.fold(server), address, ca_pem: ca }
+    let password = read_password()?
+    make_home(home)?
+    let settings = template_with(offset)
+    let s = read_settings(settings)?
+    let key = record_key(home)?
+    let machine = new_machine_password(home)?
+    let now = std.sys.Clock.wall()
+    make_certificates(home, "${dir.fold(host)}.$domain", now)?
+    let id = sec.Guid.from_bytes(dir.random(16) catch { _ => fail failure("The system has no random bytes") }) ?? sec.Guid { b: [0; 16] }
+    let my_ca = std.sys.Fs.read("$home/tls/ca.pem") catch { _ => fail failure("Cannot read $home/tls/ca.pem") }
+    let ask = dc.JoinRequest { host: dir.fold(host), invocation: id, password: machine, address: "${s.listen}:${s.ldaps_port}", ca_pem: my_ca }
+    let user = "${a.option("user") ?? "administrator"}@$domain"
+    let answer = ask_partner(partner, user, password, .Extended { oid: dc.OP_JOIN, value: ask.encode() })?
+    let core = try {
+        let reply = dc.JoinReply.decode(answer)?
+        let sip = std.crypto.SipKey.random() catch { _ => fail dir.fault(dir.OTHER, 0x1f, "The system has no random bytes") }
+        let d = dir.adopt(reply.changes, sip, move key, id, reply.dsa, reply.computer, now.ns / 1_000_000_000)?
+        let c = dc.Core.new(move d, s.config())
+        c.setup_dns()?
+        c
+    } catch {
+        dir.Fault { text, .. } => fail failure(text)
+        dir.Corrupt { .. } => fail failure("${partner.host} sent a damaged reply")
+    }
+    save_new(home, mut core)?
+    save_partner(home, partner)?
+    write_settings(home, settings)?
+    say("Joined $domain as ${dir.fold(host)} with ${core.dit.count()} objects in $home")
+    say("Start it with: bloodwood serve --home $home")
+}
+
 priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failure } {
     let .Some(domain) = a.option("domain") else { fail failure("Give the domain name with --domain") }
     let dns_name = dir.fold(domain)
@@ -60,7 +132,6 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
         for ch in dir.text_bytes(l) { if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-') { fine = false } }
         if !fine { fail failure("'$domain' is not a valid domain name") }
     }
-    if std.sys.Fs.exists("$home/db") ?? false { fail failure("$home already has a database") }
     let share = find_schema(a)
     let attr_table = read_share("$share/attributes.tsv")?
     let class_table = read_share("$share/classes.tsv")?
@@ -70,8 +141,9 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
     let password = read_password()?
     let host = dir.fold(a.option("host") ?? "dc1")
     let now = std.sys.Clock.wall()
-    if !(std.sys.Fs.exists(home) ?? false) { std.sys.Fs.create_dir_mode(home, 0o700) catch { _ => fail failure("Cannot make $home") } }
+    make_home(home)?
     let key = record_key(home)?
+    let machine = new_machine_password(home)?
     let core = try {
         let schema = dir.Schema.build(move attrs, move classes)?
         let sip = std.crypto.SipKey.random() catch { _ => fail dir.fault(dir.OTHER, 0x1f, "The system has no random bytes") }
@@ -80,7 +152,7 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
         d.now = now.ns / 1_000_000_000
         d.begin()
         d.provision(dir.NewForest { dns: dns_name.clone(), netbios: std.text.upper(a.option("netbios") ?? labels[0].clone()), host: host.clone(),
-            site: a.option("site") ?? "Default-First-Site-Name", admin_password: password, rights })?
+            site: a.option("site") ?? "Default-First-Site-Name", admin_password: password, machine_password: machine, rights })?
         let c = dc.Core.new(move d, read_settings(TEMPLATE)?.config())
         c.setup_dns()?
         c
@@ -89,13 +161,8 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
         Failure { text } => fail Failure { text }
     }
     make_certificates(home, "$host.$dns_name", now)?
-    if !(std.sys.Fs.exists("$home/bloodwood.conf") ?? false) {
-        std.sys.Fs.write("$home/bloodwood.conf", dir.text_bytes(TEMPLATE)) catch { _ => fail failure("Cannot write $home/bloodwood.conf") }
-    }
-    let shared = std.sync.Shared.new_mutex<kv.KvDb>(open_db(home)?)
-    let saved = provide { DiskStore(shared) } { try core.finish(true) }
-    std.sync.Shared.release_mutex_with(move shared) { move db => db.close_quiet() }
-    if saved is .Err(f) { fail failure(f.text) }
+    write_settings(home, TEMPLATE)?
+    save_new(home, mut core)?
     say("Created the forest $dns_name with ${core.dit.count()} objects in $home")
     say("Start it with: bloodwood serve --home $home")
 }
@@ -107,6 +174,8 @@ priv fn run(home: str)
     let text = std.sys.Fs.read_text("$home/bloodwood.conf") catch { _ => fail failure("Cannot read $home/bloodwood.conf. Run 'bloodwood init' first") }
     let s = read_settings(text)?
     let key = record_key(home)?
+    let machine = std.sys.Fs.read_text("$home/machine.secret") catch { _ => fail failure("Cannot read $home/machine.secret") }
+    let partners = load_partners(home)?
     let db = open_db(home)?
     let loaded = try load(mut db, move key)
     let shared = std.sync.Shared.new_mutex<kv.KvDb>(move db)
@@ -119,7 +188,7 @@ priv fn run(home: str)
             defer server.close()
             let watcher = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
             defer { watcher.close() ?? () }
-            provide { DiskStore(shared) } { serve(move core, s, server, "$home/ldapi", watcher)? }
+            provide { DiskStore(shared) } { serve(move core, s, server, home, machine, partners, watcher)? }
         }
     }
     std.sync.Shared.release_mutex_with(move shared) { move db => db.close_quiet() }
@@ -140,6 +209,7 @@ pub fn main() -> u8
         match noun {
             "init" => init(a, home)?
             "serve" => run(home)?
+            "join" => join(a, home)?
             _ => {
                 let c = Client.connect(home)?
                 let r = try admin(mut c, a)

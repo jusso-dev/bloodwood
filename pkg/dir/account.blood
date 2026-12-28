@@ -142,7 +142,7 @@ pub fn Dit.token_for(d: Dit, id: u64) -> sec.Token {
     if d.get(id) is .Some(o) {
         if o.sid() is .Some(s) { sids.push(s) }
         for h in o.values(A_SID_HISTORY) { sids.push(sec.Sid { b: h.clone() }) }
-        if o.id == d.heads.computer { sids.push(sec.enterprise_dcs()) }
+        if d.is_a(o, "computer") && (o.int(A_USER_ACCOUNT_CONTROL) ?? 0) & UAC_SERVER != 0 { sids.push(sec.enterprise_dcs()) }
     }
     let direct: Vec<u64> = d.groups_of(id)
     for g in direct {
@@ -181,37 +181,72 @@ priv fn Dit.add_well_known_groups(d: Dit, mut sids: Vec<sec.Sid>) {
     for e in extra { if !sids.contains(e) { sids.push(e.clone()) } }
 }
 
-/// Take the next RID from this server's pool, refilling it from the RID master's range
-/// (MS-ADTS section 3.1.1.1.11).
+/// RIDs in one block.
+priv const RID_BLOCK: i64 = 500
+
+/// Take the next RID from this server's pool (MS-ADTS section 3.1.1.1.11). When the current block
+/// runs out it moves on to the next one, which only the RID master can hand out.
 pub fn Dit.take_rid(mut d: Dit) -> u32 fails { Fault } {
-    let none = fault(UNWILLING, 0x2010, "This server has no RID pool")
+    let none = fault(UNWILLING, 0x2010, "This server has run out of RIDs. It gets more from the RID master when it next replicates")
     let .Some(set_id) = d.child_named(d.heads.computer, "RID Set") else { fail none }
     let set = d.edit(set_id)?
     let pool = set.int(A_RID_PREVIOUS_ALLOCATION_POOL) ?? 0
-    let low = pool & 0xffff_ffff
-    let high = pool >> 32
     let next = (set.int(A_RID_NEXT_RID) ?? 0) + 1
-    if next < low { next = low }
-    if pool == 0 || next > high {
-        // This server holds the RID master role, so it can take a block at once.
-        let .Some(system) = d.child_named(d.heads.domain, "System") else { fail none }
-        let .Some(manager_id) = d.child_named(system, "RID Manager$") else { fail none }
-        let manager = d.edit(manager_id)?
-        if manager.target(A_FSMO_ROLE_OWNER) != .Some(d.heads.dsa) { fail none }
-        let free = manager.int(A_RID_AVAILABLE_POOL) ?? 0
-        let start = free & 0xffff_ffff
-        let end = free >> 32
-        if start + 499 > end { fail fault(UNWILLING, 0x2010, "The domain has run out of RIDs") }
-        d.set_int(mut manager, A_RID_AVAILABLE_POOL, (end << 32) | (start + 500))
-        d.put(move manager)
-        let block = ((start + 499) << 32) | start
+    if next < pool & 0xffff_ffff { next = pool & 0xffff_ffff }
+    if pool == 0 || next > pool >> 32 {
+        let block = set.int(A_RID_ALLOCATION_POOL) ?? 0
+        if block == pool {
+            // The master can help itself at once.
+            if !d.is_rid_master() { fail none }
+            d.grant_rid_block(set_id)?
+            set = d.edit(set_id)?
+            block = set.int(A_RID_ALLOCATION_POOL) ?? 0
+        }
         d.set_int(mut set, A_RID_PREVIOUS_ALLOCATION_POOL, block)
-        d.set_int(mut set, A_RID_ALLOCATION_POOL, block)
-        next = start
+        next = block & 0xffff_ffff
     }
     d.set_int(mut set, A_RID_NEXT_RID, next)
     d.put(move set)
     next.to_u32()
+}
+
+priv fn Dit.rid_manager(d: Dit) -> Option<u64> {
+    let .Some(system) = d.child_named(d.heads.domain, "System") else { return .None }
+    d.child_named(system, "RID Manager$$")
+}
+
+pub fn Dit.is_rid_master(d: Dit) -> bool {
+    let .Some(id) = d.rid_manager() else { return false }
+    let .Some(o) = d.get(id) else { return false }
+    o.target(A_FSMO_ROLE_OWNER) == .Some(d.heads.dsa)
+}
+
+/// Whether this server should ask the RID master for another block: it has used half of its last.
+pub fn Dit.wants_rids(d: Dit) -> bool {
+    if d.is_rid_master() { return false }
+    let .Some(id) = d.child_named(d.heads.computer, "RID Set") else { return false }
+    let .Some(o) = d.get(id) else { return false }
+    let pool = o.int(A_RID_PREVIOUS_ALLOCATION_POOL) ?? 0
+    let left = (pool >> 32) - (o.int(A_RID_NEXT_RID) ?? 0)
+    (o.int(A_RID_ALLOCATION_POOL) ?? 0) == pool && left < RID_BLOCK / 2
+}
+
+/// As RID master, give a server's RID Set its next block.
+pub fn Dit.grant_rid_block(mut d: Dit, set_id: u64) fails { Fault } {
+    let .Some(manager_id) = d.rid_manager() else { fail fault(UNWILLING, 0x2010, "There is no RID manager") }
+    if !d.is_rid_master() { fail fault(UNWILLING, 0x2010, "This server is not the RID master") }
+    let manager = d.edit(manager_id)?
+    let free = manager.int(A_RID_AVAILABLE_POOL) ?? 0
+    let start = free & 0xffff_ffff
+    let end = free >> 32
+    if start + RID_BLOCK - 1 > end { fail fault(UNWILLING, 0x2010, "The domain has run out of RIDs") }
+    d.set_int(mut manager, A_RID_AVAILABLE_POOL, (end << 32) | (start + RID_BLOCK))
+    d.touch(mut manager)
+    d.put(move manager)
+    let set = d.edit(set_id)?
+    d.set_int(mut set, A_RID_ALLOCATION_POOL, ((start + RID_BLOCK - 1) << 32) | start)
+    d.touch(mut set)
+    d.put(move set)
 }
 
 /// One password an account has had: its key version, salt and derived keys.

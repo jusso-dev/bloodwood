@@ -16,6 +16,7 @@ pub struct Settings {
     pub ticket_hours: i64 = 10
     pub renew_days: i64 = 7
     pub clock_skew_minutes: i64 = 5
+    pub replicate_seconds: i64 = 15
 }
 
 /// What a new server's settings file says. Weak protocols are listed so they are easy to find.
@@ -37,6 +38,9 @@ addresses = 127.0.0.1
 ticket_hours = 10
 renew_days = 7
 clock_skew_minutes = 5
+
+# How often to pull changes from other servers.
+replicate_seconds = 15
 
 # Compatibility switches. Each one weakens security, so all of them start off.
 # Accept passwords over connections that are not encrypted.
@@ -80,6 +84,7 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "ticket_hours" => s.ticket_hours = number(name, value, 1, 99999)?
             "renew_days" => s.renew_days = number(name, value, 0, 99999)?
             "clock_skew_minutes" => s.clock_skew_minutes = number(name, value, 1, 99999)?
+            "replicate_seconds" => s.replicate_seconds = number(name, value, 1, 86400)?
             _ => fail failure("Unknown setting '$name' on line $n")
         }
     }
@@ -107,4 +112,20 @@ pub fn Settings.config(s: Settings) -> dc.Config {
         renew_life: s.renew_days * 86400, max_skew: s.clock_skew_minutes * 60, addresses: s.addresses.clone(), ldap_port: s.ldap_port,
         kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port,
     }
+}
+
+/// The settings file of a server whose ports are all moved up, so that several can share a machine.
+pub fn template_with(offset: i64) -> str {
+    if offset == 0 { return TEMPLATE.clone() }
+    let out: str = ""
+    for line in TEMPLATE.lines() {
+        let cut = line.find("_port = ") ?? 0
+        if cut > 0 && !line.starts_with("#") {
+            let n = dir.parse_i64(dir.text_bytes(line[cut + 8..].clone())) ?? 0
+            out.push("${line[..cut].clone()}_port = ${n + offset}\n")
+        } else {
+            out.push("$line\n")
+        }
+    }
+    out
 }

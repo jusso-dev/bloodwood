@@ -60,6 +60,15 @@ pub fn Client.call(mut c: Client, op: ldap.Op, controls: Vec<ldap.Control>) need
     }
 }
 
+/// Send an extended operation without a value and return what comes back.
+pub fn Client.ask(mut c: Client, oid: str) -> Vec<u8> needs { std.sys.Net } fails { Failure } {
+    let _ = c.send(.Extended { oid: oid.clone(), value: [] }, [])?
+    let r = c.receive()?
+    let .Result { outcome, value, .. } = r.reply else { fail failure("The server gave an unexpected answer") }
+    if outcome.code != 0 { fail failure(readable(outcome)) }
+    value.clone()
+}
+
 /// `00000005: Access denied: ...` reads better without the number.
 priv fn readable(o: ldap.Outcome) -> str {
     let t = o.text

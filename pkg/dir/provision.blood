@@ -10,6 +10,8 @@ pub struct NewForest {
     pub host: str
     pub site: str = "Default-First-Site-Name"
     pub admin_password: str
+    /// The password of this server's own account, which it uses to sign in to other servers.
+    pub machine_password: str
     /// Tab-separated `rightsGuid, cn, display name, validAccesses, class GUIDs`.
     pub rights: str = ""
     pub legacy: Legacy = Legacy {}
@@ -354,29 +356,7 @@ priv fn Dit.provision_domain(mut d: Dit, m: Maker, f: NewForest, config: str, ba
     }
 
     // This server's own account, which RIDs come from.
-    let host = std.text.upper(f.host)
-    let fqdn = "${fold(f.host)}.${fold(f.dns)}"
-    let computer = "CN=${escape_rdn(host)},OU=Domain Controllers,$base"
-    let dsa_guid = if d.get(d.heads.dsa) is .Some(o) { o.guid.text() } else { "" }
-    d.heads.computer = m.object(mut d, computer, "computer", [
-        put("sAMAccountName", "$host$$"), put_bytes("objectSid", realm.domain.child(1000).b),
-        put("userAccountControl", "${UAC_SERVER | UAC_DELEGATE}"), put("dNSHostName", fqdn), put("isCriticalSystemObject", "TRUE"),
-        put("operatingSystem", "Bloodwood"), put("msDS-SupportedEncryptionTypes", "24"),
-        put_all("servicePrincipalName", [
-            "HOST/$host", "HOST/$fqdn", "HOST/$fqdn/${f.netbios}", "HOST/$fqdn/${fold(f.dns)}", "GC/$fqdn/${fold(f.dns)}",
-            "ldap/$host", "ldap/$fqdn", "ldap/$fqdn/${f.netbios}", "ldap/$fqdn/${fold(f.dns)}", "ldap/$dsa_guid._msdcs.${fold(f.dns)}",
-            "E3514235-4B06-11D1-AB04-00C04FC2DCD2/$dsa_guid/${fold(f.dns)}", "RestrictedKrbHost/$host", "RestrictedKrbHost/$fqdn",
-            "DNS/$fqdn",
-        ]),
-    ])?
-    let c = d.edit(d.heads.computer)?
-    d.set_random_keys(mut c, random(96)?)
-    d.put(move c)
-    let rid_set = m.object(mut d, "CN=RID Set,$computer", "rIDSet", [
-        put("rIDAllocationPool", "0"), put("rIDPreviousAllocationPool", "0"), put("rIDUsedPool", "0"), put("rIDNextRID", "0"),
-    ])?
-    d.fix(d.heads.computer, [(A_RID_SET_REFERENCES, id_bytes(rid_set))])?
-    if d.get(d.heads.dsa) is .Some(o) { d.fix(o.parent, [(A_SERVER_REFERENCE, id_bytes(d.heads.computer))])? }
+    d.heads.computer = d.add_controller_account(m, f.host, f.netbios, f.dns, base, d.heads.dsa, .Some(1000), f.machine_password)?
 
     let admin = m.object(mut d, "CN=Administrator,$users", "user", [
         put("sAMAccountName", "Administrator"), put_bytes("objectSid", realm.domain.child(500).b), put("description", "Built-in account for administering the domain"),
@@ -418,6 +398,62 @@ priv fn Dit.provision_domain(mut d: Dit, m: Maker, f: NewForest, config: str, ba
         let _ = m.object(mut d, "CN=${g.0},$users", "group", [put("sAMAccountName", g.0), put("groupType", g.1), put("description", g.2)])?
     }
     let _ = config
+}
+
+/// The computer account and RID Set of a domain controller.
+priv fn Dit.add_controller_account(
+    mut d: Dit, m: Maker, name: str, netbios: str, dns: str, base: str, dsa: u64, rid: Option<u32>, password: str,
+) -> u64 needs { std.sys.Random } fails { Fault } {
+    let host = std.text.upper(name)
+    let fqdn = "${fold(name)}.${fold(dns)}"
+    let computer = "CN=${escape_rdn(host)},OU=Domain Controllers,$base"
+    let dsa_guid = if d.get(dsa) is .Some(o) { o.guid.text() } else { "" }
+    let mods: Vec<Mod> = [
+        put("sAMAccountName", "$host$$"), put("userAccountControl", "${UAC_SERVER | UAC_DELEGATE}"), put("dNSHostName", fqdn),
+        put("isCriticalSystemObject", "TRUE"), put("operatingSystem", "Bloodwood"), put("msDS-SupportedEncryptionTypes", "24"),
+        put_all("servicePrincipalName", [
+            "HOST/$host", "HOST/$fqdn", "HOST/$fqdn/$netbios", "HOST/$fqdn/${fold(dns)}", "GC/$fqdn/${fold(dns)}",
+            "ldap/$host", "ldap/$fqdn", "ldap/$fqdn/$netbios", "ldap/$fqdn/${fold(dns)}", "ldap/$dsa_guid._msdcs.${fold(dns)}",
+            "E3514235-4B06-11D1-AB04-00C04FC2DCD2/$dsa_guid/${fold(dns)}", "RestrictedKrbHost/$host", "RestrictedKrbHost/$fqdn",
+            "DNS/$fqdn",
+        ]),
+    ]
+    if rid is .Some(n) { mods.push(put_bytes("objectSid", d.sid_realm().domain.child(n).b)) }
+    let id = m.object(mut d, computer, "computer", mods)?
+    let c = d.edit(id)?
+    d.set_password(mut c, password, m.how.legacy)?
+    d.put(move c)
+    let rid_set = m.object(mut d, "CN=RID Set,$computer", "rIDSet", [
+        put("rIDAllocationPool", "0"), put("rIDPreviousAllocationPool", "0"), put("rIDUsedPool", "0"), put("rIDNextRID", "0"),
+    ])?
+    d.fix(id, [(A_RID_SET_REFERENCES, id_bytes(rid_set))])?
+    if d.get(dsa) is .Some(o) { d.fix(o.parent, [(A_SERVER_REFERENCE, id_bytes(id))])? }
+    id
+}
+
+/// Make room in the forest for one more domain controller: its account, a RID block, and its place
+/// in the site. Returns the GUIDs of its NTDS Settings and computer objects.
+pub fn Dit.add_controller(mut d: Dit, host: str, invocation: sec.Guid, password: str) -> (sec.Guid, sec.Guid) needs { std.sys.Random } fails { Fault } {
+    let m = Maker { who: Viewer.system(), how: How { is_private: true } }
+    let base = d.dn(d.heads.domain)
+    let dns = d.dns_domain()
+    let .Some(mine) = d.get(d.heads.dsa) else { fail no_object("") }
+    let .Some(me) = d.get(mine.parent) else { fail no_object("") }
+    let servers = d.dn(me.parent)
+    if d.child_named(me.parent, host).is_some() { fail fault(ALREADY_EXISTS, 0x2071, "There is already a server called '$host'") }
+    let server = "CN=${escape_rdn(std.text.upper(host))},$servers"
+    let _ = m.object(mut d, server, "server", [put("dNSHostName", "${fold(host)}.$dns")])?
+    let contexts: Vec<str> = [d.dn(d.heads.domain), d.dn(d.heads.config), d.dn(d.heads.schema)]
+    let dsa = m.object(mut d, "CN=NTDS Settings,$server", "nTDSDSA", [
+        put_bytes("invocationId", invocation.b), put("options", "1"), put("msDS-Behavior-Version", "7"),
+        put("dMDLocation", d.dn(d.heads.schema)), put_all("hasMasterNCs", contexts), put_all("msDS-hasMasterNCs", contexts),
+        put("msDS-HasDomainNCs", base),
+    ])?
+    let id = d.add_controller_account(m, host, d.netbios_name(), dns, base, dsa, .None, password)?
+    if d.child_named(id, "RID Set") is .Some(set) { d.grant_rid_block(set)? }
+    let a = if d.get(dsa) is .Some(o) { o.guid } else { fail no_object("") }
+    let b = if d.get(id) is .Some(o) { o.guid } else { fail no_object("") }
+    (a, b)
 }
 
 /// INTERACTIVE

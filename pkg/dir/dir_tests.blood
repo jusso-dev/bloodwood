@@ -24,7 +24,7 @@ priv fn forest() -> Dit needs { std.sys.Random, std.sys.Fs } fails { Fault, std.
     let d = Dit.new(move schema, key, Vec.filled(32, 9), sec.Guid { b: [5; 16] })
     d.now = NOW
     d.begin()
-    d.provision(NewForest { dns: "corp.example.test", netbios: "CORP", host: "dc1", admin_password: "Red-Gum-Sap-2027" }) catch {
+    d.provision(NewForest { dns: "corp.example.test", netbios: "CORP", host: "dc1", admin_password: "Red-Gum-Sap-2027", machine_password: "machine-secret-for-tests" }) catch {
         Fault { code, win, text, matched } => {
             let _ = dbg(text.clone())
             fail Fault { code, win, text, matched }

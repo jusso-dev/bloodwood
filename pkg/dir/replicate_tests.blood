@@ -279,3 +279,34 @@ test "the winner of a conflict does not depend on order" {
     // Version numbers wrap: 1 comes after the largest number.
     assert newer(stamps[0], stamps[8])
 }
+
+test "a second server joins, gets its own RIDs, and both keep working" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let first = forest()?
+        let id = sec.Guid { b: [9; 16] }
+        first.begin()
+        let made = first.add_controller("dc2", id, "another-machine-secret")?
+        let _ = first.commit()
+        let second = adopt(first.changes([]), std.crypto.SipKey.from_bytes([3; 16]), Vec.filled(32, 4), id, made.0, made.1, first.now)?
+        let _ = second.commit()
+        assert second.fingerprint() == first.fingerprint()
+        assert second.dn(second.heads.computer) == "CN=DC2,OU=Domain Controllers,DC=corp,DC=example,DC=test"
+        assert !second.is_rid_master() && first.is_rid_master()
+        // New accounts on each side get RIDs from separate blocks.
+        first.begin()
+        let a = new_user(mut first, "ann", "Blue-Gum-Leaf-88")?
+        let _ = first.commit()
+        second.begin()
+        let b = new_user(mut second, "bob", "Blue-Gum-Leaf-88")?
+        let _ = second.commit()
+        let l: Vec<Dit> = [first, second]
+        settle(mut l)?
+        assert agree(l)
+        let x: Option<sec.Sid> = if l[0].get(a) is .Some(o) { o.sid() } else { .None }
+        let y: Option<sec.Sid> = if l[1].get(b) is .Some(o) { o.sid() } else { .None }
+        assert x.is_some() && y.is_some() && x != y
+        // A password set on one server works on the other.
+        let .Some(bob) = l[0].get(l[0].resolve("CN=bob,$PEOPLE")?) else { fail no_object("") }
+        assert bob.password_is("Blue-Gum-Leaf-88")
+    }
+}
