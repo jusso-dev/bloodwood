@@ -1,0 +1,279 @@
+/// The custom actions about accounts and groups (MS-ADCAP section 3.3), and what they share with
+/// the ones about the domain and forest.
+namespace dc
+
+pub const CA: str = "http://schemas.microsoft.com/2008/1/ActiveDirectory/CustomActions"
+priv const ARRAYS: str = "http://schemas.microsoft.com/2003/10/Serialization/Arrays"
+/// Most groups or members in one answer (MaxGroupOrMemberEntries in Windows).
+priv const MAX_ENTRIES: u64 = 5000
+
+/// Start the answer to an action such as `AccountManagement/SetPassword`.
+pub fn start_action(q: web.Request, name: str) -> web.Writer {
+    let w = web.start("${q.action}Response", q.id)
+    w.open("", "${name}Response")
+    w.space("", CA)
+    w.space("i", web.XSI)
+    w.space("b", ARRAYS)
+    w
+}
+
+pub fn finish_action(mut w: web.Writer) -> Vec<u8> {
+    w.close()
+    web.finish(mut w)
+}
+
+pub fn put_nil(mut w: web.Writer, name: str) {
+    w.open("", name)
+    w.attribute("i", "nil", "true")
+    w.close()
+}
+
+/// A field that says so when it has no value.
+pub fn put_field(mut w: web.Writer, name: str, value: str) { if value.is_empty() { put_nil(mut w, name) } else { w.leaf("", name, value) } }
+
+pub fn put_list(mut w: web.Writer, name: str, values: Vec<str>) {
+    if values.is_empty() { return put_nil(mut w, name) }
+    w.open("", name)
+    for v in values { w.leaf("b", "string", v) }
+    w.close()
+}
+
+/// A fault whose detail holds one of three kinds of error. `fill` has been written already.
+priv fn action_fault(op: str, reason: str, which: str, filled: [u8]) -> web.Fault {
+    let w = web.Writer {}
+    w.open("", "${op}Fault")
+    w.space("", CA)
+    w.space("i", web.XSI)
+    for part in ["ArgumentError", "DirectoryError", "Error", "ShortError"] {
+        if part == which || (which == "Error" && part == "ShortError") { if part == which { w.b.push_bytes(filled) } } else { put_nil(mut w, part) }
+    }
+    w.close()
+    web.Fault { space: CA, code: "${op}Fault", action: AD_FAULT, reason: reason.clone(), detail: w.b }
+}
+
+pub fn argument_fault(op: str, parameter: str, why: str) -> web.Fault {
+    let w = web.Writer {}
+    w.open("", "ArgumentError")
+    w.leaf("", "Message", why)
+    w.leaf("", "ParameterName", parameter)
+    put_nil(mut w, "ShortMessage")
+    w.close()
+    action_fault(op, "The operation failed because of a bad parameter.", "ArgumentError", w.b)
+}
+
+pub fn plain_fault(op: str, reason: str, short: str) -> web.Fault {
+    let w = web.Writer {}
+    w.leaf("", "Error", reason)
+    w.leaf("", "ShortError", short)
+    action_fault(op, reason, "Error", w.b)
+}
+
+pub fn error_fault(op: str, f: dir.Fault) -> web.Fault {
+    let w = web.Writer {}
+    w.open("", "DirectoryError")
+    w.leaf("", "ErrorCode", "${f.code}")
+    w.leaf("", "ExtendedErrorMessage", f.message())
+    w.leaf("", "MatchedDN", f.matched)
+    w.leaf("", "Message", f.text)
+    put_nil(mut w, "Referral")
+    put_nil(mut w, "ShortMessage")
+    w.leaf("", "Win32ErrorCode", "${windows_error(f.code)}")
+    w.close()
+    action_fault(op, "Active Directory returned an error processing the operation.", "DirectoryError", w.b)
+}
+
+/// Refuse a request that does not name this directory in its `Server` header.
+pub fn Core.check_server(c: Core, op: str, q: web.Request) fails { web.Fault } {
+    let t = q.header(CA, "Server") ?? ""
+    let port: str = if t.starts_with("ldap:") { t[5..].clone() } else { "" }
+    let mine = [389u16, 3268, c.config.ldap_port, c.config.gc_port]
+    if !mine.any({ p => port == "$p" }) { fail argument_fault(op, "Server", "The Server header does not name a directory here") }
+}
+
+/// Every value of an attribute that the caller may read, as text.
+pub fn Core.fields(c: Core, mut v: dir.Viewer, id: u64, name: str) -> Vec<str> {
+    let .Some(o) = c.dit.get(id) else { return [] }
+    let .Some(a) = c.dit.schema.attr_id(name) else { return [] }
+    if !v.can_read(c.dit, o, a) { return [] }
+    c.dit.read_values(mut v, o, a, dir.View { max_values: 1_000_000 }).map({ x => dir.bytes_text(x) })
+}
+
+pub fn Core.field(c: Core, mut v: dir.Viewer, id: u64, name: str) -> str { c.fields(mut v, id, name).get_cloned(0) ?? "" }
+
+/// The object a request is about, which has to be in the naming context that the request gives.
+priv fn Core.action_target(c: Core, mut v: dir.Viewer, op: str, body: web.Node, name: str) -> u64 fails { web.Fault } {
+    let dn = body.child_text(CA, name) ?? ""
+    let partition = body.child_text(CA, "PartitionDN") ?? ""
+    if dn.is_empty() { fail argument_fault(op, name, "$name is missing") }
+    if partition.is_empty() { fail argument_fault(op, "PartitionDN", "PartitionDN is missing") }
+    let nc = c.dit.resolve(partition) catch { _ => fail plain_fault(op, "The operation failed because of a nonexistent naming context.", "ENamingContext") }
+    let missing = plain_fault(op, "The operation failed because of a nonexistent principal.", "EPrincipal")
+    let id = c.dit.resolve(web_name(dn)) catch { _ => fail missing }
+    let .Some(o) = c.dit.get(id) else { fail missing }
+    if c.dit.nc_of(id) != nc || o.is_deleted() || !v.can_see(c.dit, o) { fail missing }
+    id
+}
+
+/// The fields that every object has in these answers (MS-ADCAP section 3.1.4.2.2).
+pub fn Core.put_common(c: Core, mut v: dir.Viewer, mut w: web.Writer, id: u64) {
+    let .Some(o) = c.dit.get(id) else { return }
+    w.leaf("", "DistinguishedName", c.dit.dn(id))
+    put_field(mut w, "Name", c.field(mut v, id, "name"))
+    w.leaf("", "ObjectClass", c.dit.class_name(o))
+    w.leaf("", "ObjectGuid", o.guid.text())
+    put_list(mut w, "ObjectTypes", c.fields(mut v, id, "objectClass"))
+    w.leaf("", "ReferenceServer", c.dit.dns_domain())
+}
+
+/// A user, computer or group. Groups also give their scope and type.
+priv fn Core.put_principal(c: Core, mut v: dir.Viewer, mut w: web.Writer, id: u64, as_group: bool) {
+    let .Some(o) = c.dit.get(id) else { return }
+    w.open("", if as_group { "ActiveDirectoryGroup" } else { "ActiveDirectoryPrincipal" })
+    c.put_common(mut v, mut w, id)
+    let sid: str = if v.can_read(c.dit, o, dir.A_OBJECT_SID) { std.enc.base64_str(o.first(dir.A_OBJECT_SID) ?? [], .Standard) } else { "" }
+    put_field(mut w, "SID", sid)
+    put_field(mut w, "SamAccountName", c.field(mut v, id, "sAMAccountName"))
+    if as_group {
+        let kind = o.int(dir.A_GROUP_TYPE) ?? 0
+        let known = v.can_read(c.dit, o, dir.A_GROUP_TYPE)
+        w.leaf("", "GroupScope", if !known { "Unknown" } else if kind & 8 != 0 { "Universal" } else if kind & 2 != 0 { "Global" } else if kind & 5 != 0 { "DomainLocal" } else { "Unknown" })
+        w.leaf("", "GroupType", if !known { "Unknown" } else if dir.is_security_group(o) { "Security" } else { "Distribution" })
+    }
+    w.close()
+}
+
+/// The members of a group that the caller may see, those by primary group included.
+priv fn Core.direct_members(c: Core, mut v: dir.Viewer, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(o) = c.dit.get(id) else { return out }
+    if v.can_read(c.dit, o, dir.A_MEMBER) { for x in o.values(dir.A_MEMBER) { out.push(dir.value_id(x)) } }
+    if o.sid() is .Some(s) { for u in c.dit.lookup(dir.A_PRIMARY_GROUP_ID, dir.text_bytes("${s.rid()}")) { out.push(u) } }
+    out
+}
+
+/// Members that are security principals. With `deep`, groups are replaced by what they hold.
+priv fn Core.principals_in(c: Core, mut v: dir.Viewer, group: u64, deep: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    let _ = seen.insert(group)
+    let todo: Vec<u64> = [group]
+    while (try todo.pop()).ok() is .Some(g) {
+        for m in c.direct_members(mut v, g) {
+            if !seen.insert(m) { continue }
+            let .Some(o) = c.dit.get(m) else { continue }
+            if o.is_deleted() || o.sid().is_none() || !v.can_see(c.dit, o) { continue }
+            if deep && c.dit.is_a(o, "group") { todo.push(m) } else { out.push(m) }
+        }
+    }
+    out
+}
+
+priv fn too_many(op: str) -> web.Fault { plain_fault(op, "The answer has more than $MAX_ENTRIES entries.", "ELimit") }
+
+/// A password in the form that LDAP takes: quoted UTF-16.
+priv fn quoted(password: str) -> Vec<u8> { crypt.utf16le("\"$password\"") }
+
+/// Requests to the AccountManagement endpoint.
+pub fn WebSession.accounts(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } fails { web.Fault } {
+    let head = "$CA/AccountManagement/"
+    if !q.action.starts_with(head) { fail unsupported(q.action) }
+    let op: str = q.action[head.len()..].clone()
+    if !(op is "ChangePassword" | "SetPassword" | "GetADGroupMember" | "GetADPrincipalAuthorizationGroup" | "GetADPrincipalGroupMembership" | "TranslateName") {
+        fail unsupported(q.action)
+    }
+    c.check_server(op, q)?
+    let .Some(body) = q.body else { fail argument_fault(op, op, "The request is empty") }
+    if !body.is(CA, "${op}Request") { fail argument_fault(op, op, "The request is not a ${op}Request") }
+    let w = start_action(q, op)
+    match op {
+        "ChangePassword" | "SetPassword" => {
+            let id = c.action_target(mut s.viewer, op, body, "AccountDN")?
+            if body.child(CA, "NewPassword").is_none() { fail argument_fault(op, "NewPassword", "NewPassword is missing") }
+            let is_user = if c.dit.get(id) is .Some(o) { c.dit.is_a(o, "user") } else { false }
+            if !is_user { fail plain_fault(op, "The operation failed because of a nonexistent principal or a non-user principal.", "EPrincipal") }
+            let mods: Vec<dir.Mod> = []
+            let new = quoted(untrimmed(body, "NewPassword"))
+            if op == "SetPassword" {
+                mods.push(dir.Mod { kind: .Replace, attr: "unicodePwd", values: [new] })
+            } else {
+                if body.child(CA, "OldPassword").is_none() { fail argument_fault(op, "OldPassword", "OldPassword is missing") }
+                mods.push(dir.Mod { kind: .Delete, attr: "unicodePwd", values: [quoted(untrimmed(body, "OldPassword"))] })
+                mods.push(dir.Mod { kind: .Add, attr: "unicodePwd", values: [new] })
+            }
+            c.transact(s.viewer, s.viewer.name, [.Modify { dn: c.sure_name(id), mods }], dir.How { is_private: true, legacy: c.config.legacy }) catch {
+                dir.Fault { code, win, text, matched } => fail error_fault(op, dir.Fault { code, win, text, matched })
+            }
+        }
+        "GetADGroupMember" => {
+            let id = c.action_target(mut s.viewer, op, body, "GroupDN")?
+            let is_group = if c.dit.get(id) is .Some(o) { c.dit.is_a(o, "group") } else { false }
+            if !is_group { fail plain_fault(op, "The operation failed because of a nonexistent group.", "EPrincipal") }
+            let deep = dir.fold(body.child_text(CA, "Recursive") ?? "false") is "true" | "1"
+            let all = c.principals_in(mut s.viewer, id, deep)
+            if all.len() > MAX_ENTRIES { fail too_many(op) }
+            w.open("", "Members")
+            for m in all { c.put_principal(mut s.viewer, mut w, m, false) }
+            w.close()
+        }
+        "GetADPrincipalAuthorizationGroup" => {
+            let id = c.action_target(mut s.viewer, op, body, "PrincipalDN")?
+            let groups: Vec<u64> = []
+            if c.dit.get(id) is .Some(o) {
+                // The same rights as reading `tokenGroups` over LDAP.
+                if s.viewer.can_read(c.dit, o, dir.A_TOKEN_GROUPS) {
+                    for g in c.dit.groups_of(id) { if c.dit.get(g) is .Some(x) { if dir.is_security_group(x) && s.viewer.can_see(c.dit, x) { groups.push(g) } } }
+                }
+            }
+            if groups.len() > MAX_ENTRIES { fail too_many(op) }
+            w.open("", "MemberOf")
+            for g in groups { c.put_principal(mut s.viewer, mut w, g, true) }
+            w.close()
+        }
+        "GetADPrincipalGroupMembership" => {
+            let id = c.action_target(mut s.viewer, op, body, "PrincipalDN")?
+            if (body.child_text(CA, "ResourceContextServer") ?? "") != "" || (body.child_text(CA, "ResourceContextPartition") ?? "") != "" {
+                fail plain_fault(op, "Asking another server for its groups is not supported.", "EResourceContext")
+            }
+            let groups: Vec<u64> = []
+            if c.dit.get(id) is .Some(o) {
+                for dn in c.fields(mut s.viewer, id, "memberOf") { if (try c.dit.resolve(dn)).ok() is .Some(g) { groups.push(g) } }
+                if s.viewer.can_read(c.dit, o, dir.A_PRIMARY_GROUP_ID) && o.int(dir.A_PRIMARY_GROUP_ID) is .Some(rid) {
+                    if c.dit.by_sid(c.dit.sid_realm().domain.child(rid.to_u32())) is .Some(g) { if !groups.contains(g) { groups.push(g) } }
+                }
+            }
+            if groups.len() > MAX_ENTRIES { fail too_many(op) }
+            w.open("", "MemberOf")
+            for g in groups { c.put_principal(mut s.viewer, mut w, g, true) }
+            w.close()
+        }
+        _ => {
+            let from = name_format(op, body, "FormatOffered")?
+            let to = name_format(op, body, "FormatDesired")?
+            let names: Vec<str> = []
+            if body.child(CA, "Names") is .Some(list) { for x in list.children { if x.is(ARRAYS, "string") { names.push(x.text.clone()) } } }
+            if names.is_empty() { fail argument_fault(op, "Names", "Names is missing") }
+            if names.len() > MAX_ENTRIES { fail too_many(op) }
+            w.open("", "NameTranslateResult")
+            for n in names {
+                let r = c.crack_name(mut s.viewer, from, to, n)
+                w.open("", "ActiveDirectoryNameTranslateResult")
+                put_field(mut w, "Name", r.2)
+                w.leaf("", "Result", "${r.0}")
+                w.close()
+            }
+            w.close()
+        }
+    }
+    finish_action(mut w)
+}
+
+/// A child's text with its spaces, which passwords may start or end with.
+priv fn untrimmed(body: web.Node, name: str) -> str { if body.child(CA, name) is .Some(n) { n.text.clone() } else { "" } }
+
+priv fn name_format(op: str, body: web.Node, name: str) -> u32 fails { web.Fault } {
+    match body.child_text(CA, name) ?? "" {
+        "DistinguishedName" => F_DN
+        "CanonicalName" => F_CANONICAL
+        _ => fail argument_fault(op, name, "$name is missing or not known")
+    }
+}

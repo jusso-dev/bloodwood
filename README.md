@@ -37,7 +37,7 @@ Everything here has been used by software that Bloodwood did not write.
 | The same calls over TCP, signed or encrypted with Kerberos, with an endpoint mapper | Samba `rpcclient`, Impacket |
 | Group Policy: create, edit, link, delete, filter and delegate policies | `samba-tool gpo`, Microsoft's GroupPolicy module |
 | A member applying a policy | Windows Server 2025, `samba-gpupdate` |
-| Active Directory Web Services: search, read, create, change and delete objects | Microsoft's WCF client for .NET (not yet the PowerShell module) |
+| Active Directory Web Services: search and change objects, passwords, group membership, domain and forest information | Microsoft's WCF client for .NET (not yet the PowerShell module) |
 | Member servers with a Netlogon secure channel (off by default) | Windows Server 2025, Samba winbind |
 | The same channel set up with Kerberos, with no password hash kept (off by default) | Samba 4.22 winbind |
 | Trust between two forests: sign-in, file access and group membership across it | MIT Kerberos, OpenLDAP, Samba |
@@ -55,7 +55,7 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, restoring deleted objects, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 650 work and
+with sources and an honest status for each. Of 6,342 items, about 660 work and
 have tests, about 720 are partial, and **the rest are not started**. The large
 missing pieces are trusts with Windows domains, replication with Windows servers,
 NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.

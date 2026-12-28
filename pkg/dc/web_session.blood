@@ -213,7 +213,7 @@ priv fn WebSession.records(mut s: WebSession, mut c: Core, mut out: Vec<u8>) -> 
 }
 
 /// Headers of the directory's own that requests may insist on.
-priv fn known_headers() -> Vec<(str, str)> { [(AD, "instance"), (AD, "objectReferenceProperty"), (IMDA, "IdentityManagementOperation")] }
+priv fn known_headers() -> Vec<(str, str)> { [(AD, "instance"), (AD, "objectReferenceProperty"), (IMDA, "IdentityManagementOperation"), (CA, "Server")] }
 
 pub fn WebSession.answer(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } {
     if q.not_understood(known_headers()) is .Some(name) {
@@ -223,7 +223,8 @@ pub fn WebSession.answer(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<
         .Enumeration => try s.enumeration(mut c, q)
         .Resource => try s.resource(mut c, q)
         .Factory => try s.create(mut c, q)
-        _ => .Err(unsupported(q.action))
+        .Accounts => try s.accounts(mut c, q)
+        .Topology => try s.topology(mut c, q)
     }
     match r {
         .Ok(b) => b

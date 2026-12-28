@@ -63,7 +63,7 @@ priv fn Core.named_object(c: Core, format: u32, name: str) -> Option<u64> {
 }
 
 /// Look one name up and give it back in another format: a status, the domain and the name.
-pub fn RpcSession.crack_name(mut s: RpcSession, c: Core, offered: u32, desired: u32, name: str) -> (u32, str, str) {
+pub fn Core.crack_name(c: Core, mut v: dir.Viewer, offered: u32, desired: u32, name: str) -> (u32, str, str) {
     let id: u64 = 0
     // Format 0 means "whatever it looks like".
     for f in [F_DN, F_NT4, F_UPN, F_CANONICAL, F_GUID, F_SPN, F_SID, F_CANONICAL_EX] {
@@ -72,25 +72,28 @@ pub fn RpcSession.crack_name(mut s: RpcSession, c: Core, offered: u32, desired: 
     }
     let missing: (u32, str, str) = (N_NOT_FOUND, "", "")
     let .Some(o) = c.dit.get(id) else { return missing }
-    if o.is_deleted() || !s.viewer.can_see(c.dit, o) { return missing }
+    if o.is_deleted() || !v.can_see(c.dit, o) { return missing }
     let is_domain = id == c.dit.heads.domain
     let out = match desired {
         F_DN => c.dit.dn(id)
         F_NT4 => if is_domain { "${c.dit.netbios_name()}\\" } else {
-            let sam = s.text(c, o, dir.A_SAM_ACCOUNT_NAME)
+            let sam = c.shown(mut v, o, dir.A_SAM_ACCOUNT_NAME)
             if sam.is_empty() { "" } else { "${c.dit.netbios_name()}\\$sam" }
         }
-        F_DISPLAY => s.text(c, o, dir.A_DISPLAY_NAME)
+        F_DISPLAY => c.shown(mut v, o, dir.A_DISPLAY_NAME)
         F_GUID => "{${o.guid.text()}}"
         F_CANONICAL => c.dit.canonical(id)
         F_CANONICAL_EX => canonical_ex(c.dit.canonical(id))
-        F_UPN => s.text(c, o, dir.A_USER_PRINCIPAL_NAME)
-        F_SPN => s.text(c, o, dir.A_SERVICE_PRINCIPAL_NAME)
+        F_UPN => c.shown(mut v, o, dir.A_USER_PRINCIPAL_NAME)
+        F_SPN => c.shown(mut v, o, dir.A_SERVICE_PRINCIPAL_NAME)
         F_SID => if o.sid() is .Some(sid) { sid.text() } else { "" }
         _ => ""
     }
     if out.is_empty() { (N_NO_MAPPING, c.dit.dns_domain(), "") } else { (N_OK, c.dit.dns_domain(), out) }
 }
+
+/// An attribute as text, or nothing when the caller may not read it.
+priv fn Core.shown(c: Core, mut v: dir.Viewer, o: dir.Obj, attr: u32) -> str { if v.can_read(c.dit, o, attr) { o.text(attr) } else { "" } }
 
 pub fn RpcSession.directory(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { Store, std.sys.Random } fails { ndr.Bad, Stop, Status } {
     match op {
@@ -133,7 +136,7 @@ pub fn RpcSession.directory(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.
             let has: Vec<bool> = []
             for _i in 0..n { has.push(r.pointer()?) }
             let rows: Vec<(u32, str, str)> = []
-            for h in has { rows.push(if h { s.crack_name(c, offered, desired, r.wide_string()?) } else { (N_NOT_FOUND, "", "") }) }
+            for h in has { rows.push(if h { c.crack_name(mut s.viewer, offered, desired, r.wide_string()?) } else { (N_NOT_FOUND, "", "") }) }
             w.u32(1)
             w.u32(1)
             w.pointer(true)

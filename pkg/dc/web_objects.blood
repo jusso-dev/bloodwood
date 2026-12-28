@@ -58,7 +58,7 @@ priv fn Core.reference_of(c: Core, q: web.Request) -> Option<u64> fails { web.Fa
 }
 
 /// A name the directory reads for sure, whatever characters the object's own name has.
-priv fn Core.sure_name(c: Core, id: u64) -> str { if c.dit.get(id) is .Some(o) { "<GUID=${o.guid.text()}>" } else { "" } }
+pub fn Core.sure_name(c: Core, id: u64) -> str { if c.dit.get(id) is .Some(o) { "<GUID=${o.guid.text()}>" } else { "" } }
 
 /// Requests about one object (MS-WSTIM section 3.2).
 pub fn WebSession.resource(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } fails { web.Fault } {

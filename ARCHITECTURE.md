@@ -155,6 +155,12 @@ change that LDAP makes, with the same access checks and in the same transaction
 code, so the two cannot disagree about who may do what. `web_view.blood` turns
 objects into XML and errors into SOAP faults.
 
+Two more endpoints hold the actions that have no LDAP equivalent (`web_accounts.blood`
+and `web_topology.blood`): password changes, group membership through nested groups,
+name translation, and one-call descriptions of the domain, the forest and its
+controllers. They use the caller's rights for every attribute they return. Moving an
+operations master role is refused, because Bloodwood servers cannot hand roles over yet.
+
 A search is a cursor that belongs to one connection. A connection may have five, and
 each lasts at most 30 minutes, as on Windows.
 

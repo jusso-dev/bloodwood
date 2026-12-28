@@ -8,6 +8,7 @@
 //   adws HOST create PARENT RDN ATTRIBUTE=VALUE...
 //   adws HOST delete REFERENCE [tree]
 //   adws HOST limits
+//   adws HOST action (Account|Topology)Management/NAME [FIELD=VALUE...]   a list is "FIELD=a|b"
 //   adws HOST send ENDPOINT ACTION < BODY.xml
 // Attributes are LDAP names, or "ad:NAME" for the ones that only this protocol has. "NAME;0-9"
 // asks for a range, "base64:TEXT" is a binary value, and "sort:NAME" and "sort:-NAME" sort a
@@ -24,6 +25,8 @@ XNamespace data = "http://schemas.microsoft.com/2008/1/ActiveDirectory/Data";
 XNamespace lq = "http://schemas.microsoft.com/2008/1/ActiveDirectory/Dialect/LdapQuery";
 XNamespace da = "http://schemas.microsoft.com/2006/11/IdentityManagement/DirectoryAccess";
 XNamespace en = "http://schemas.xmlsoap.org/ws/2004/09/enumeration";
+XNamespace ca = "http://schemas.microsoft.com/2008/1/ActiveDirectory/CustomActions";
+XNamespace arrays = "http://schemas.microsoft.com/2003/10/Serialization/Arrays";
 XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
 XNamespace xsd = "http://www.w3.org/2001/XMLSchema";
 const string Transfer = "http://schemas.xmlsoap.org/ws/2004/09/transfer/";
@@ -72,7 +75,9 @@ XElement? Call(string endpoint, string action, XElement? body, string? reference
     }
     var m = body == null ? Message.CreateMessage(binding.MessageVersion, action) : Message.CreateMessage(binding.MessageVersion, action, body.CreateReader());
     var port = Environment.GetEnvironmentVariable("ADWS_INSTANCE") ?? "ldap:389";
-    m.Headers.Add(MessageHeader.CreateHeader("instance", ad.NamespaceName, port));
+    // The custom actions have a header of their own for the same thing.
+    if (endpoint.EndsWith("Management")) m.Headers.Add(MessageHeader.CreateHeader("Server", ca.NamespaceName, port, true));
+    else m.Headers.Add(MessageHeader.CreateHeader("instance", ad.NamespaceName, port));
     if (reference != null) m.Headers.Add(MessageHeader.CreateHeader("objectReferenceProperty", ad.NamespaceName, Reference(reference)));
     if (extended) m.Headers.Add(new Empty("IdentityManagementOperation", da.NamespaceName));
     var r = channel.Process(m);
@@ -141,6 +146,15 @@ try
             Call("Enumeration", en.NamespaceName + "/Enumerate", start, null, false);
             Console.WriteLine("five at once");
             Call("Enumeration", en.NamespaceName + "/Enumerate", start, null, false);
+            break;
+        }
+        case "action":
+        {
+            var name = args[2].Split('/');
+            var fields = args[3..].Select(a => a.Split('=', 2)).Select(p => p[1].Contains('|') || p[0] is "Names" or "NtdsSettingsDN"
+                ? new XElement(ca + p[0], p[1].Split('|').Select(x => new XElement(arrays + "string", x)))
+                : new XElement(ca + p[0], p[1]));
+            Show(Call(name[0], ca.NamespaceName + "/" + args[2], new XElement(ca + (name[1] + "Request"), fields), null, false));
             break;
         }
         case "send":

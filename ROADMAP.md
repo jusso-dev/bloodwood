@@ -16,11 +16,11 @@ used it successfully.
 | [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 0 | 0 | 0 | 1073 |
 | [directory](docs/roadmap/directory.md) | 321 | 16 | 49 | 101 | 155 |
 | [dns-locator](docs/roadmap/dns-locator.md) | 653 | 38 | 23 | 34 | 558 |
-| [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 162 | 4 | 42 | 332 |
+| [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 171 | 4 | 44 | 321 |
 | [ldap](docs/roadmap/ldap.md) | 327 | 54 | 17 | 98 | 158 |
 | [releases](docs/roadmap/releases.md) | 197 | 3 | 0 | 2 | 192 |
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 149 | 70 |
 | [settings](docs/roadmap/settings.md) | 213 | 7 | 1 | 43 | 162 |
 | [topology](docs/roadmap/topology.md) | 634 | 8 | 22 | 41 | 563 |
-| **Total** | **6342** | **391** | **260** | **728** | **4963** |
+| **Total** | **6342** | **400** | **260** | **730** | **4952** |
 <!-- summary:end -->

@@ -1,0 +1,243 @@
+/// The custom actions about the domain, its controllers and the forest (MS-ADCAP section 3.4).
+namespace dc
+
+// Bits of a cross reference's systemFlags: a naming context, a domain, and one kept out of the
+// global catalog (MS-ADTS section 6.1.1.2.1.1).
+priv const CR_NC: i64 = 1
+priv const CR_DOMAIN: i64 = 2
+priv const CR_NOT_IN_GC: i64 = 4
+
+/// The operations master roles, in the order Windows lists them.
+priv const ROLES: [str; 5] = ["PDCEmulator", "RIDMaster", "InfrastructureMaster", "SchemaMaster", "DomainNamingMaster"]
+
+/// Which server holds a role, as the number of its NTDS Settings object.
+priv fn Core.role_owner(c: Core, role: str) -> Option<u64> {
+    let d = c.dit
+    let at: Option<u64> = match role {
+        "PDCEmulator" => .Some(d.heads.domain)
+        "SchemaMaster" => .Some(d.heads.schema)
+        "DomainNamingMaster" => d.child_named(d.heads.config, "Partitions")
+        "InfrastructureMaster" => d.child_named(d.heads.domain, "Infrastructure")
+        _ => if d.child_named(d.heads.domain, "System") is .Some(s) { d.child_named(s, "RID Manager$$") } else { .None }
+    }
+    let .Some(id) = at else { return .None }
+    if d.get(id) is .Some(o) { o.target(dir.A_FSMO_ROLE_OWNER) } else { .None }
+}
+
+/// The host name of a server, given its NTDS Settings object.
+priv fn Core.dsa_host(c: Core, mut v: dir.Viewer, dsa: u64) -> str { if c.dit.get(dsa) is .Some(o) { c.field(mut v, o.parent, "dNSHostName") } else { "" } }
+
+priv fn Core.role_host(c: Core, mut v: dir.Viewer, role: str) -> str { if c.role_owner(role) is .Some(id) { c.dsa_host(mut v, id) } else { "" } }
+
+/// NTDS Settings objects of every server in the forest.
+priv fn Core.all_dsas(c: Core) -> Vec<u64> {
+    let d = c.dit
+    let out: Vec<u64> = []
+    let .Some(sites) = d.child_named(d.heads.config, "Sites") else { return out }
+    for site in d.child_ids(sites) {
+        let .Some(servers) = d.child_named(site, "Servers") else { continue }
+        for server in d.child_ids(servers) { if d.child_named(server, "NTDS Settings") is .Some(x) { out.push(x) } }
+    }
+    out
+}
+
+/// Cross references whose flags have every bit of `need`: their number and flags.
+priv fn Core.cross_refs(c: Core, mut v: dir.Viewer, need: i64) -> Vec<(u64, i64)> {
+    let d = c.dit
+    let out: Vec<(u64, i64)> = []
+    let .Some(parts) = d.child_named(d.heads.config, "Partitions") else { return out }
+    for id in d.child_ids(parts) {
+        let .Some(o) = d.get(id) else { continue }
+        if o.is_deleted() || !d.is_a(o, "crossRef") || !v.can_see(d, o) { continue }
+        let flags = o.int(dir.A_SYSTEM_FLAGS) ?? 0
+        if flags & need == need && dir.fold(c.field(mut v, id, "Enabled")) != "false" { out.push((id, flags)) }
+    }
+    out
+}
+
+/// The policies in a `gPLink` value such as `[LDAP://CN=x;0][LDAP://CN=y;2]`.
+priv fn linked_policies(link: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in link.split("]") {
+        let p = part.split(";")[0]
+        if dir.fold(p).starts_with("[ldap://") { out.push(p[8..].clone()) }
+    }
+    out
+}
+
+priv fn Core.container(c: Core, guid: [u8]) -> str { if c.dit.well_known(c.dit.heads.domain, guid) is .Some(id) { c.dit.dn(id) } else { "" } }
+
+priv fn hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(s) catch { _ => 0 }
+    out
+}
+
+/// Requests to the TopologyManagement endpoint. Moving a role is not offered: the protocol between
+/// Bloodwood servers cannot do that yet.
+pub fn WebSession.topology(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } fails { web.Fault } {
+    let head = "$CA/TopologyManagement/"
+    if !q.action.starts_with(head) { fail unsupported(q.action) }
+    let op: str = q.action[head.len()..].clone()
+    if !(op is "GetVersion" | "GetADDomain" | "GetADForest" | "GetADDomainController" | "ChangeOptionalFeature") { fail unsupported(q.action) }
+    let w = start_action(q, op)
+    if op == "GetVersion" {
+        w.leaf("", "VersionMajor", "1")
+        w.leaf("", "VersionMinor", "1")
+        // Clients compare this text, so it has to be the one in the specification.
+        w.leaf("", "VersionString", "Active Directory Web Services v1.1")
+        return finish_action(mut w)
+    }
+    c.check_server(op, q)?
+    let .Some(body) = q.body else { fail argument_fault(op, op, "The request is empty") }
+    if !body.is(CA, "${op}Request") { fail argument_fault(op, op, "The request is not a ${op}Request") }
+    match op {
+        "GetADDomain" => c.put_domain(mut s.viewer, mut w)
+        "GetADForest" => c.put_forest(mut s.viewer, mut w)
+        "GetADDomainController" => {
+            let names: Vec<str> = []
+            if body.child(CA, "NtdsSettingsDN") is .Some(list) { for x in list.children { names.push(x.text.trim().clone()) } }
+            if names.is_empty() || names.len() > 1000 { fail argument_fault(op, "NtdsSettingsDN", "NtdsSettingsDN is missing or too long") }
+            w.open("", "DomainControllers")
+            for n in names { c.put_controller_of(mut s.viewer, mut w, n)? }
+            w.close()
+        }
+        _ => {
+            let dn = body.child_text(CA, "DistinguishedName") ?? ""
+            let feature = body.child_text(CA, "FeatureId") ?? ""
+            if feature.is_empty() { fail argument_fault(op, "FeatureId", "FeatureId is missing") }
+            let on = dir.fold(body.child_text(CA, "Enable") ?? "false") is "true" | "1"
+            let m = dir.put(if on { "enableOptionalFeature" } else { "disableOptionalFeature" }, "$dn:$feature")
+            c.transact(s.viewer, s.viewer.name, [.Modify { dn: "", mods: [m] }], dir.How { is_private: true }) catch {
+                dir.Fault { code, win, text, matched } => fail error_fault(op, dir.Fault { code, win, text, matched })
+            }
+        }
+    }
+    finish_action(mut w)
+}
+
+/// What Get-ADDomain shows (MS-ADCAP section 3.4.4.2.3.1). The order of the fields matters.
+priv fn Core.put_domain(c: Core, mut v: dir.Viewer, mut w: web.Writer) {
+    let id = c.dit.heads.domain
+    let .Some(o) = c.dit.get(id) else { return }
+    let dns = c.dit.dns_domain()
+    w.open("", "Domain")
+    c.put_common(mut v, mut w, id)
+    w.leaf("", "DNSRoot", dns)
+    put_field(mut w, "DeletedObjectsContainer", c.container(hex("18e2ea80684f11d2b9aa00c04f79f805")))
+    put_field(mut w, "LostAndFoundContainer", c.container(hex("ab8153b7768811d1aded00c04fd8d5cd")))
+    put_field(mut w, "QuotasContainer", c.container(hex("6227f0af1fc2410d8e3bb10615bb5b0f")))
+    put_nil(mut w, "ReadOnlyReplicaDirectoryServer")
+    let hosts: Vec<str> = []
+    for x in c.all_dsas() { hosts.push(c.dsa_host(mut v, x)) }
+    put_list(mut w, "ReplicaDirectoryServer", hosts)
+    put_list(mut w, "SubordinateReferences", c.fields(mut v, id, "subRefs"))
+    put_list(mut w, "AllowedDNSSuffixes", c.fields(mut v, id, "msDS-AllowedDNSSuffixes"))
+    put_list(mut w, "AppliedGroupPolicies", linked_policies(c.field(mut v, id, "gPLink")))
+    put_nil(mut w, "ChildDomains")
+    put_field(mut w, "ComputersContainer", c.container(hex("aa312825768811d1aded00c04fd8d5cd")))
+    put_field(mut w, "DomainControllersContainer", c.container(hex("a361b2ffffd211d1aa4b00c04fd7d83a")))
+    let level = c.field(mut v, id, "msDS-Behavior-Version")
+    w.leaf("", "DomainMode", if level.is_empty() { "0" } else { level })
+    put_field(mut w, "DomainSID", if v.can_read(c.dit, o, dir.A_OBJECT_SID) { std.enc.base64_str(o.first(dir.A_OBJECT_SID) ?? [], .Standard) } else { "" })
+    put_field(mut w, "ForeignSecurityPrincipalsContainer", c.container(hex("22b70c67d56e4efb91e9300fca3dc1aa")))
+    // A forest has one domain here, so the domain is its root.
+    w.leaf("", "Forest", dns)
+    put_field(mut w, "InfrastructureMaster", c.role_host(mut v, "InfrastructureMaster"))
+    let interval = c.field(mut v, id, "msDS-LogonTimeSyncInterval")
+    put_field(mut w, "LastLogonReplicationInterval", if interval.is_empty() { "" } else { "P${interval}D" })
+    put_field(mut w, "ManagedBy", c.field(mut v, id, "managedBy"))
+    w.leaf("", "NetBIOSName", c.dit.netbios_name())
+    put_field(mut w, "PDCEmulator", c.role_host(mut v, "PDCEmulator"))
+    put_nil(mut w, "ParentDomain")
+    put_field(mut w, "RIDMaster", c.role_host(mut v, "RIDMaster"))
+    put_field(mut w, "SystemsContainer", c.container(hex("ab1d30f3768811d1aded00c04fd8d5cd")))
+    put_field(mut w, "UsersContainer", c.container(hex("a9d1ca15768811d1aded00c04fd8d5cd")))
+    w.close()
+}
+
+/// What Get-ADDomainController shows about one server, named by its NTDS Settings object.
+priv fn Core.put_controller_of(c: Core, mut v: dir.Viewer, mut w: web.Writer, name: str) fails { web.Fault } {
+    let d = c.dit
+    let bad = argument_fault("GetADDomainController", "NtdsSettingsDN", "'$name' is not a domain controller's NTDS Settings object")
+    let dsa = d.resolve(web_name(name)) catch { _ => fail bad }
+    let .Some(o) = d.get(dsa) else { fail bad }
+    if !d.is_a(o, "nTDSDSA") || !v.can_see(d, o) { fail bad }
+    let .Some(server) = d.get(o.parent) else { fail bad }
+    let .Some(computer) = server.target(dir.A_SERVER_REFERENCE) else { fail bad }
+    let .Some(account) = d.get(computer) else { fail bad }
+    let site = if d.get(server.parent) is .Some(x) { if d.get(x.parent) is .Some(y) { y.rdn.clone() } else { "" } } else { "" }
+    w.open("", "ActiveDirectoryDomainController")
+    put_field(mut w, "DefaultPartition", c.field(mut v, dsa, "msDS-HasDomainNCs"))
+    put_field(mut w, "HostName", c.field(mut v, computer, "dNSHostName"))
+    let invocation: Option<sec.Guid> = if v.can_read(d, o, dir.A_INVOCATION_ID) { (try sec.Guid.from_bytes(o.first(dir.A_INVOCATION_ID) ?? [])).ok() } else { .None }
+    w.leaf("", "InvocationId", if invocation is .Some(g) { g.text() } else { "00000000-0000-0000-0000-000000000000" })
+    // Attributes give other ports. Without them the standard ones are meant.
+    let ldap_port = c.field(mut v, dsa, "msDS-PortLDAP")
+    w.leaf("", "LdapPort", if ldap_port.is_empty() { "389" } else { ldap_port })
+    w.leaf("", "NTDSSettingsObjectDN", d.dn(dsa))
+    put_field(mut w, "Name", c.field(mut v, server.id, "name"))
+    w.open("", "OperationMasterRole")
+    for r in ROLES { if c.role_owner(r) == .Some(dsa) { w.leaf("", "ActiveDirectoryOperationMasterRole", r) } }
+    w.close()
+    let contexts: Vec<str> = []
+    for a in ["msDS-hasMasterNCs", "hasMasterNCs", "hasPartialReplicaNCs"] { for x in c.fields(mut v, dsa, a) { if !contexts.contains(x) { contexts.push(x.clone()) } } }
+    put_list(mut w, "Partitions", contexts)
+    w.leaf("", "ServerObjectDN", d.dn(server.id))
+    w.leaf("", "ServerObjectGuid", server.guid.text())
+    put_field(mut w, "Site", site)
+    let ssl_port = c.field(mut v, dsa, "msDS-PortSSL")
+    w.leaf("", "SslPort", if ssl_port.is_empty() { "636" } else { ssl_port })
+    w.leaf("", "ComputerDN", d.dn(computer))
+    w.leaf("", "Domain", d.dns_domain())
+    let off = (account.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & dir.UAC_DISABLED != 0 && v.can_read(d, account, dir.A_USER_ACCOUNT_CONTROL)
+    w.leaf("", "Enabled", if off { "false" } else { "true" })
+    w.leaf("", "Forest", d.dns_domain())
+    w.leaf("", "IsGlobalCatalog", if (o.int(dir.A_OPTIONS) ?? 0) & 1 != 0 && v.can_read(d, o, dir.A_OPTIONS) { "true" } else { "false" })
+    w.leaf("", "IsReadOnly", "false")
+    put_field(mut w, "OSHotFix", c.field(mut v, computer, "operatingSystemHotfix"))
+    put_field(mut w, "OSName", c.field(mut v, computer, "operatingSystem"))
+    put_field(mut w, "OSServicepack", c.field(mut v, computer, "operatingSystemServicePack"))
+    put_field(mut w, "OSVersion", c.field(mut v, computer, "operatingSystemVersion"))
+    w.close()
+}
+
+/// What Get-ADForest shows (MS-ADCAP section 3.4.4.4.3.1).
+priv fn Core.put_forest(c: Core, mut v: dir.Viewer, mut w: web.Writer) {
+    let d = c.dit
+    let parts = d.child_named(d.heads.config, "Partitions") ?? 0
+    let apps: Vec<str> = []
+    let foreign: Vec<str> = []
+    let domains: Vec<str> = []
+    for x in c.cross_refs(mut v, 0) {
+        if x.1 & (CR_NC | CR_NOT_IN_GC) == CR_NC | CR_NOT_IN_GC { apps.push(c.field(mut v, x.0, "nCName")) }
+        if x.1 & (CR_NC | CR_DOMAIN) == CR_NC | CR_DOMAIN { domains.push(c.field(mut v, x.0, "dnsRoot")) }
+        if x.1 == 0 { foreign.push(d.dn(x.0)) }
+    }
+    w.open("", "Forest")
+    put_list(mut w, "ApplicationPartitions", apps)
+    put_list(mut w, "CrossForestReferences", foreign)
+    put_field(mut w, "DomainNamingMaster", c.role_host(mut v, "DomainNamingMaster"))
+    put_list(mut w, "Domains", domains)
+    let level = c.field(mut v, parts, "msDS-Behavior-Version")
+    w.leaf("", "ForestMode", if level.is_empty() { "0" } else { level })
+    let catalogs: Vec<str> = []
+    for x in c.all_dsas() { if (dir.parse_u64(c.field(mut v, x, "options")) ?? 0) & 1 != 0 { catalogs.push(c.dsa_host(mut v, x)) } }
+    put_list(mut w, "GlobalCatalogs", catalogs)
+    w.leaf("", "Name", d.dns_domain())
+    w.leaf("", "RootDomain", d.dns_domain())
+    put_list(mut w, "SPNSuffixes", c.fields(mut v, parts, "msDS-SPNSuffixes"))
+    put_field(mut w, "SchemaMaster", c.role_host(mut v, "SchemaMaster"))
+    let sites: Vec<str> = []
+    if d.child_named(d.heads.config, "Sites") is .Some(top) {
+        for x in d.child_ids(top) { if d.get(x) is .Some(o) { if d.is_a(o, "site") { sites.push(c.field(mut v, x, "cn")) } } }
+    }
+    put_list(mut w, "Sites", sites)
+    put_list(mut w, "UPNSuffixes", c.fields(mut v, parts, "uPNSuffixes"))
+    w.close()
+}
+
+test "linked policies come out of gPLink in order" {
+    assert linked_policies("[LDAP://cn={A},cn=policies;0][ldap://cn={B},cn=policies;2]") == ["cn={A},cn=policies", "cn={B},cn=policies"]
+    assert linked_policies("").is_empty() && linked_policies("nonsense]").is_empty()
+}
