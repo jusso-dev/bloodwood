@@ -54,7 +54,8 @@ run() { # suite, offset
 offset=0
 pids=()
 for s in $suites; do
-    n=0; [ "$s" = host ] || { offset=$((offset + 1000)); n=$((offset + 1000)); }
+    # A round 1000 would put one suite's LDAP port on another's web services port.
+    n=0; [ "$s" = host ] || { offset=$((offset + 1005)); n=$((offset + 1005)); }
     # Too many at once and clients time out, which says nothing about the server.
     while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-3}" ]; do sleep 0.3; done
     ( run "$s" "$n" > "$root/$s.log" 2>&1; echo $? > "$root/$s.code" ) &
