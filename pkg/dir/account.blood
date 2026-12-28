@@ -1,0 +1,588 @@
+/// Accounts: SIDs, group membership, passwords, lockout and policy (MS-SAMR, MS-ADTS section 3.1.1.8).
+namespace dir
+
+// userAccountControl bits (MS-ADTS section 2.2.16).
+pub const UAC_DISABLED: i64 = 0x2
+pub const UAC_HOMEDIR_REQUIRED: i64 = 0x8
+pub const UAC_LOCKOUT: i64 = 0x10
+pub const UAC_NO_PASSWORD: i64 = 0x20
+pub const UAC_CANNOT_CHANGE: i64 = 0x40
+pub const UAC_REVERSIBLE: i64 = 0x80
+pub const UAC_NORMAL: i64 = 0x200
+pub const UAC_INTERDOMAIN: i64 = 0x800
+pub const UAC_WORKSTATION: i64 = 0x1000
+pub const UAC_SERVER: i64 = 0x2000
+pub const UAC_NEVER_EXPIRES: i64 = 0x1_0000
+pub const UAC_SMARTCARD: i64 = 0x4_0000
+pub const UAC_DELEGATE: i64 = 0x8_0000
+pub const UAC_NOT_DELEGATED: i64 = 0x10_0000
+pub const UAC_DES_ONLY: i64 = 0x20_0000
+pub const UAC_NO_PREAUTH: i64 = 0x40_0000
+pub const UAC_EXPIRED: i64 = 0x80_0000
+pub const UAC_PROTOCOL_TRANSITION: i64 = 0x100_0000
+pub const UAC_NO_AUTH_DATA: i64 = 0x200_0000
+pub const UAC_PARTIAL_SECRETS: i64 = 0x400_0000
+priv const UAC_KIND: i64 = 0x3a00
+
+// groupType bits (MS-ADTS section 2.2.12).
+pub const GROUP_BUILTIN: i64 = 0x1
+pub const GROUP_GLOBAL: i64 = 0x2
+pub const GROUP_LOCAL: i64 = 0x4
+pub const GROUP_UNIVERSAL: i64 = 0x8
+pub const GROUP_SECURITY: i64 = -2147483648
+
+// pwdProperties bits (MS-SAMR section 2.2.3.5).
+pub const PWD_COMPLEX: i64 = 0x1
+pub const PWD_REVERSIBLE: i64 = 0x10
+
+/// The password and lockout rules that apply to one account. Ages are in 100 ns units; 0 is none.
+@derive(Copy)
+pub struct Policy {
+    pub min_length: i64
+    pub history: i64
+    pub complex: bool
+    pub max_age: i64
+    pub min_age: i64
+    pub lock_after: i64
+    pub lock_for: i64
+    pub lock_window: i64
+    /// The password settings object the rules came from, or 0 for the domain's own.
+    pub pso: u64 = 0
+}
+
+/// Ages are stored as negative intervals, with the lowest value meaning none.
+priv fn age(o: Obj, attr: u32) -> i64 {
+    let v = o.int(attr) ?? 0
+    if v == std.i64.MIN || v >= 0 { 0 } else { -v }
+}
+
+pub fn Dit.domain_policy(d: Dit) -> Policy {
+    let none = Policy { min_length: 0, history: 0, complex: false, max_age: 0, min_age: 0, lock_after: 0, lock_for: 0, lock_window: 0 }
+    let .Some(o) = d.get(d.heads.domain) else { return none }
+    Policy {
+        min_length: o.int(A_MIN_PWD_LENGTH) ?? 0,
+        history: o.int(A_PWD_HISTORY_LENGTH) ?? 0,
+        complex: (o.int(A_PWD_PROPERTIES) ?? 0) & PWD_COMPLEX != 0,
+        max_age: age(o, A_MAX_PWD_AGE), min_age: age(o, A_MIN_PWD_AGE),
+        lock_after: o.int(A_LOCKOUT_THRESHOLD) ?? 0,
+        lock_for: age(o, A_LOCKOUT_DURATION), lock_window: age(o, A_LOCK_OUT_OBSERVATION_WINDOW),
+    }
+}
+
+/// The fine-grained policy that wins for an account (MS-ADTS section 3.1.1.4.5.36): objects linked
+/// to the user beat ones linked to its groups, then the lowest precedence, then the lowest GUID.
+pub fn Dit.resultant_pso(d: Dit, id: u64) -> Option<u64> {
+    let .Some(o) = d.get(id) else { return .None }
+    if !d.is_a(o, "user") || d.is_a(o, "computer") { return .None }
+    if d.best_pso([id]) is .Some(p) { return .Some(p) }
+    let groups: Vec<u64> = []
+    for g in d.groups_of(id) {
+        if d.get(g) is .Some(go) { if (go.int(A_GROUP_TYPE) ?? 0) & GROUP_GLOBAL != 0 { groups.push(g) } }
+    }
+    d.best_pso(groups)
+}
+
+priv fn Dit.best_pso(d: Dit, subjects: Vec<u64>) -> Option<u64> {
+    let best: Option<(i64, sec.Guid, u64)> = .None
+    for s in subjects {
+        for b in d.backs(s) {
+            if b.attr != A_MSDS_PSO_APPLIES_TO { continue }
+            let .Some(p) = d.get(b.source) else { continue }
+            let rank = p.int(A_MSDS_PASSWORD_SETTINGS_PRECEDENCE) ?? std.i64.MAX
+            let wins = if best is .Some(x) { rank < x.0 || (rank == x.0 && p.guid < x.1) } else { true }
+            if wins { best = .Some((rank, p.guid, p.id)) }
+        }
+    }
+    if best is .Some(x) { .Some(x.2) } else { .None }
+}
+
+pub fn Dit.policy_for(d: Dit, id: u64) -> Policy {
+    let .Some(pso) = d.resultant_pso(id) else { return d.domain_policy() }
+    let .Some(o) = d.get(pso) else { return d.domain_policy() }
+    Policy {
+        min_length: o.int(A_MSDS_MINIMUM_PASSWORD_LENGTH) ?? 0,
+        history: o.int(A_MSDS_PASSWORD_HISTORY_LENGTH) ?? 0,
+        complex: o.flag(A_MSDS_PASSWORD_COMPLEXITY_ENABLED),
+        max_age: age(o, A_MSDS_MAXIMUM_PASSWORD_AGE), min_age: age(o, A_MSDS_MINIMUM_PASSWORD_AGE),
+        lock_after: o.int(A_MSDS_LOCKOUT_THRESHOLD) ?? 0,
+        lock_for: age(o, A_MSDS_LOCKOUT_DURATION), lock_window: age(o, A_MSDS_LOCKOUT_OBSERVATION_WINDOW),
+        pso,
+    }
+}
+
+/// Every group an account is in, directly or through other groups, with its primary group.
+pub fn Dit.groups_of(d: Dit, id: u64) -> Vec<u64> {
+    let seen: Set<u64> = Set.new()
+    let todo: Vec<u64> = [id]
+    if d.get(id) is .Some(o) {
+        if o.int(A_PRIMARY_GROUP_ID) is .Some(rid) {
+            if o.sid() is .Some(s) {
+                if d.by_sid(s.domain().child(rid.to_u32())) is .Some(g) { if seen.insert(g) { todo.push(g) } }
+            }
+        }
+    }
+    while (try todo.pop()).ok() is .Some(at) {
+        for b in d.backs(at) {
+            if b.attr != A_MEMBER || !seen.insert(b.source) { continue }
+            todo.push(b.source)
+        }
+    }
+    let out: Vec<u64> = []
+    for g in seen.items_view() {
+        if d.get(g) is .Some(o) { if !o.is_deleted() && d.is_a(o, "group") { out.push(g) } }
+    }
+    out
+}
+
+pub fn is_security_group(o: Obj) -> bool { (o.int(A_GROUP_TYPE) ?? 0) & GROUP_SECURITY != 0 }
+
+/// The access token of an account that has proved who it is.
+pub fn Dit.token_for(d: Dit, id: u64) -> sec.Token {
+    let sids: Vec<sec.Sid> = []
+    if d.get(id) is .Some(o) {
+        if o.sid() is .Some(s) { sids.push(s) }
+        for h in o.values(A_SID_HISTORY) { sids.push(sec.Sid { b: h.clone() }) }
+        if o.id == d.heads.computer { sids.push(sec.enterprise_dcs()) }
+    }
+    let direct: Vec<u64> = d.groups_of(id)
+    for g in direct {
+        if d.get(g) is .Some(o) {
+            if !is_security_group(o) { continue }
+            if o.sid() is .Some(s) { sids.push(s) }
+        }
+    }
+    sids.push(sec.everyone())
+    sids.push(sec.authenticated_users())
+    sids.push(sec.this_organization())
+    // Everyone and Authenticated Users can themselves be members of builtin groups.
+    d.add_well_known_groups(mut sids)
+    sec.Token { sids }
+}
+
+/// The token of a client that has not authenticated.
+pub fn Dit.anonymous_token(d: Dit) -> sec.Token {
+    let sids: Vec<sec.Sid> = [sec.anonymous()]
+    // The seventh character of dSHeuristics lets anonymous clients past bind and rootDSE. The
+    // Everyone SID stays out unless that is set.
+    if d.heuristic(7) == '2' { sids.push(sec.everyone()) }
+    sec.Token { sids }
+}
+
+/// Add the groups that hold a well-known SID through a foreign security principal.
+priv fn Dit.add_well_known_groups(d: Dit, mut sids: Vec<sec.Sid>) {
+    let extra: Vec<sec.Sid> = []
+    for s in sids {
+        if s.b[1] != 1 { continue }
+        let .Some(fsp) = d.by_sid(s) else { continue }
+        for g in d.groups_of(fsp) {
+            if d.get(g) is .Some(o) { if o.sid() is .Some(gs) { extra.push(gs) } }
+        }
+    }
+    for e in extra { if !sids.contains(e) { sids.push(e.clone()) } }
+}
+
+/// Take the next RID from this server's pool, refilling it from the RID master's range
+/// (MS-ADTS section 3.1.1.1.11).
+pub fn Dit.take_rid(mut d: Dit) -> u32 fails { Fault } {
+    let none = fault(UNWILLING, 0x2010, "This server has no RID pool")
+    let .Some(set_id) = d.child_named(d.heads.computer, "RID Set") else { fail none }
+    let set = d.edit(set_id)?
+    let pool = set.int(A_RID_PREVIOUS_ALLOCATION_POOL) ?? 0
+    let low = pool & 0xffff_ffff
+    let high = pool >> 32
+    let next = (set.int(A_RID_NEXT_RID) ?? 0) + 1
+    if next < low { next = low }
+    if pool == 0 || next > high {
+        // This server holds the RID master role, so it can take a block at once.
+        let .Some(system) = d.child_named(d.heads.domain, "System") else { fail none }
+        let .Some(manager_id) = d.child_named(system, "RID Manager$") else { fail none }
+        let manager = d.edit(manager_id)?
+        if manager.target(A_FSMO_ROLE_OWNER) != .Some(d.heads.dsa) { fail none }
+        let free = manager.int(A_RID_AVAILABLE_POOL) ?? 0
+        let start = free & 0xffff_ffff
+        let end = free >> 32
+        if start + 499 > end { fail fault(UNWILLING, 0x2010, "The domain has run out of RIDs") }
+        d.set_int(mut manager, A_RID_AVAILABLE_POOL, (end << 32) | (start + 500))
+        d.put(move manager)
+        let block = ((start + 499) << 32) | start
+        d.set_int(mut set, A_RID_PREVIOUS_ALLOCATION_POOL, block)
+        d.set_int(mut set, A_RID_ALLOCATION_POOL, block)
+        next = start
+    }
+    d.set_int(mut set, A_RID_NEXT_RID, next)
+    d.put(move set)
+    next.to_u32()
+}
+
+/// One password an account has had: its key version, salt and derived keys.
+pub struct Generation {
+    pub kvno: u32
+    pub salt: str
+    pub keys: Vec<crypt.Key>
+}
+
+/// Read the keys of an account, current password first.
+pub fn Obj.generations(o: Obj) -> Vec<Generation> {
+    let out: Vec<Generation> = []
+    let .Some(b) = o.first(A_SUPPLEMENTAL_CREDENTIALS) else { return out }
+    let c = Cursor2 { d: b, at: 0 }
+    try {
+        let count = c.u32()?
+        for _i in 0..count {
+            let kvno = c.u32()?
+            let salt = bytes_text(c.block()?)
+            let keys: Vec<crypt.Key> = []
+            for _j in 0..c.u32()? {
+                let etype = c.u32()?.to_i32()
+                keys.push(crypt.Key { etype, bytes: c.block()? })
+            }
+            out.push(Generation { kvno, salt, keys })
+        }
+    } catch { _ => return [] }
+    out
+}
+
+priv struct Cursor2 { d: Vec<u8>, at: u64 }
+
+priv fn Cursor2.u32(mut c: Cursor2) -> u32 fails { Corrupt } {
+    if c.d.len() - c.at < 4 { fail Corrupt { at: c.at } }
+    c.at += 4
+    sec.le32(c.d, c.at - 4)
+}
+
+priv fn Cursor2.block(mut c: Cursor2) -> Vec<u8> fails { Corrupt } {
+    let n = c.u32()?.to_u64()
+    if c.d.len() - c.at < n { fail Corrupt { at: c.at } }
+    c.at += n
+    c.d.slice(c.at - n, c.at)
+}
+
+pub fn encode_generations(list: Vec<Generation>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(list.len().to_u32())
+    for g in list {
+        out.push_u32_le(g.kvno)
+        out.push_u32_le(g.salt.len().to_u32())
+        out.push_str(g.salt)
+        out.push_u32_le(g.keys.len().to_u32())
+        for k in g.keys {
+            out.push_u32_le(k.etype.to_u32())
+            out.push_u32_le(k.bytes.len().to_u32())
+            out.push_bytes(k.bytes)
+        }
+    }
+    out
+}
+
+/// The DNS name of the domain: `corp.example.test`.
+pub fn Dit.dns_domain(d: Dit) -> str { dn_to_dns(d.dn(d.heads.domain)) }
+
+/// The DC components of a name, joined with dots.
+pub fn dn_to_dns(dn: str) -> str {
+    let out: str = ""
+    for r in parse_dn(dn) ?? [] {
+        if fold(r.attr) != "dc" { continue }
+        if out.len() > 0 { out.push(".") }
+        out.push(fold(r.value))
+    }
+    out
+}
+
+pub fn Dit.realm(d: Dit) -> str { std.text.upper(d.dns_domain()) }
+
+/// The Kerberos salt (MS-KILE section 3.1.1.2).
+pub fn Dit.salt_for(d: Dit, o: Obj) -> str {
+    let sam = o.text(A_SAM_ACCOUNT_NAME)
+    let realm = d.realm()
+    if (o.int(A_USER_ACCOUNT_CONTROL) ?? 0) & (UAC_WORKSTATION | UAC_SERVER) != 0 {
+        let host: str = fold(sam)
+        if host.ends_with("$") { host = host[..host.len() - 1].clone() }
+        return "${realm}host$host.${fold(realm)}"
+    }
+    "$realm$sam"
+}
+
+/// Settings that weaken security for old clients. Everything is off unless an administrator asks.
+@derive(Copy)
+pub struct Legacy {
+    /// Keep the NT hash, which RC4 Kerberos and NTLM need.
+    pub nt_hash: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum PasswordChange {
+    /// An administrator sets it: length and complexity apply, history and age do not.
+    Reset
+    /// The user changes it: every rule applies.
+    Change
+    /// The directory sets it: no rule applies.
+    Internal
+}
+
+pub fn Dit.check_password(d: Dit, o: Obj, password: str, how: PasswordChange) fails { Fault } {
+    if how is .Internal { return }
+    let p = d.policy_for(o.id)
+    let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    let length: i64 = 0
+    for _c in password.chars() { length += 1 }
+    if length < p.min_length && !(uac & UAC_NO_PASSWORD != 0 && how is .Reset) { fail weak("it is too short") }
+    if length > 256 { fail weak("it is too long") }
+    let machine = uac & (UAC_WORKSTATION | UAC_SERVER | UAC_INTERDOMAIN) != 0
+    if p.complex && !machine && length > 0 {
+        if !is_complex(password, o.text(A_SAM_ACCOUNT_NAME), o.text(A_DISPLAY_NAME)) {
+            fail weak("it needs three kinds of character and must not contain the account name")
+        }
+    }
+    if how is .Change {
+        let set_at = o.int(A_PWD_LAST_SET) ?? 0
+        if p.min_age > 0 && set_at > 0 && filetime(d.now) < set_at + p.min_age && !machine {
+            fail weak("it was changed too recently")
+        }
+        let old = o.generations()
+        for i in 0..std.num.min(old.len(), p.history.to_u64()) {
+            if matches_generation(old[i], password) { fail weak("it was used before") }
+        }
+    }
+}
+
+priv fn weak(why: str) -> Fault { fault(CONSTRAINT, 0x52d, "The password does not meet the policy: $why") }
+
+/// The complexity rule: three of five character groups, and no part of the user's names.
+pub fn is_complex(password: str, sam: str, display: str) -> bool {
+    let upper: u64 = 0
+    let lower: u64 = 0
+    let digit: u64 = 0
+    let other: u64 = 0
+    let letter: u64 = 0
+    for c in password.chars() {
+        let up = std.text.upper_char(c)
+        let down = std.text.lower_char(c)
+        if c >= '0' && c <= '9' {
+            digit = 1
+        } else if up != down {
+            if c == up { upper = 1 } else { lower = 1 }
+        } else if c < 128 {
+            other = 1
+        } else {
+            letter = 1
+        }
+    }
+    if upper + lower + digit + other + letter < 3 { return false }
+    let low = fold(password)
+    let name = fold(sam)
+    if name.len() > 2 && low.contains(name) { return false }
+    let word: str = ""
+    for c in "${fold(display)} ".chars() {
+        if c == ' ' || c == ',' || c == '.' || c == '-' || c == '_' || c == '#' || c == '\t' {
+            if word.len() > 2 && low.contains(word) { return false }
+            word = ""
+        } else {
+            let one: std.bytes.Bytes = std.bytes.Bytes.new()
+            let _ = one.push_scalar(c)
+            word.push(one.to_str() ?? "")
+        }
+    }
+    true
+}
+
+priv fn matches_generation(g: Generation, password: str) -> bool {
+    for k in g.keys {
+        if k.etype != crypt.AES256_SHA1 { continue }
+        let .Ok(made) = (try crypt.string_to_key(k.etype, password, text_bytes(g.salt), 0)) else { return false }
+        return std.crypto.ct_eq(made.bytes, k.bytes)
+    }
+    false
+}
+
+/// Whether this is the account's current password. Costs the same for an account without one.
+pub fn Obj.password_is(o: Obj, password: str) -> bool {
+    let g = o.generations()
+    if g.len() == 0 {
+        let _ = try crypt.string_to_key(crypt.AES256_SHA1, password, text_bytes("none"), 0)
+        return false
+    }
+    matches_generation(g[0], password)
+}
+
+/// The encryption types new keys are made for.
+priv const KEY_TYPES: [i32; 4] = [18, 17, 20, 19]
+
+/// Set a password after [[Dit.check_password]] has passed.
+pub fn Dit.set_password(d: Dit, mut o: Obj, password: str, legacy: Legacy) fails { Fault } {
+    let salt = d.salt_for(o)
+    let old = o.generations()
+    let kvno: u32 = if old.len() > 0 { old[0].kvno + 1 } else { 1 }
+    let keys: Vec<crypt.Key> = []
+    for e in KEY_TYPES {
+        let k = crypt.string_to_key(e, password, text_bytes(salt), 0) catch { _ => fail fault(OTHER, 0x1f, "Could not derive a key") }
+        keys.push(k)
+    }
+    if legacy.nt_hash { keys.push(crypt.Key { etype: crypt.RC4_HMAC, bytes: crypt.nt_hash(password) }) }
+    d.store_keys(mut o, Generation { kvno, salt, keys })
+}
+
+/// Give an account random keys, as for krbtgt and managed accounts.
+pub fn Dit.set_random_keys(d: Dit, mut o: Obj, random: [u8]) {
+    assert random.len() == 96
+    let old = o.generations()
+    let kvno: u32 = if old.len() > 0 { old[0].kvno + 1 } else { 1 }
+    let keys: Vec<crypt.Key> = [
+        crypt.Key { etype: crypt.AES256_SHA1, bytes: random[..32].to_vec() },
+        crypt.Key { etype: crypt.AES128_SHA1, bytes: random[32..48].to_vec() },
+        crypt.Key { etype: crypt.AES256_SHA2, bytes: random[48..80].to_vec() },
+        crypt.Key { etype: crypt.AES128_SHA2, bytes: random[80..96].to_vec() },
+    ]
+    d.store_keys(mut o, Generation { kvno, salt: d.salt_for(o), keys })
+}
+
+priv fn Dit.store_keys(d: Dit, mut o: Obj, move g: Generation) {
+    let keep = std.num.max(d.policy_for(o.id).history.to_u64(), 2)
+    let list: Vec<Generation> = [move g]
+    for old in o.generations() { if list.len() < keep { list.push(old.clone()) } }
+    d.set_one(mut o, A_SUPPLEMENTAL_CREDENTIALS, encode_generations(list))
+    d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now))
+}
+
+/// Why an account may not sign in, checked after its password (MS-ADTS section 5.1.1.5).
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    NoSuchUser
+    BadPassword
+    Hours
+    Workstation
+    PasswordExpired
+    Disabled
+    AccountExpired
+    MustChange
+    LockedOut
+}
+
+/// The hexadecimal "data" code in the message of a failed bind.
+pub fn Refusal.code(r: Refusal) -> u32 {
+    match r {
+        .NoSuchUser => 0x525
+        .BadPassword => 0x52e
+        .Hours => 0x530
+        .Workstation => 0x531
+        .PasswordExpired => 0x532
+        .Disabled => 0x533
+        .AccountExpired => 0x701
+        .MustChange => 0x773
+        .LockedOut => 0x775
+    }
+}
+
+pub fn Dit.is_locked(d: Dit, o: Obj) -> bool {
+    let at = o.int(A_LOCKOUT_TIME) ?? 0
+    if at == 0 { return false }
+    let p = d.policy_for(o.id)
+    p.lock_for == 0 || filetime(d.now) < at + p.lock_for
+}
+
+/// When the password expires, as a FILETIME, or [[NEVER]].
+pub fn Dit.password_expiry(d: Dit, o: Obj) -> i64 {
+    let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    if uac & (UAC_NEVER_EXPIRES | UAC_SMARTCARD | UAC_WORKSTATION | UAC_SERVER | UAC_INTERDOMAIN) != 0 { return NEVER }
+    let set_at = o.int(A_PWD_LAST_SET) ?? 0
+    if set_at == 0 { return 0 }
+    let p = d.policy_for(o.id)
+    if p.max_age == 0 { return NEVER }
+    set_at + p.max_age
+}
+
+/// Checks that do not depend on the password. The lockout check comes before the password check,
+/// so a locked account gives no hint about a guess.
+pub fn Dit.sign_in_refusal(d: Dit, o: Obj, password_logon: bool) -> Option<Refusal> {
+    let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    if uac & UAC_DISABLED != 0 { return .Some(.Disabled) }
+    let ends = o.int(A_ACCOUNT_EXPIRES) ?? 0
+    if ends != 0 && ends != NEVER && filetime(d.now) >= ends { return .Some(.AccountExpired) }
+    if !in_logon_hours(o, d.now) { return .Some(.Hours) }
+    if password_logon {
+        let expiry = d.password_expiry(o)
+        if expiry == 0 { return .Some(.MustChange) }
+        if filetime(d.now) >= expiry { return .Some(.PasswordExpired) }
+    }
+    .None
+}
+
+/// logonHours is 168 bits, one per hour of the week in UTC, starting on Sunday.
+priv fn in_logon_hours(o: Obj, now: i64) -> bool {
+    let .Some(b) = o.first(A_LOGON_HOURS) else { return true }
+    if b.len() != 21 { return true }
+    let hour = ((now / 3600 + 4 * 24) % 168).to_u64()
+    b[hour / 8] & (1u8 << (hour % 8).to_u8()) != 0
+}
+
+/// Count a wrong password, and lock the account when there have been too many.
+pub fn Dit.note_failure(mut d: Dit, id: u64) fails { Fault } {
+    let o = d.edit(id)?
+    let p = d.policy_for(id)
+    let now = filetime(d.now)
+    let last = o.int(A_BAD_PASSWORD_TIME) ?? 0
+    let count = o.int(A_BAD_PWD_COUNT) ?? 0
+    if p.lock_window > 0 && now - last > p.lock_window { count = 0 }
+    count += 1
+    d.set_int(mut o, A_BAD_PWD_COUNT, count)
+    d.set_int(mut o, A_BAD_PASSWORD_TIME, now)
+    // The built-in administrator is never locked out here, so that a lab cannot lose its only way in.
+    let builtin_admin = if o.sid() is .Some(s) { s.rid() == 500 } else { false }
+    if p.lock_after > 0 && count >= p.lock_after && !builtin_admin { d.set_int(mut o, A_LOCKOUT_TIME, now) }
+    d.put(move o)
+}
+
+/// Record a successful sign-in. lastLogonTimestamp is updated only when it is over nine days old,
+/// because unlike lastLogon it replicates.
+pub fn Dit.note_success(mut d: Dit, id: u64) fails { Fault } {
+    let o = d.edit(id)?
+    let now = filetime(d.now)
+    d.set_int(mut o, A_LAST_LOGON, now)
+    d.set_int(mut o, A_LOGON_COUNT, (o.int(A_LOGON_COUNT) ?? 0) + 1)
+    if (o.int(A_BAD_PWD_COUNT) ?? 0) != 0 { d.set_int(mut o, A_BAD_PWD_COUNT, 0) }
+    if (o.int(A_LOCKOUT_TIME) ?? 0) != 0 { d.set_int(mut o, A_LOCKOUT_TIME, 0) }
+    if now - (o.int(A_LAST_LOGON_TIMESTAMP) ?? 0) > 9 * 86400 * TICKS { d.set_int(mut o, A_LAST_LOGON_TIMESTAMP, now) }
+    d.put(move o)
+}
+
+/// Find an account from the name forms a simple bind takes (MS-ADTS section 5.1.1.1.1).
+pub fn Dit.find_account(d: Dit, name: str) -> Option<u64> {
+    let n = name.trim()
+    if n.is_empty() { return .None }
+    if n.contains("=") || n.starts_with("<") { return (try d.resolve(n)).ok() }
+    let at = n.find("@") ?? 0
+    if at > 0 {
+        if d.lookup_one(A_USER_PRINCIPAL_NAME, text_bytes(n)) is .Some(id) { return .Some(id) }
+        // Every account also has an implicit name: its account name at the domain.
+        let suffix = fold(n[at + 1..].clone())
+        if suffix == d.dns_domain() || suffix == fold(d.netbios_name()) {
+            return d.lookup_one(A_SAM_ACCOUNT_NAME, text_bytes(n[..at].clone()))
+        }
+        return .None
+    }
+    let slash = n.find("\\") ?? 0
+    if slash > 0 {
+        let domain = fold(n[..slash].clone())
+        if domain != fold(d.netbios_name()) && domain != d.dns_domain() { return .None }
+        return d.lookup_one(A_SAM_ACCOUNT_NAME, text_bytes(n[slash + 1..].clone()))
+    }
+    if n.starts_with("S-1-") {
+        let .Some(s) = (try sec.Sid.parse(n)).ok() else { return .None }
+        return d.by_sid(s)
+    }
+    d.lookup_one(A_SAM_ACCOUNT_NAME, text_bytes(n))
+}
+
+/// The crossRef object that describes a naming context.
+pub fn Dit.cross_ref(d: Dit, nc: u64) -> Option<u64> {
+    let .Some(parts) = d.child_named(d.heads.config, "Partitions") else { return .None }
+    for id in d.child_ids(parts) {
+        if d.get(id) is .Some(o) { if o.target(A_NC_NAME) == .Some(nc) { return .Some(id) } }
+    }
+    .None
+}
+
+pub fn Dit.netbios_name(d: Dit) -> str {
+    let .Some(id) = d.cross_ref(d.heads.domain) else { return "" }
+    let .Some(o) = d.get(id) else { return "" }
+    o.text(A_NETBIOS_NAME)
+}

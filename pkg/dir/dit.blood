@@ -1,0 +1,548 @@
+/// The object tree and its indexes, with transactions.
+///
+/// Every object is in memory. A change replaces a whole object: `put` takes the old one out of
+/// each index and adds the new one. Between `begin` and `commit` the first old version of each
+/// changed object is kept, so `abort` can put everything back.
+namespace dir
+
+/// Where and when an attribute last changed. Replication compares these (MS-ADTS section 3.1.1.1.9).
+@derive(Copy, Eq)
+pub struct Stamp {
+    pub version: u32
+    /// Unix seconds.
+    pub when: i64
+    /// The invocation id of the server that made the change, and its USN there.
+    pub origin: sec.Guid
+    pub origin_usn: u64
+    /// The USN at which this server stored it.
+    pub usn: u64
+}
+
+pub struct Attr {
+    pub id: u32
+    pub values: Vec<Vec<u8>>
+    pub stamp: Stamp
+}
+
+pub struct Obj {
+    pub id: u64
+    /// 0 for the head of a naming context.
+    pub parent: u64
+    pub class: u32
+    pub rdn_attr: u32
+    pub rdn: str
+    pub guid: sec.Guid
+    /// The full name, for the head of a naming context only.
+    pub nc_dn: str = ""
+    /// Position in the descriptor table.
+    pub sd: u64 = 0
+    /// Sorted by attribute number. An attribute with no values keeps its stamp.
+    pub attrs: Vec<Attr> = []
+}
+
+/// Binary search for an attribute: its position, or where it would go.
+pub fn Obj.slot(o: Obj, id: u32) -> Result<u64, u64> {
+    let lo: u64 = 0
+    let hi = o.attrs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at = o.attrs[mid].id
+        if at == id { return .Ok(mid) }
+        if at < id { lo = mid + 1 } else { hi = mid }
+    }
+    .Err(lo)
+}
+
+pub fn Obj.find(o: Obj, id: u32) -> Option<view Attr> from { o } {
+    match o.slot(id) {
+        .Ok(i) => o.attrs.get_view(i)
+        .Err(_) => .None
+    }
+}
+
+pub fn Obj.has(o: Obj, id: u32) -> bool { if o.find(id) is .Some(a) { a.values.len() > 0 } else { false } }
+
+pub fn Obj.values(o: Obj, id: u32) -> Vec<Vec<u8>> {
+    if o.find(id) is .Some(a) { a.values.clone() } else { [] }
+}
+
+pub fn Obj.first(o: Obj, id: u32) -> Option<Vec<u8>> {
+    if o.find(id) is .Some(a) { a.values.get_cloned(0) } else { .None }
+}
+
+pub fn Obj.text(o: Obj, id: u32) -> str {
+    if o.find(id) is .Some(a) {
+        if a.values.len() > 0 { return bytes_text(a.values[0]) }
+    }
+    ""
+}
+
+pub fn Obj.int(o: Obj, id: u32) -> Option<i64> {
+    if o.find(id) is .Some(a) {
+        if a.values.len() > 0 { return parse_i64(a.values[0]) }
+    }
+    .None
+}
+
+pub fn Obj.flag(o: Obj, id: u32) -> bool { o.text(id) == "TRUE" }
+
+pub fn Obj.sid(o: Obj) -> Option<sec.Sid> {
+    let .Some(b) = o.first(A_OBJECT_SID) else { return .None }
+    .Some(sec.Sid { b })
+}
+
+/// The id that a single-valued name attribute points to.
+pub fn Obj.target(o: Obj, id: u32) -> Option<u64> {
+    let .Some(v) = o.first(id) else { return .None }
+    .Some(value_id(v))
+}
+
+pub fn Obj.is_deleted(o: Obj) -> bool { o.flag(A_IS_DELETED) }
+
+/// One end of a link: the attribute and the object that holds it.
+@derive(Copy, Eq)
+pub struct Back {
+    pub attr: u32
+    pub source: u64
+}
+
+/// The well-known objects every operation needs.
+@derive(Copy)
+pub struct Heads {
+    pub domain: u64 = 0
+    pub config: u64 = 0
+    pub schema: u64 = 0
+    /// This server's nTDSDSA object.
+    pub dsa: u64 = 0
+    /// This server's computer object.
+    pub computer: u64 = 0
+}
+
+pub struct Dit {
+    pub schema: Schema
+    pub heads: Heads
+    pub invocation: sec.Guid
+    /// The highest committed USN.
+    pub usn: u64
+    pub next_id: u64
+    /// Unix seconds. The caller sets this before each operation.
+    pub now: i64 = 0
+    /// Encrypts secret attributes in stored records.
+    priv record_key: Vec<u8>
+    priv objs: Map<u64, Obj>
+    priv children: Map<u64, Vec<u64>>
+    priv names: std.SecureMap<Vec<u8>, u64>
+    priv guids: std.SecureMap<Vec<u8>, u64>
+    priv index: std.SecureMap<Vec<u8>, Vec<u64>>
+    priv back: Map<u64, Vec<Back>>
+    priv sds: Vec<sec.Descriptor>
+    priv sd_bytes: Vec<Vec<u8>>
+    priv sd_ids: std.SecureMap<Vec<u8>, u64>
+    priv undo: Map<u64, Option<Obj>>
+    priv in_tx: bool = false
+    priv old_heads: Heads = Heads {}
+    priv old_next: u64 = 0
+    priv schema_dirty: bool = false
+}
+
+pub fn Dit.new(move schema: Schema, key: std.crypto.SipKey, move record_key: Vec<u8>, invocation: sec.Guid) -> Dit {
+    Dit {
+        schema, heads: Heads {}, invocation, usn: 0, next_id: 1, record_key,
+        objs: Map.new(), children: Map.new(),
+        names: std.SecureMap.with_key(key), guids: std.SecureMap.with_key(key), index: std.SecureMap.with_key(key),
+        back: Map.new(), sds: [], sd_bytes: [], sd_ids: std.SecureMap.with_key(key), undo: Map.new(),
+    }
+}
+
+pub fn Dit.get(d: Dit, id: u64) -> Option<view Obj> from { d } { d.objs.get_view(id) }
+
+/// A copy to edit and give back to [[Dit.put]].
+pub fn Dit.edit(d: Dit, id: u64) -> Obj fails { Fault } {
+    let .Some(o) = d.objs.get_cloned(id) else { fail no_object("") }
+    o
+}
+
+pub fn Dit.count(d: Dit) -> u64 { d.objs.len() }
+
+pub fn Dit.child_ids(d: Dit, id: u64) -> Vec<u64> { d.children.get_cloned(id) ?? [] }
+
+pub fn Dit.child_count(d: Dit, id: u64) -> u64 { if d.children.get_view(id) is .Some(v) { v.len() } else { 0 } }
+
+pub fn Dit.all_ids(d: Dit) -> Vec<u64> { d.objs.keys() }
+
+/// The links that point at an object.
+pub fn Dit.backs(d: Dit, id: u64) -> Vec<Back> { d.back.get_cloned(id) ?? [] }
+
+pub fn Dit.descriptor(d: Dit, o: Obj) -> view sec.Descriptor from { d } { d.sds[o.sd] }
+
+pub fn Dit.descriptor_bytes(d: Dit, o: Obj) -> Vec<u8> { d.sd_bytes[o.sd].clone() }
+
+/// Put a descriptor in the table and return its position. Equal descriptors share one entry.
+pub fn Dit.intern(mut d: Dit, sd: sec.Descriptor) -> u64 {
+    let b = sd.to_bytes()
+    if d.sd_ids.get_cloned(b) is .Some(i) { return i }
+    let i = d.sds.len()
+    d.sds.push(sd.clone())
+    d.sd_bytes.push(b.clone())
+    d.sd_ids.insert(move b, i)
+    i
+}
+
+pub fn no_object(matched: str) -> Fault {
+    Fault { code: NO_SUCH_OBJECT, win: 0x208d, text: "The object does not exist", matched: matched.clone() }
+}
+
+priv fn name_key(parent: u64, rdn: str) -> Vec<u8> {
+    let k: Vec<u8> = []
+    k.push_u64_be(parent)
+    k.push_str(fold(rdn))
+    k
+}
+
+priv fn index_key(attr: u32, key: [u8]) -> Vec<u8> {
+    let k: Vec<u8> = []
+    k.push_u32_be(attr)
+    k.push_bytes(key)
+    k
+}
+
+/// Whether equality on this attribute can use an index.
+pub fn Dit.is_indexed(d: Dit, attr: u32) -> bool {
+    let def = d.schema.attr(attr)
+    def.search_flags & SF_INDEX != 0 || attr == A_SERVICE_PRINCIPAL_NAME || attr == A_NAME || attr == A_CN
+}
+
+/// Objects whose attribute has a matching value, from the index.
+pub fn Dit.lookup(d: Dit, attr: u32, value: [u8]) -> Vec<u64> {
+    let key = match_key(d.schema.attr(attr).syntax, value)
+    d.index.get_cloned(index_key(attr, key)) ?? []
+}
+
+/// Like [[Dit.lookup]] for a value that is already a matching key.
+pub fn Dit.lookup_key(d: Dit, attr: u32, key: [u8]) -> Vec<u64> { d.index.get_cloned(index_key(attr, key)) ?? [] }
+
+/// The live object with this attribute value, when there is exactly one.
+pub fn Dit.lookup_one(d: Dit, attr: u32, value: [u8]) -> Option<u64> {
+    let hit: Option<u64> = .None
+    for id in d.lookup(attr, value) {
+        if d.get(id) is .Some(o) {
+            if o.is_deleted() { continue }
+            if hit.is_some() { return .None }
+            hit = .Some(id)
+        }
+    }
+    hit
+}
+
+pub fn Dit.by_guid(d: Dit, g: sec.Guid) -> Option<u64> { d.guids.get_cloned(g.b.to_vec()) }
+
+pub fn Dit.by_sid(d: Dit, s: sec.Sid) -> Option<u64> { d.lookup_one(A_OBJECT_SID, s.b) }
+
+pub fn Dit.child_named(d: Dit, parent: u64, rdn: str) -> Option<u64> { d.names.get_cloned(name_key(parent, rdn)) }
+
+/// Every index key of an object.
+priv fn Dit.keys_of(d: Dit, o: Obj) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let rdn = text_bytes(fold(o.rdn))
+    out.push(index_key(A_NAME, rdn))
+    out.push(index_key(o.rdn_attr, rdn))
+    for a in o.attrs {
+        if !d.is_indexed(a.id) { continue }
+        let syntax = d.schema.attr(a.id).syntax
+        for v in a.values { out.push(index_key(a.id, match_key(syntax, v))) }
+    }
+    out
+}
+
+priv fn Dit.add_to_indexes(mut d: Dit, o: Obj) {
+    if o.nc_dn.len() > 0 {
+        d.names.insert(name_key(0, o.nc_dn), o.id)
+    } else {
+        d.names.insert(name_key(o.parent, o.rdn), o.id)
+        d.children.push_entry(o.parent, o.id)
+    }
+    d.guids.insert(o.guid.b.to_vec(), o.id)
+    for k in d.keys_of(o) {
+        let list = d.index.remove(k) ?? []
+        if !list.contains(o.id) { list.push(o.id) }
+        d.index.insert(k.clone(), move list)
+    }
+    for a in o.attrs {
+        if !d.schema.attr(a.id).is_forward_link() { continue }
+        for v in a.values { d.back.push_entry(value_id(v), Back { attr: a.id, source: o.id }) }
+    }
+}
+
+priv fn Dit.remove_from_indexes(mut d: Dit, o: Obj) {
+    if o.nc_dn.len() > 0 {
+        let _ = d.names.remove(name_key(0, o.nc_dn))
+    } else {
+        let _ = d.names.remove(name_key(o.parent, o.rdn))
+        let list = d.children.remove(o.parent) ?? []
+        list.retain({ x => x != o.id })
+        if list.len() > 0 { d.children.insert(o.parent, move list) }
+    }
+    let _ = d.guids.remove(o.guid.b.to_vec())
+    for k in d.keys_of(o) {
+        let list = d.index.remove(k) ?? []
+        list.retain({ x => x != o.id })
+        if list.len() > 0 { d.index.insert(k.clone(), move list) }
+    }
+    for a in o.attrs {
+        if !d.schema.attr(a.id).is_forward_link() { continue }
+        for v in a.values {
+            let target = value_id(v)
+            let list = d.back.remove(target) ?? []
+            list.retain({ b => !(b.attr == a.id && b.source == o.id) })
+            if list.len() > 0 { d.back.insert(target, move list) }
+        }
+    }
+}
+
+/// Store an object, new or changed.
+pub fn Dit.put(mut d: Dit, move o: Obj) {
+    let id = o.id
+    let old = d.objs.remove(id)
+    if old is .Some(was) { d.remove_from_indexes(was) }
+    if d.in_tx && !d.undo.contains(id) { d.undo.insert(id, move old) }
+    if d.schema.is_a(o.class, "attributeSchema") || d.schema.is_a(o.class, "classSchema") { d.schema_dirty = true }
+    d.add_to_indexes(o)
+    d.objs.insert(id, move o)
+}
+
+/// Remove an object without a trace. Deletion by a client makes a tombstone instead.
+pub fn Dit.erase(mut d: Dit, id: u64) {
+    let old = d.objs.remove(id)
+    if old is .Some(was) { d.remove_from_indexes(was) }
+    if d.in_tx && !d.undo.contains(id) { d.undo.insert(id, move old) }
+}
+
+/// The stamp for a change made here in this transaction.
+pub fn Dit.stamp(d: Dit, version: u32) -> Stamp {
+    Stamp { version, when: d.now, origin: d.invocation, origin_usn: d.usn + 1, usn: d.usn + 1 }
+}
+
+/// Replace all values of an attribute. No values leaves an empty attribute with a new stamp.
+pub fn Dit.set(d: Dit, mut o: Obj, id: u32, move values: Vec<Vec<u8>>) {
+    match o.slot(id) {
+        .Ok(i) => {
+            let version = o.attrs[i].stamp.version + 1
+            o.attrs[i] = Attr { id, values: move values, stamp: d.stamp(version) }
+        }
+        .Err(i) => {
+            if values.len() == 0 { return }
+            let _ = try o.attrs.insert(i, Attr { id, values: move values, stamp: d.stamp(1) })
+        }
+    }
+}
+
+pub fn Dit.set_one(d: Dit, mut o: Obj, id: u32, move value: Vec<u8>) { d.set(mut o, id, [move value]) }
+
+pub fn Dit.set_int(d: Dit, mut o: Obj, id: u32, v: i64) { d.set(mut o, id, [i64_bytes(v)]) }
+
+pub fn Dit.set_text(d: Dit, mut o: Obj, id: u32, v: str) { d.set(mut o, id, [text_bytes(v)]) }
+
+pub fn Dit.begin(mut d: Dit) {
+    assert !d.in_tx
+    d.in_tx = true
+    d.old_heads = d.heads
+    d.old_next = d.next_id
+    d.schema_dirty = false
+}
+
+/// Undo everything since [[Dit.begin]].
+pub fn Dit.abort(mut d: Dit) {
+    let undo = std.mem.replace(mut d.undo, Map.new())
+    for id in undo.keys() {
+        if d.objs.remove(id) is .Some(now) { d.remove_from_indexes(now) }
+    }
+    for e in undo.into_entries() {
+        if e.1 is .Some(o) {
+            d.add_to_indexes(o)
+            d.objs.insert(o.id, o.clone())
+        }
+    }
+    d.heads = d.old_heads
+    d.next_id = d.old_next
+    d.in_tx = false
+}
+
+/// A record to save. No value means delete.
+pub struct Write {
+    pub key: Vec<u8>
+    pub value: Option<Vec<u8>>
+}
+
+/// What the open transaction changes, for the caller to save as one atomic batch.
+/// Call [[Dit.commit]] once it is saved, or [[Dit.abort]] if that fails.
+pub fn Dit.writes(d: Dit) -> Vec<Write> needs { std.sys.Random } fails { std.os.Errno } {
+    let out: Vec<Write> = []
+    for id in d.undo.keys_view() {
+        let value: Option<Vec<u8>> = .None
+        if d.get(id) is .Some(o) { value = .Some(d.encode(o)?) }
+        out.push(Write { key: object_key(id), value: move value })
+    }
+    if out.len() > 0 { out.push(Write { key: META_KEY.to_vec(), value: .Some(d.encode_meta(d.usn + 1)) }) }
+    out
+}
+
+/// Make the open transaction permanent. Returns whether the schema has to be rebuilt.
+pub fn Dit.commit(mut d: Dit) -> bool {
+    if d.undo.len() > 0 { d.usn += 1 }
+    d.undo.clear()
+    d.in_tx = false
+    d.schema_dirty
+}
+
+/// The next object id.
+pub fn Dit.take_id(mut d: Dit) -> u64 {
+    let id = d.next_id
+    d.next_id += 1
+    id
+}
+
+/// The distinguished name of an object.
+pub fn Dit.dn(d: Dit, id: u64) -> str {
+    let out: str = ""
+    let at = id
+    loop {
+        let .Some(o) = d.get(at) else { break }
+        if out.len() > 0 { out.push(",") }
+        if o.nc_dn.len() > 0 {
+            out.push(o.nc_dn)
+            break
+        }
+        out.push(rdn_type(d.schema.attr(o.rdn_attr).name))
+        out.push("=")
+        out.push(escape_rdn(o.rdn))
+        at = o.parent
+    }
+    out
+}
+
+/// Names print their attribute type in capitals, as Active Directory does.
+pub fn rdn_type(name: str) -> str { std.text.ascii_upper_str(name) }
+
+/// The head of the naming context that holds an object.
+pub fn Dit.nc_of(d: Dit, id: u64) -> u64 {
+    let at = id
+    loop {
+        let .Some(o) = d.get(at) else { break 0 }
+        if o.parent == 0 { break at }
+        at = o.parent
+    }
+}
+
+pub fn Dit.is_under(d: Dit, id: u64, ancestor: u64) -> bool {
+    let at = id
+    while at != 0 {
+        if at == ancestor { return true }
+        let .Some(o) = d.get(at) else { return false }
+        at = o.parent
+    }
+    false
+}
+
+/// The heads of every naming context.
+pub fn Dit.contexts(d: Dit) -> Vec<u64> {
+    let out: Vec<u64> = []
+    d.objs.for_each { id, o => if o.nc_dn.len() > 0 { out.push(id) } }
+    out.sort()
+    out
+}
+
+/// Find an object by name. Also takes `<GUID=...>`, `<SID=...>` and `<WKGUID=...,dn>`
+/// (MS-ADTS section 3.1.1.3.1.2.4).
+pub fn Dit.resolve(d: Dit, name: str) -> u64 fails { Fault } {
+    let s = name.trim()
+    if s.starts_with("<") {
+        let end = s.find(">") catch { _ => fail bad_name(s) }
+        let inner: str = s[1..end].clone()
+        let eq = inner.find("=") catch { _ => fail bad_name(s) }
+        let kind = std.text.ascii_upper_str(inner[..eq].clone())
+        let rest: str = inner[eq + 1..].clone()
+        match kind {
+            "GUID" => {
+                let g: Option<sec.Guid> = .None
+                if (try sec.Guid.parse(rest)).ok() is .Some(p) { g = .Some(p) }
+                if !rest.contains("-") {
+                    // Bare hex is the binary form, in wire order.
+                    let raw: Vec<u8> = []
+                    let _ = raw.push_hex_decoded(rest) catch { _ => fail bad_name(s) }
+                    g = (try sec.Guid.from_bytes(raw)).ok()
+                }
+                let .Some(guid) = g else { fail bad_name(s) }
+                let .Some(id) = d.by_guid(guid) else { fail no_object("") }
+                return id
+            }
+            "SID" => {
+                let sid: Option<sec.Sid> = (try sec.Sid.parse(rest)).ok()
+                if sid.is_none() {
+                    let raw: Vec<u8> = []
+                    let _ = raw.push_hex_decoded(rest) catch { _ => fail bad_name(s) }
+                    sid = (try sec.Sid.from_bytes(raw)).ok()
+                }
+                let .Some(want) = sid else { fail bad_name(s) }
+                let .Some(id) = d.by_sid(want) else { fail no_object("") }
+                return id
+            }
+            "WKGUID" => {
+                let comma = rest.find(",") catch { _ => fail bad_name(s) }
+                let base = d.resolve(rest[comma + 1..])?
+                let raw: Vec<u8> = []
+                let _ = raw.push_hex_decoded(rest[..comma]) catch { _ => fail bad_name(s) }
+                let .Some(id) = d.well_known(base, raw) else { fail no_object("") }
+                return id
+            }
+            _ => fail bad_name(s)
+        }
+    }
+    let rdns = parse_dn(s)?
+    if rdns.len() == 0 { fail no_object("") }
+    // The longest tail that is a naming context.
+    let start: Option<(u64, u64)> = .None
+    for i in 0..rdns.len() {
+        let tail = format_dn(rdns.view_of()[i..])
+        if d.names.get_cloned(name_key(0, tail)) is .Some(id) {
+            start = .Some((i, id))
+            break
+        }
+    }
+    let .Some(from) = start else { fail no_object("") }
+    let at = from.1
+    let i = from.0
+    while i > 0 {
+        i -= 1
+        let r = rdns.get_cloned(i) ?? Rdn { attr: "", value: "" }
+        let next = d.child_named(at, r.value)
+        let .Some(id) = next else { fail no_object(d.dn(at)) }
+        let .Some(o) = d.get(id) else { fail no_object(d.dn(at)) }
+        if d.schema.attr_id(r.attr) is .Some(a) {
+            if a != o.rdn_attr { fail no_object(d.dn(at)) }
+        } else {
+            fail no_object(d.dn(at))
+        }
+        at = id
+    }
+    at
+}
+
+priv fn bad_name(s: str) -> Fault { fault(INVALID_DN, 0x2081, "The name '$s' is not valid") }
+
+/// The object a well-known GUID stands for under `base`.
+pub fn Dit.well_known(d: Dit, base: u64, guid: [u8]) -> Option<u64> {
+    let .Some(o) = d.get(base) else { return .None }
+    for attr in [A_WELL_KNOWN_OBJECTS, A_OTHER_WELL_KNOWN_OBJECTS] {
+        if o.find(attr) is .Some(a) {
+            for v in a.values {
+                if v.len() == 24 && std.slice.eq(v.view_of()[8..], guid) { return .Some(value_id(v)) }
+            }
+        }
+    }
+    .None
+}
+
+/// The object's class.
+pub fn Dit.class_name(d: Dit, o: Obj) -> str { d.schema.class(o.class).name.clone() }
+
+pub fn Dit.is_a(d: Dit, o: Obj, class: str) -> bool { d.schema.is_a(o.class, class) }

@@ -1,0 +1,286 @@
+/// Directory tests against a forest made from the real schema tables.
+namespace dir
+
+/// Different random bytes on every call, the same on every run.
+layer CountedRandom(): std.sys.Random {
+    let state: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(1)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = []
+        while out.len() < n {
+            let v = state.with({ a => a.fetch_add(1, .SeqCst) })
+            out.push_bytes(std.crypto.sha256(i64_bytes(v.to_i64())))
+        }
+        out.truncate(n)
+        out
+    }
+}
+
+priv const NOW: i64 = 1800000000
+
+priv fn forest() -> Dit needs { std.sys.Random, std.sys.Fs } fails { Fault, std.sys.IoError, std.Malformed } {
+    let root = "share/schema"
+    let schema = Schema.build(read_attributes(std.sys.Fs.read_text("$root/attributes.tsv")?)?, read_classes(std.sys.Fs.read_text("$root/classes.tsv")?)?)?
+    let key = std.crypto.SipKey.from_bytes([7; 16])
+    let d = Dit.new(move schema, key, Vec.filled(32, 9), sec.Guid { b: [5; 16] })
+    d.now = NOW
+    d.begin()
+    d.provision(NewForest { dns: "corp.example.test", netbios: "CORP", host: "dc1", admin_password: "Red-Gum-Sap-2027" }) catch {
+        Fault { code, win, text, matched } => {
+            let _ = dbg(text.clone())
+            fail Fault { code, win, text, matched }
+        }
+    }
+    let _ = d.commit()
+    d
+}
+
+priv fn new_user(mut d: Dit, name: str, password: str) -> u64 needs { std.sys.Random } fails { Fault } {
+    let quoted = crypt.utf16le("\"$password\"")
+    d.add(Viewer.system(), "CN=$name,CN=Users,DC=corp,DC=example,DC=test", [
+        put("objectClass", "user"), put("sAMAccountName", name), put("userAccountControl", "512"), put_bytes("unicodePwd", quoted),
+    ], How { is_private: true })?
+}
+
+priv fn as_user(d: Dit, id: u64) -> Viewer { Viewer.new(d.token_for(id), id) }
+
+priv fn code_of<T>(r: Result<T, Fault>) -> u32 { match r { .Ok(_) => 0, .Err(f) => f.code } }
+
+priv fn equal(attr: str, value: str) -> Filter { .Equal { attr: attr.clone(), value: text_bytes(value) } }
+
+priv fn find(d: Dit, mut v: Viewer, f: Filter, attrs: Vec<str>) -> Vec<Entry> fails { Fault } {
+    d.search(mut v, Query { base: "DC=corp,DC=example,DC=test", scope: .Subtree, filter: f.clone(), attrs: attrs.clone() })?.entries
+}
+
+test "distinguished names parse, escape and compare" {
+    let r = parse_dn("CN=Smith\\, Ann,OU=\"A+B\",DC=x\\2Cy , DC=test")?
+    assert r.len() == 4 && r[0].value == "Smith, Ann" && r[1].value == "A+B" && r[2].value == "x,y"
+    assert format_dn(r) == "CN=Smith\\, Ann,OU=A\\+B,DC=x\\,y,DC=test"
+    for bad in ["CN", "CN=", "=x", "CN=a,", "CN=a+OU=b", "CN=a\\"] { assert code_of(try parse_dn(bad)) == INVALID_DN }
+}
+
+test "times convert both ways" {
+    assert parse_time(b"20270115080000.0Z") == .Some(1800000000)
+    assert format_time(1800000000) == "20270115080000.0Z"
+    assert parse_time(b"270115080000Z") == .Some(1800000000)
+    assert parse_time(b"20271315080000.0Z").is_none()
+}
+
+test "password complexity follows the published rule" {
+    assert is_complex("Abcdefg1", "ann", "Ann Lee")
+    assert !is_complex("abcdefg1", "bob", "")
+    assert !is_complex("Annabel1x!", "annabel", "")
+    assert !is_complex("xLEEDS99!", "u1", "Ann Leeds")
+    assert is_complex("xAnn99!", "u1", "An Le")
+}
+
+test "a new forest has its well-known objects and roles" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let base = "DC=corp,DC=example,DC=test"
+        assert d.dn(d.resolve("<WKGUID=a9d1ca15768811d1aded00c04fd8d5cd,$base>")?) == "CN=Users,$base"
+        assert d.dns_domain() == "corp.example.test" && d.netbios_name() == "CORP"
+        assert d.contexts().len() == 5
+        let admin = d.resolve("CN=Administrator,CN=Users,$base")?
+        let t = d.token_for(admin)
+        assert t.has(sec.builtin(544)) && t.has(d.sid_realm().domain.child(519)) && t.has(sec.builtin(554))
+        assert d.canonical(admin) == "corp.example.test/Users/Administrator"
+        let .Some(o) = d.get(admin) else { fail no_object("") }
+        assert o.password_is("Red-Gum-Sap-2027") && !o.password_is("red-gum-sap-2027")
+        assert o.int(A_ADMIN_COUNT) == .Some(1)
+        // Every object got a category and a SID where it needs one.
+        for id in d.all_ids() {
+            let .Some(x) = d.get(id) else { continue }
+            assert x.has(A_OBJECT_CATEGORY)
+            if d.is_a(x, "group") || d.is_a(x, "user") { assert x.sid().is_some() }
+        }
+    }
+}
+
+test "search uses scopes, filters and matching rules" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let ann = new_user(mut d, "ann", "Blue-Gum-Leaf-88")?
+        let _ = d.commit()
+        let sys = Viewer.system()
+        assert find(d, mut sys, equal("sAMAccountName", "ANN"), ["cn"])?.len() == 1
+        assert find(d, mut sys, .Substring { attr: "cn", initial: b"a", any: [], last: b"N" }, ["cn"])?.len() == 1
+        assert find(d, mut sys, equal("anr", "admini"), [])?.len() > 1
+        let nested = Filter.Extended { rule: RULE_IN_CHAIN, attr: "memberOf", value: text_bytes("CN=Administrators,CN=Builtin,DC=corp,DC=example,DC=test"), dn_attrs: false }
+        let hits = find(d, mut sys, nested, ["cn"])?
+        assert hits.any({ e => e.dn.starts_with("CN=Administrator,") })
+        let disabled = Filter.And([equal("objectCategory", "person"), .Extended { rule: RULE_BIT_AND, attr: "userAccountControl", value: b"2", dn_attrs: false }])
+        let off = find(d, mut sys, disabled, ["cn"])?
+        assert off.len() == 2
+        assert find(d, mut sys, .Not(Box.new(equal("noSuchAttribute", "x"))), [])?.len() == 0
+        let one = d.search(mut sys, Query { base: "CN=ann,CN=Users,DC=corp,DC=example,DC=test", scope: .Base, filter: .Present("objectClass") })?
+        assert one.entries.len() == 1 && one.entries[0].id == ann
+        assert !one.entries[0].attrs.any({ a => is_secret(a.0) })
+    }
+}
+
+test "paging visits every entry once" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let sys = Viewer.system()
+        let all = d.search(mut sys, Query { base: "CN=Builtin,DC=corp,DC=example,DC=test", scope: .Subtree, filter: .Present("cn") })?.entries.len()
+        let seen: Set<u64> = Set.new()
+        let after: u64 = 0
+        let pages: u64 = 0
+        loop {
+            let page = d.search(mut sys, Query { base: "CN=Builtin,DC=corp,DC=example,DC=test", scope: .Subtree, filter: .Present("cn"), limit: 5, after })?
+            pages += 1
+            for e in page.entries { assert seen.insert(e.id) }
+            after = page.next
+            if after == 0 { break }
+        }
+        assert seen.len() == all && pages > 4
+    }
+}
+
+test "ordinary users can read but not change others" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let ann = new_user(mut d, "ann", "Blue-Gum-Leaf-88")?
+        let bob = new_user(mut d, "bob", "Blue-Gum-Leaf-88")?
+        let _ = d.commit()
+        let v = as_user(d, ann)
+        assert find(d, mut v, equal("sAMAccountName", "bob"), ["cn"])?.len() == 1
+        d.begin()
+        let touch: Vec<Mod> = [Mod { kind: .Replace, attr: "description", values: [b"x"] }]
+        assert code_of(try d.modify(v, bob, touch, How {})) == INSUFFICIENT_ACCESS
+        assert code_of(try d.delete(v, bob, How {})) == INSUFFICIENT_ACCESS
+        assert code_of(try d.add(v, "CN=x,CN=Users,DC=corp,DC=example,DC=test", [put("objectClass", "user")], How {})) == INSUFFICIENT_ACCESS
+        let reset: Vec<Mod> = [Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"Other-Pass-9999\"")] }]
+        assert code_of(try d.modify(v, bob, reset, How { is_private: true })) == INSUFFICIENT_ACCESS
+        d.abort()
+        let nobody = Viewer.new(d.anonymous_token(), 0)
+        assert find(d, mut nobody, .Present("objectClass"), [])?.len() == 0
+    }
+}
+
+test "users change their own password under the policy" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let ann = new_user(mut d, "ann", "Blue-Gum-Leaf-88")?
+        let _ = d.commit()
+        d.now += 2 * 86400
+        let v = as_user(d, ann)
+        let change: (str, str) = ("Blue-Gum-Leaf-88", "New-Gum-Leaf-99")
+        let mods: Vec<Mod> = [
+            Mod { kind: .Delete, attr: "unicodePwd", values: [crypt.utf16le("\"${change.0}\"")] },
+            Mod { kind: .Add, attr: "unicodePwd", values: [crypt.utf16le("\"${change.1}\"")] },
+        ]
+        d.begin()
+        assert code_of(try d.modify(v, ann, mods, How {})) == UNWILLING
+        d.modify(v, ann, mods, How { is_private: true })?
+        let _ = d.commit()
+        let .Some(o) = d.get(ann) else { fail no_object("") }
+        assert o.password_is("New-Gum-Leaf-99") && !o.password_is("Blue-Gum-Leaf-88")
+        assert o.generations()[0].kvno == 2
+        // The old password is in the history, and a short one breaks the policy.
+        d.now += 2 * 86400
+        let edit = d.edit(ann)?
+        assert code_of(try d.change_password(mut edit, "New-Gum-Leaf-99", "Blue-Gum-Leaf-88", Legacy {})) == CONSTRAINT
+        assert code_of(try d.change_password(mut edit, "New-Gum-Leaf-99", "Ab1!", Legacy {})) == CONSTRAINT
+    }
+}
+
+test "too many wrong passwords lock an account until the time is up" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let ann = new_user(mut d, "ann", "Blue-Gum-Leaf-88")?
+        for _i in 0u64..10 { d.note_failure(ann)? }
+        let o = d.edit(ann)?
+        assert d.is_locked(o)
+        d.now += 16 * 60
+        assert !d.is_locked(o)
+        let _ = d.commit()
+    }
+}
+
+test "fine-grained policies beat the domain policy" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let ann = new_user(mut d, "ann", "Blue-Gum-Leaf-88")?
+        let settings = "CN=Password Settings Container,CN=System,DC=corp,DC=example,DC=test"
+        for p in [("loose", "20", "8"), ("strict", "10", "20")] {
+            let _ = d.add(Viewer.system(), "CN=${p.0},$settings", [
+                put("objectClass", "msDS-PasswordSettings"), put("msDS-PasswordSettingsPrecedence", p.1), put("msDS-MinimumPasswordLength", p.2),
+                put("msDS-PasswordReversibleEncryptionEnabled", "FALSE"), put("msDS-PasswordHistoryLength", "3"), put("msDS-PasswordComplexityEnabled", "TRUE"),
+                put("msDS-MinimumPasswordAge", "0"), put("msDS-MaximumPasswordAge", "-9223372036854775808"), put("msDS-LockoutThreshold", "0"),
+                put("msDS-LockoutObservationWindow", "-18000000000"), put("msDS-LockoutDuration", "-18000000000"),
+                put("msDS-PSOAppliesTo", "CN=Domain Users,CN=Users,DC=corp,DC=example,DC=test"),
+            ], How {})?
+        }
+        let _ = d.commit()
+        assert d.policy_for(ann).min_length == 20
+        assert d.domain_policy().min_length == 14
+    }
+}
+
+test "deleted objects become tombstones, can come back, and are collected" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let sys = Viewer.system()
+        d.begin()
+        let ann = new_user(mut d, "ann", "Blue-Gum-Leaf-88")?
+        d.delete(sys, ann, How {})?
+        let _ = d.commit()
+        assert find(d, mut sys, equal("sAMAccountName", "ann"), [])?.len() == 0
+        let deleted = d.search(mut sys, Query { base: "DC=corp,DC=example,DC=test", scope: .Subtree, filter: equal("sAMAccountName", "ann"), view: View { show_deleted: true } })?
+        assert deleted.entries.len() == 1 && deleted.entries[0].dn.contains("\\0ADEL:")
+        d.begin()
+        d.modify(sys, ann, [Mod { kind: .Delete, attr: "isDeleted", values: [] }, Mod { kind: .Replace, attr: "distinguishedName", values: [b"CN=ann,CN=Users,DC=corp,DC=example,DC=test"] }], How { show_deleted: true })?
+        let _ = d.commit()
+        assert find(d, mut sys, equal("sAMAccountName", "ann"), [])?.len() == 1
+        d.begin()
+        d.delete(sys, ann, How {})?
+        let _ = d.commit()
+        d.now += 181 * 86400
+        d.begin()
+        assert d.collect_garbage()? == 1
+        let _ = d.commit()
+        assert d.get(ann).is_none()
+    }
+}
+
+test "an aborted transaction leaves no trace" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let sys = Viewer.system()
+        let count = d.count()
+        let usn = d.usn
+        d.begin()
+        let ann = new_user(mut d, "ann", "Blue-Gum-Leaf-88")?
+        d.rename(sys, d.resolve("CN=Guest,CN=Users,DC=corp,DC=example,DC=test")?, "CN=Visitor", .None, How {})?
+        d.abort()
+        assert d.count() == count && d.usn == usn && d.get(ann).is_none()
+        assert d.resolve("CN=Guest,CN=Users,DC=corp,DC=example,DC=test")? > 0
+        assert d.lookup(A_SAM_ACCOUNT_NAME, b"ann").len() == 0
+    }
+}
+
+test "records survive a save and load, and secrets are sealed" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let admin = d.resolve("CN=Administrator,CN=Users,DC=corp,DC=example,DC=test")?
+        let .Some(o) = d.get(admin) else { fail no_object("") }
+        let raw = decode_raw(d.encode(o)?)?
+        let secret = o.first(A_SUPPLEMENTAL_CREDENTIALS) ?? []
+        for a in raw.attrs { for v in a.values { assert v != secret } }
+        assert raw.attrs.any({ a => a.sealed })
+        let e = Dit.new(d.schema.clone(), std.crypto.SipKey.from_bytes([1; 16]), Vec.filled(32, 9), d.invocation)
+        for id in d.all_ids() { if d.get(id) is .Some(x) { e.load(decode_raw(d.encode(x)?)?)? } }
+        e.load_meta(d.encode_meta(d.usn))?
+        assert e.count() == d.count() && e.dn(admin) == d.dn(admin)
+        let .Some(back) = e.get(admin) else { fail no_object("") }
+        assert back.password_is("Red-Gum-Sap-2027")
+        let wrong = Dit.new(d.schema.clone(), std.crypto.SipKey.from_bytes([1; 16]), Vec.filled(32, 8), d.invocation)
+        assert (try wrong.load(raw)).is_err()
+    }
+}

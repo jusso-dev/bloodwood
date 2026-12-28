@@ -1,0 +1,237 @@
+/// Attributes that are worked out when read (MS-ADTS section 3.1.1.4.5).
+namespace dir
+
+priv fn one(s: str) -> Vec<Vec<u8>> { [text_bytes(s)] }
+
+priv fn num(v: i64) -> Vec<Vec<u8>> { [i64_bytes(v)] }
+
+/// Turn an object id into a name value for the client.
+priv fn Dit.names_of(d: Dit, ids: Vec<u64>, view: View) -> Vec<Vec<u8>> {
+    ids.map({ id => text_bytes(d.show_name(id, view.extended_dn)) })
+}
+
+/// `corp.example.test/Users/Ann`
+pub fn Dit.canonical(d: Dit, id: u64) -> str {
+    let parts: Vec<str> = []
+    let at = id
+    let head: str = ""
+    loop {
+        let .Some(o) = d.get(at) else { break }
+        if o.nc_dn.len() > 0 {
+            let dns = dn_to_dns(o.nc_dn)
+            head = "$dns/"
+            // Names such as CN=Configuration come before the DC components.
+            for r in parse_dn(o.nc_dn) ?? [] {
+                if fold(r.attr) != "dc" { parts.push(r.value.clone()) }
+            }
+            break
+        }
+        parts.push(o.rdn.replace("/", "\\/"))
+        at = o.parent
+    }
+    parts.reverse()
+    "$head${std.text.join(parts, "/")}"
+}
+
+pub fn Dit.construct(d: Dit, mut v: Viewer, o: Obj, attr: u32, view: View) -> Vec<Vec<u8>> {
+    if attr == A_NAME || attr == o.rdn_attr { return one(o.rdn) }
+    if attr == A_DISTINGUISHED_NAME { return one(d.show_name(o.id, view.extended_dn)) }
+    if attr == A_OBJECT_GUID { return [o.guid.b.to_vec()] }
+    let def = d.schema.attr(attr)
+    if def.is_back_link() {
+        let .Some(f) = d.schema.forward_of(attr) else { return [] }
+        let ids: Vec<u64> = []
+        for b in d.backs(o.id) {
+            if b.attr != f { continue }
+            if d.get(b.source) is .Some(s) { if s.is_deleted() && !view.show_deleted { continue } }
+            ids.push(b.source)
+        }
+        return d.names_of(ids, view)
+    }
+    match attr {
+        A_CANONICAL_NAME => one(d.canonical(o.id))
+        A_CREATE_TIME_STAMP => o.values(A_WHEN_CREATED)
+        A_MODIFY_TIME_STAMP => o.values(A_WHEN_CHANGED)
+        A_STRUCTURAL_OBJECT_CLASS => {
+            let out: Vec<Vec<u8>> = []
+            let chain = d.schema.class(o.class).chain.clone()
+            chain.reverse()
+            for c in chain { out.push(text_bytes(d.schema.class(c).name)) }
+            out
+        }
+        A_SUB_SCHEMA_SUB_ENTRY => one("CN=Aggregate,${d.dn(d.heads.schema)}")
+        A_PRIMARY_GROUP_TOKEN => {
+            if !d.is_a(o, "group") { return [] }
+            let .Some(s) = o.sid() else { return [] }
+            num(s.rid().to_i64())
+        }
+        A_PARENT_GUID => {
+            let .Some(p) = d.get(o.parent) else { return [] }
+            [p.guid.b.to_vec()]
+        }
+        A_MSDS_APPROX_IMMED_SUBORDINATES => num(d.child_count(o.id).to_i64())
+        A_TOKEN_GROUPS | A_TOKEN_GROUPS_NO_GC_ACCEPTABLE => {
+            let out: Vec<Vec<u8>> = []
+            for g in d.groups_of(o.id) {
+                if d.get(g) is .Some(go) {
+                    if !is_security_group(go) { continue }
+                    if go.sid() is .Some(s) { out.push(s.b.clone()) }
+                }
+            }
+            out
+        }
+        A_TOKEN_GROUPS_GLOBAL_AND_UNIVERSAL => {
+            let out: Vec<Vec<u8>> = []
+            for g in d.groups_of(o.id) {
+                if d.get(g) is .Some(go) {
+                    if (go.int(A_GROUP_TYPE) ?? 0) & (GROUP_GLOBAL | GROUP_UNIVERSAL) == 0 || !is_security_group(go) { continue }
+                    if go.sid() is .Some(s) { out.push(s.b.clone()) }
+                }
+            }
+            out
+        }
+        A_MSDS_USER_ACCOUNT_CONTROL_COMPUTED => {
+            if !d.is_a(o, "user") { return [] }
+            let bits: i64 = 0
+            if d.is_locked(o) { bits = bits | UAC_LOCKOUT }
+            if d.password_expiry(o) <= filetime(d.now) { bits = bits | UAC_EXPIRED }
+            num(bits)
+        }
+        A_MSDS_USER_PASSWORD_EXPIRY_TIME_COMPUTED => if d.is_a(o, "user") { num(d.password_expiry(o)) } else { [] }
+        A_MSDS_KEY_VERSION_NUMBER => {
+            let g = o.generations()
+            if g.len() == 0 { [] } else { num(g[0].kvno.to_i64()) }
+        }
+        A_MSDS_RESULTANT_PSO => {
+            let .Some(p) = d.resultant_pso(o.id) else { return [] }
+            d.names_of([p], view)
+        }
+        A_MSDS_PRINCIPAL_NAME => {
+            let sam = o.text(A_SAM_ACCOUNT_NAME)
+            if sam.len() > 0 { return one("${d.netbios_name()}\\$sam") }
+            let .Some(s) = o.sid() else { return [] }
+            one(s.text())
+        }
+        A_SD_RIGHTS_EFFECTIVE => {
+            let bits: i64 = 0
+            if v.may(d, o, sec.WRITE_OWNER, []) { bits = bits | 3 }
+            if v.may(d, o, sec.WRITE_DACL, []) { bits = bits | 4 }
+            if v.is_admin() { bits = bits | 8 }
+            num(bits)
+        }
+        A_ALLOWED_ATTRIBUTES | A_ALLOWED_ATTRIBUTES_EFFECTIVE => {
+            let out: Vec<Vec<u8>> = []
+            for a in d.attrs_allowed(o) {
+                let ad = d.schema.attr(a)
+                if attr == A_ALLOWED_ATTRIBUTES_EFFECTIVE {
+                    if ad.system_only || ad.is_constructed() || ad.is_back_link() { continue }
+                    if !v.may(d, o, sec.WRITE_PROPERTY, attr_chain(ad)) { continue }
+                }
+                out.push(text_bytes(ad.name))
+            }
+            out
+        }
+        A_ALLOWED_CHILD_CLASSES | A_ALLOWED_CHILD_CLASSES_EFFECTIVE => {
+            let out: Vec<Vec<u8>> = []
+            for i in 0..d.schema.classes.len() {
+                let c = d.schema.class(i.to_u32())
+                if c.kind is .Abstract | .Auxiliary || !d.may_contain_class(o, i.to_u32()) { continue }
+                if attr == A_ALLOWED_CHILD_CLASSES_EFFECTIVE {
+                    if c.system_only || !v.may(d, o, sec.CREATE_CHILD, [c.guid]) { continue }
+                }
+                out.push(text_bytes(c.name))
+            }
+            out
+        }
+        A_POSSIBLE_INFERIORS => {
+            if !d.is_a(o, "classSchema") { return [] }
+            let .Some(me) = d.schema.class_id(o.text(A_LDAP_DISPLAY_NAME)) else { return [] }
+            let out: Vec<Vec<u8>> = []
+            for i in 0..d.schema.classes.len() {
+                let c = d.schema.class(i.to_u32())
+                if c.kind is .Abstract | .Auxiliary || c.system_only { continue }
+                if c.all_superiors.any({ s => d.schema.class(me).chain.contains(s) }) { out.push(text_bytes(c.name)) }
+            }
+            out
+        }
+        A_ATTRIBUTE_TYPES | A_OBJECT_CLASSES | A_DIT_CONTENT_RULES => {
+            if d.is_a(o, "subSchema") { d.describe_schema(attr) } else { [] }
+        }
+        _ => []
+    }
+}
+
+/// Every attribute the object's classes allow.
+pub fn Dit.attrs_allowed(d: Dit, o: Obj) -> Vec<u32> {
+    let out: Set<u32> = Set.new()
+    let classes: Vec<u32> = [o.class]
+    for name in o.values(A_OBJECT_CLASS) { if d.schema.class_id(bytes_text(name)) is .Some(c) { classes.push(c) } }
+    for c in classes {
+        for a in d.schema.class(c).all_must { let _ = out.insert(a) }
+        for a in d.schema.class(c).all_may { let _ = out.insert(a) }
+    }
+    out.items_view().to_vec()
+}
+
+/// Whether the schema lets class `c` be created under `parent`.
+pub fn Dit.may_contain_class(d: Dit, parent: Obj, c: u32) -> bool {
+    let chain = d.schema.class(parent.class).chain.clone()
+    d.schema.class(c).all_superiors.any({ s => chain.contains(s) })
+}
+
+/// The LDAP syntax OID (RFC 4517) that matches a directory syntax.
+priv fn ldap_syntax(s: Syntax) -> str {
+    match s {
+        .Dn => "1.3.6.1.4.1.1466.115.121.1.12"
+        .ObjectId => "1.3.6.1.4.1.1466.115.121.1.38"
+        .CaseExact => "1.2.840.113556.1.4.1362"
+        .CaseIgnore => "1.2.840.113556.1.4.905"
+        .Printable => "1.3.6.1.4.1.1466.115.121.1.44"
+        .Ia5 => "1.3.6.1.4.1.1466.115.121.1.26"
+        .Numeric => "1.3.6.1.4.1.1466.115.121.1.36"
+        .DnBinary => "1.2.840.113556.1.4.903"
+        .OrName => "1.2.840.113556.1.4.1221"
+        .Bool => "1.3.6.1.4.1.1466.115.121.1.7"
+        .Int | .Enumeration => "1.3.6.1.4.1.1466.115.121.1.27"
+        .Octets | .ReplicaLink | .SidValue => "1.3.6.1.4.1.1466.115.121.1.40"
+        .UtcTime => "1.3.6.1.4.1.1466.115.121.1.53"
+        .GeneralTime => "1.3.6.1.4.1.1466.115.121.1.24"
+        .Unicode => "1.3.6.1.4.1.1466.115.121.1.15"
+        .Address => "1.3.6.1.4.1.1466.115.121.1.43"
+        .DnString | .AccessPoint => "1.2.840.113556.1.4.904"
+        .Descriptor => "1.2.840.113556.1.4.907"
+        .LargeInt => "1.2.840.113556.1.4.906"
+    }
+}
+
+priv fn Dit.attr_list(d: Dit, ids: Vec<u32>) -> str {
+    std.text.join(ids.map({ a => d.schema.attr(a).name.clone() }), " $$ ")
+}
+
+/// The schema in RFC 4512 form, for CN=Aggregate.
+priv fn Dit.describe_schema(d: Dit, attr: u32) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if attr == A_ATTRIBUTE_TYPES {
+        for a in d.schema.attrs {
+            let line = "( ${a.oid} NAME '${a.name}' SYNTAX '${ldap_syntax(a.syntax)}'"
+            if a.single { line.push(" SINGLE-VALUE") }
+            if a.is_constructed() || a.system_only { line.push(" NO-USER-MODIFICATION") }
+            line.push(" )")
+            out.push(text_bytes(line))
+        }
+        return out
+    }
+    for i in 0..d.schema.classes.len() {
+        let c = d.schema.class(i.to_u32())
+        let line = "( ${c.oid} NAME '${c.name}'"
+        if attr == A_OBJECT_CLASSES {
+            if c.chain.len() > 1 { line.push(" SUP ${d.schema.class(c.chain[1]).name}") }
+            line.push(match c.kind { .Abstract => " ABSTRACT", .Auxiliary => " AUXILIARY", _ => " STRUCTURAL" })
+        }
+        if c.all_must.len() > 0 { line.push(" MUST (${d.attr_list(c.all_must)} )") }
+        if c.all_may.len() > 0 { line.push(" MAY (${d.attr_list(c.all_may)} )") }
+        line.push(" )")
+        out.push(text_bytes(line))
+    }
+    out
+}

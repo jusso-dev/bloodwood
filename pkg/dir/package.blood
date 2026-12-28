@@ -1,0 +1,12 @@
+/// The directory: schema, object tree, search, updates, access control and account rules.
+/// It has no host access. Callers pass in the clock and random bytes, and persist its writes.
+Package {
+    name: "dir"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "sec", caps: [] }
+        Dep { name: "crypt", caps: [] }
+    ]
+}

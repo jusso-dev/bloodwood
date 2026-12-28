@@ -1,0 +1,227 @@
+/// Attribute syntaxes and their matching rules (MS-ADTS section 3.1.1.2.2).
+///
+/// Values are held in their LDAP wire form, except names: a value that names an object holds
+/// that object's 8-byte id, so renaming the target never leaves a stale name behind.
+namespace dir
+
+@derive(Copy, Eq)
+pub enum Syntax {
+    Dn
+    ObjectId
+    CaseExact
+    CaseIgnore
+    Printable
+    Ia5
+    Numeric
+    DnBinary
+    OrName
+    Bool
+    Int
+    Enumeration
+    Octets
+    ReplicaLink
+    UtcTime
+    GeneralTime
+    Unicode
+    Address
+    DnString
+    AccessPoint
+    Descriptor
+    LargeInt
+    SidValue
+}
+
+/// attributeSyntax, oMSyntax and the syntax they select. The first row for a syntax is canonical.
+priv const SYNTAXES: [(str, i64, Syntax); 23] = [
+    ("2.5.5.1", 127, Syntax.Dn), ("2.5.5.2", 6, Syntax.ObjectId), ("2.5.5.3", 27, Syntax.CaseExact),
+    ("2.5.5.4", 20, Syntax.CaseIgnore), ("2.5.5.5", 19, Syntax.Printable), ("2.5.5.5", 22, Syntax.Ia5),
+    ("2.5.5.6", 18, Syntax.Numeric), ("2.5.5.7", 127, Syntax.DnBinary), ("2.5.5.8", 1, Syntax.Bool),
+    ("2.5.5.9", 2, Syntax.Int), ("2.5.5.9", 10, Syntax.Enumeration), ("2.5.5.10", 4, Syntax.Octets),
+    ("2.5.5.10", 127, Syntax.ReplicaLink), ("2.5.5.11", 23, Syntax.UtcTime), ("2.5.5.11", 24, Syntax.GeneralTime),
+    ("2.5.5.12", 64, Syntax.Unicode), ("2.5.5.13", 127, Syntax.Address), ("2.5.5.14", 127, Syntax.DnString),
+    ("2.5.5.15", 66, Syntax.Descriptor), ("2.5.5.16", 65, Syntax.LargeInt), ("2.5.5.17", 4, Syntax.SidValue),
+    ("2.5.5.7", 127, Syntax.OrName), ("2.5.5.14", 127, Syntax.AccessPoint),
+]
+
+pub fn syntax_of(oid: str, om: i64) -> Option<Syntax> {
+    for s in SYNTAXES { if s.0 == oid && s.1 == om { return .Some(s.2) } }
+    .None
+}
+
+/// The attributeSyntax OID and oMSyntax number.
+pub fn Syntax.codes(s: Syntax) -> (str, i64) {
+    for row in SYNTAXES { if row.2 == s { return (row.0.clone(), row.1) } }
+    ("", 0)
+}
+
+/// Whether a value refers to an object.
+pub fn Syntax.is_name(s: Syntax) -> bool { s is .Dn | .DnBinary | .DnString | .OrName | .AccessPoint }
+
+pub fn bytes_text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+pub fn text_bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+pub fn fold(s: str) -> str { std.text.lower(s) }
+
+pub fn parse_i64(b: [u8]) -> Option<i64> {
+    let s = std.text.from_utf8_slice(b) catch { _ => return .None }
+    .Some(std.num.parse_i64(s) catch { _ => return .None })
+}
+
+pub fn parse_u64(s: str) -> Option<u64> { .Some(std.num.parse_u64(s) catch { _ => return .None }) }
+
+pub fn i64_bytes(v: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_i64(v)
+    out
+}
+
+/// A name value: the 8-byte id of its target.
+pub fn id_bytes(id: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u64_be(id)
+    out
+}
+
+/// The target id at the front of a name value.
+pub fn value_id(v: [u8]) -> u64 {
+    let id: u64 = 0
+    if v.len() < 8 { return 0 }
+    for i in 0u64..8 { id = (id << 8) | v[i].to_u64() }
+    id
+}
+
+/// A key that is equal for values that match, and sorts the way the ordering rule does.
+pub fn match_key(s: Syntax, v: [u8]) -> Vec<u8> {
+    match s {
+        .Unicode | .CaseIgnore | .ObjectId => {
+            text_bytes(fold(bytes_text(v).trim()))
+        }
+        .Int | .Enumeration | .LargeInt => {
+            let out: Vec<u8> = []
+            if parse_i64(v) is .Some(n) { out.push_u64_be(n.to_u64() ^ (1u64 << 63)) } else { out.push_bytes(v) }
+            out
+        }
+        .UtcTime | .GeneralTime => {
+            if parse_time(v) is .Some(t) { text_bytes(format_time(t)) } else { v.to_vec() }
+        }
+        .Bool => text_bytes(std.text.ascii_upper_str(bytes_text(v)))
+        _ => v.to_vec()
+    }
+}
+
+/// Check a value against its syntax and return the form to store.
+pub fn check_value(s: Syntax, v: [u8]) -> Option<Vec<u8>> {
+    match s {
+        .Int | .Enumeration => {
+            let .Some(n) = parse_i64(v) else { return .None }
+            if n < -2147483648 || n > 4294967295 { return .None }
+            // Clients send 32-bit flags both ways. Active Directory stores them signed.
+            let signed = if n > 2147483647 { n - 4294967296 } else { n }
+            .Some(i64_bytes(signed))
+        }
+        .LargeInt => {
+            let .Some(n) = parse_i64(v) else { return .None }
+            .Some(i64_bytes(n))
+        }
+        .Bool => {
+            let t = std.text.ascii_upper_str(bytes_text(v))
+            if t == "TRUE" || t == "FALSE" { .Some(text_bytes(t)) } else { .None }
+        }
+        .Unicode => if std.bytes.is_valid_utf8(v) && v.len() > 0 { .Some(v.to_vec()) } else { .None }
+        .CaseIgnore | .CaseExact | .Printable | .Ia5 => {
+            if std.bytes.is_valid_utf8(v) { .Some(v.to_vec()) } else { .None }
+        }
+        .Numeric => {
+            for c in v { if !(c == ' ' || (c >= '0' && c <= '9')) { return .None } }
+            .Some(v.to_vec())
+        }
+        .ObjectId => {
+            if v.len() == 0 { return .None }
+            for c in v {
+                let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-'
+                if !ok { return .None }
+            }
+            .Some(v.to_vec())
+        }
+        .UtcTime | .GeneralTime => {
+            let .Some(t) = parse_time(v) else { return .None }
+            .Some(text_bytes(format_time(t)))
+        }
+        .SidValue => {
+            if (try sec.Sid.from_bytes(v)).is_ok() { return .Some(v.to_vec()) }
+            let s: str = bytes_text(v)
+            if (try sec.Sid.parse(s)).ok() is .Some(sid) { return .Some(sid.b.clone()) }
+            .None
+        }
+        .Descriptor => if (try sec.Descriptor.from_bytes(v)).is_ok() { .Some(v.to_vec()) } else { .None }
+        _ => .Some(v.to_vec())
+    }
+}
+
+/// Seconds between 1601-01-01 and 1970-01-01.
+pub const EPOCH_GAP: i64 = 11644473600
+
+/// 100-nanosecond units per second.
+pub const TICKS: i64 = 10000000
+
+/// "Never" in the FILETIME attributes.
+pub const NEVER: i64 = 9223372036854775807
+
+/// Unix seconds to a FILETIME.
+pub fn filetime(unix: i64) -> i64 { (unix + EPOCH_GAP) * TICKS }
+
+pub fn from_filetime(ft: i64) -> i64 { ft / TICKS - EPOCH_GAP }
+
+priv fn digits(v: [u8], at: u64, n: u64) -> Option<i64> {
+    if at + n > v.len() { return .None }
+    let out: i64 = 0
+    for i in at..at + n {
+        if v[i] < '0' || v[i] > '9' { return .None }
+        out = out * 10 + (v[i] - '0').to_i64()
+    }
+    .Some(out)
+}
+
+/// Parse `YYYYMMDDHHMMSS[.f]Z` or `YYMMDDHHMMSSZ` to Unix seconds.
+pub fn parse_time(v: [u8]) -> Option<i64> {
+    if v.len() < 13 || v[v.len() - 1] != 'Z' { return .None }
+    let long = v.len() >= 15 && (v[14] == 'Z' || v[14] == '.')
+    let at: u64 = if long { 4 } else { 2 }
+    let .Some(y) = digits(v, 0, at) else { return .None }
+    let year = if long { y } else if y < 50 { 2000 + y } else { 1900 + y }
+    let .Some(mo) = digits(v, at, 2) else { return .None }
+    let .Some(d) = digits(v, at + 2, 2) else { return .None }
+    let .Some(h) = digits(v, at + 4, 2) else { return .None }
+    let .Some(mi) = digits(v, at + 6, 2) else { return .None }
+    let .Some(s) = digits(v, at + 8, 2) else { return .None }
+    if year < 1601 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 60 { return .None }
+    let date = std.time.date(year.to_i32(), std.time.Month(mo.to_u8()), std.time.Day(d.to_u8())) catch { _ => return .None }
+    .Some(std.time.days_from_civil(date) * 86400 + h * 3600 + mi * 60 + s)
+}
+
+priv fn pad(mut out: str, v: i64, n: u64) {
+    let s = "$v"
+    for _i in s.len()..n { out.push("0") }
+    out.push(s)
+}
+
+/// Unix seconds as `YYYYMMDDHHMMSS.0Z`.
+pub fn format_time(unix: i64) -> str {
+    let days = unix / 86400
+    let rem = unix % 86400
+    if rem < 0 {
+        days -= 1
+        rem += 86400
+    }
+    let d = std.time.civil_from_days(days)
+    let out: str = ""
+    pad(mut out, d.year.to_i64(), 4)
+    pad(mut out, d.month.to_i64(), 2)
+    pad(mut out, d.day.to_i64(), 2)
+    pad(mut out, rem / 3600, 2)
+    pad(mut out, rem / 60 % 60, 2)
+    pad(mut out, rem % 60, 2)
+    out.push(".0Z")
+    out
+}

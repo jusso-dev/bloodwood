@@ -1,0 +1,188 @@
+/// The schema as table text (for a new forest) and as directory objects (from then on).
+namespace dir
+
+/// Read `share/schema/attributes.tsv`.
+pub fn read_attributes(tsv: str) -> Vec<AttrDef> fails { Fault } {
+    let out: Vec<AttrDef> = []
+    for line in tsv.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let f = line.split("\t")
+        if f.len() != 15 { fail fault(OTHER, 0x20e7, "Bad attribute row: $line") }
+        let .Some(syntax) = syntax_of(f[4], parse_i64(text_bytes(f[5])) ?? 0) else {
+            fail fault(OTHER, 0x20e7, "Unknown syntax in: $line")
+        }
+        let set: Option<sec.Guid> = if f[14].len() > 0 { .Some(guid_of(f[14])) } else { .None }
+        out.push(AttrDef {
+            cn: f[0].clone(), name: f[1].clone(), oid: f[2].clone(), guid: guid_of(f[3]), syntax,
+            single: f[6] == "1", link_id: parse_i64(text_bytes(f[7])) ?? 0,
+            range_lower: parse_i64(text_bytes(f[8])), range_upper: parse_i64(text_bytes(f[9])),
+            search_flags: parse_i64(text_bytes(f[10])) ?? 0, system_flags: parse_i64(text_bytes(f[11])) ?? 0,
+            system_only: f[12] == "1", in_gc: f[13] == "1", property_set: set,
+        })
+    }
+    out
+}
+
+priv fn words(s: str) -> Vec<str> { if s.is_empty() { [] } else { s.split(" ") } }
+
+/// Read `share/schema/classes.tsv`.
+pub fn read_classes(tsv: str) -> Vec<ClassDef> fails { Fault } {
+    let out: Vec<ClassDef> = []
+    for line in tsv.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let f = line.split("\t")
+        if f.len() != 14 { fail fault(OTHER, 0x20e8, "Bad class row: $line") }
+        out.push(ClassDef {
+            cn: f[0].clone(), name: f[1].clone(), oid: f[2].clone(), guid: guid_of(f[3]), parent: f[4].clone(),
+            kind: class_kind(parse_i64(text_bytes(f[5])) ?? 0), aux: words(f[6]), must: words(f[7]), may: words(f[8]),
+            superiors: words(f[9]), rdn_attr: f[10].clone(), default_sd: f[11].clone(), category: f[12].clone(),
+            system_only: f[13] == "1",
+        })
+    }
+    out
+}
+
+priv fn class_kind(n: i64) -> ClassKind {
+    match n { 1 => .Structural, 2 => .Abstract, 3 => .Auxiliary, _ => .Type88 }
+}
+
+priv fn kind_number(k: ClassKind) -> i64 { match k { .Type88 => 0, .Structural => 1, .Abstract => 2, .Auxiliary => 3 } }
+
+/// Attribute values by lower-case attribute name.
+pub struct Fields { priv m: Map<str, Vec<Vec<u8>>> }
+
+priv fn Fields.text(f: Fields, name: str) -> str {
+    if f.m.get_view_str(fold(name)) is .Some(v) { if v.len() > 0 { return bytes_text(v[0]) } }
+    ""
+}
+
+priv fn Fields.int(f: Fields, name: str) -> Option<i64> { parse_i64(text_bytes(f.text(name))) }
+
+priv fn Fields.raw(f: Fields, name: str) -> Vec<u8> {
+    if f.m.get_view_str(fold(name)) is .Some(v) { if v.len() > 0 { return v[0].clone() } }
+    []
+}
+
+priv fn Fields.texts(f: Fields, names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names {
+        if f.m.get_view_str(fold(n)) is .Some(v) { for x in v { out.push(bytes_text(x)) } }
+    }
+    out
+}
+
+pub fn RawObj.fields(r: RawObj) -> Fields {
+    let m: Map<str, Vec<Vec<u8>>> = Map.new()
+    for a in r.attrs { m.insert(fold(a.name), a.values.clone()) }
+    m.insert("cn", [text_bytes(r.rdn)])
+    Fields { m }
+}
+
+pub fn Dit.fields(d: Dit, o: Obj) -> Fields {
+    let m: Map<str, Vec<Vec<u8>>> = Map.new()
+    for a in o.attrs { m.insert(fold(d.schema.attr(a.id).name), a.values.clone()) }
+    m.insert("cn", [text_bytes(o.rdn)])
+    Fields { m }
+}
+
+pub fn Fields.attribute(f: Fields) -> AttrDef fails { Fault } {
+    let name = f.text("lDAPDisplayName")
+    let .Some(syntax) = syntax_of(f.text("attributeSyntax"), f.int("oMSyntax") ?? 0) else {
+        fail fault(UNWILLING, 0x20e7, "Attribute '$name' has an unknown syntax")
+    }
+    let guid = sec.Guid.from_bytes(f.raw("schemaIDGUID")) catch { _ => fail fault(UNWILLING, 0x20e7, "Attribute '$name' has no schemaIDGUID") }
+    AttrDef {
+        cn: f.text("cn"), name, oid: f.text("attributeID"), guid, syntax, single: f.text("isSingleValued") == "TRUE",
+        link_id: f.int("linkID") ?? 0, range_lower: f.int("rangeLower"), range_upper: f.int("rangeUpper"),
+        search_flags: f.int("searchFlags") ?? 0, system_flags: f.int("systemFlags") ?? 0,
+        system_only: f.text("systemOnly") == "TRUE", in_gc: f.text("isMemberOfPartialAttributeSet") == "TRUE",
+        property_set: (try sec.Guid.from_bytes(f.raw("attributeSecurityGUID"))).ok(),
+    }
+}
+
+pub fn Fields.class(f: Fields) -> ClassDef fails { Fault } {
+    let name = f.text("lDAPDisplayName")
+    let guid = sec.Guid.from_bytes(f.raw("schemaIDGUID")) catch { _ => fail fault(UNWILLING, 0x20e8, "Class '$name' has no schemaIDGUID") }
+    let rdn = f.text("rDNAttID")
+    ClassDef {
+        cn: f.text("cn"), name, oid: f.text("governsID"), guid, parent: f.text("subClassOf"),
+        kind: class_kind(f.int("objectClassCategory") ?? 0), aux: f.texts(["auxiliaryClass", "systemAuxiliaryClass"]),
+        must: f.texts(["mustContain", "systemMustContain"]), may: f.texts(["mayContain", "systemMayContain"]),
+        superiors: f.texts(["possSuperiors", "systemPossSuperiors"]), rdn_attr: if rdn.is_empty() { "cn" } else { rdn },
+        default_sd: f.text("defaultSecurityDescriptor"), system_only: f.text("systemOnly") == "TRUE",
+    }
+}
+
+/// Build the schema again after schema objects changed. New attributes go last, so the numbers
+/// of existing ones do not move.
+pub fn Dit.rebuild_schema(mut d: Dit) fails { Fault } {
+    let attrs: Vec<AttrDef> = []
+    let classes: Vec<ClassDef> = []
+    let known: Map<str, str> = Map.new()
+    for c in d.schema.classes { known.insert(fold(c.name), c.category.clone()) }
+    let ids = d.child_ids(d.heads.schema)
+    ids.sort()
+    for id in ids {
+        let .Some(o) = d.get(id) else { continue }
+        if o.flag(A_IS_DEFUNCT) { continue }
+        if d.is_a(o, "attributeSchema") {
+            attrs.push(d.fields(o).attribute()?)
+        } else if d.is_a(o, "classSchema") {
+            let c = d.fields(o).class()?
+            c.category = known.get_cloned(fold(c.name)) ?? ""
+            if o.target(A_DEFAULT_OBJECT_CATEGORY) is .Some(t) {
+                if d.get(t) is .Some(to) { c.category = to.text(A_LDAP_DISPLAY_NAME) }
+            }
+            classes.push(move c)
+        }
+    }
+    let next = Schema.build(move attrs, move classes)?
+    for i in 0..d.schema.attrs.len() {
+        if i >= next.attrs.len() || fold(next.attrs[i].name) != fold(d.schema.attrs[i].name) {
+            fail fault(UNWILLING, 0x20e7, "The change would renumber the schema")
+        }
+    }
+    d.schema = move next
+}
+
+/// The attributes of the directory object that defines an attribute.
+priv fn attribute_mods(a: AttrDef) -> Vec<Mod> {
+    let codes = a.syntax.codes()
+    let out: Vec<Mod> = [
+        put("lDAPDisplayName", a.name), put("adminDisplayName", a.cn),
+        put("attributeID", a.oid), put_bytes("schemaIDGUID", a.guid.b), put("attributeSyntax", codes.0),
+        put("oMSyntax", "${codes.1}"), put("isSingleValued", if a.single { "TRUE" } else { "FALSE" }),
+        put("searchFlags", "${a.search_flags}"), put("systemFlags", "${a.system_flags}"),
+        put("systemOnly", if a.system_only { "TRUE" } else { "FALSE" }), put("showInAdvancedViewOnly", "TRUE"),
+    ]
+    if a.link_id > 0 { out.push(put("linkID", "${a.link_id}")) }
+    if a.range_lower is .Some(n) { out.push(put("rangeLower", "$n")) }
+    if a.range_upper is .Some(n) { out.push(put("rangeUpper", "$n")) }
+    if a.in_gc { out.push(put("isMemberOfPartialAttributeSet", "TRUE")) }
+    if a.property_set is .Some(g) { out.push(put_bytes("attributeSecurityGUID", g.b)) }
+    out
+}
+
+priv fn class_mods(c: ClassDef) -> Vec<Mod> {
+    let out: Vec<Mod> = [
+        put("lDAPDisplayName", c.name), put("adminDisplayName", c.cn),
+        put("governsID", c.oid), put_bytes("schemaIDGUID", c.guid.b), put("subClassOf", c.parent),
+        put("objectClassCategory", "${kind_number(c.kind)}"), put("rDNAttID", c.rdn_attr),
+        put("systemOnly", if c.system_only { "TRUE" } else { "FALSE" }), put("systemFlags", "16"),
+        put("showInAdvancedViewOnly", "TRUE"), put("defaultHidingValue", "TRUE"),
+    ]
+    if c.default_sd.len() > 0 { out.push(put("defaultSecurityDescriptor", c.default_sd)) }
+    if c.aux.len() > 0 { out.push(put_all("systemAuxiliaryClass", c.aux)) }
+    if c.must.len() > 0 { out.push(put_all("systemMustContain", c.must)) }
+    if c.may.len() > 0 { out.push(put_all("systemMayContain", c.may)) }
+    if c.superiors.len() > 0 { out.push(put_all("systemPossSuperiors", c.superiors)) }
+    out
+}
+
+pub fn put(attr: str, value: str) -> Mod { Mod { kind: .Add, attr: attr.clone(), values: [text_bytes(value)] } }
+
+pub fn put_bytes(attr: str, value: [u8]) -> Mod { Mod { kind: .Add, attr: attr.clone(), values: [value.to_vec()] } }
+
+pub fn put_all(attr: str, values: Vec<str>) -> Mod {
+    Mod { kind: .Add, attr: attr.clone(), values: values.map({ v => text_bytes(v) }) }
+}

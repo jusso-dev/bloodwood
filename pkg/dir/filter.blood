@@ -1,0 +1,334 @@
+/// Search filters: the form a client sends, and the compiled form that runs.
+namespace dir
+
+pub const RULE_BIT_AND: str = "1.2.840.113556.1.4.803"
+pub const RULE_BIT_OR: str = "1.2.840.113556.1.4.804"
+pub const RULE_IN_CHAIN: str = "1.2.840.113556.1.4.1941"
+pub const RULE_DN_WITH_DATA: str = "1.2.840.113556.1.4.2253"
+
+/// A filter as received (RFC 4511 section 4.5.1.7).
+pub enum Filter {
+    And(Vec<Filter>)
+    Or(Vec<Filter>)
+    Not(Box<Filter>)
+    Equal { attr: str, value: Vec<u8> }
+    Substring { attr: str, initial: Vec<u8>, any: Vec<Vec<u8>>, last: Vec<u8> }
+    AtLeast { attr: str, value: Vec<u8> }
+    AtMost { attr: str, value: Vec<u8> }
+    Present(str)
+    Approx { attr: str, value: Vec<u8> }
+    Extended { rule: str, attr: str, value: Vec<u8>, dn_attrs: bool }
+}
+
+/// A filter with names looked up and values made ready to compare.
+pub enum Node {
+    All(Vec<Node>)
+    Any(Vec<Node>)
+    Not(Box<Node>)
+    Equal { attr: u32, key: Vec<u8> }
+    Substring { attr: u32, initial: Vec<u8>, any: Vec<Vec<u8>>, last: Vec<u8> }
+    AtLeast { attr: u32, key: Vec<u8> }
+    AtMost { attr: u32, key: Vec<u8> }
+    Present { attr: u32 }
+    BitAnd { attr: u32, bits: i64 }
+    BitOr { attr: u32, bits: i64 }
+    /// Objects that reach `target` by following a link attribute any number of times.
+    Chain { attr: u32, members: Set<u64> }
+    Never
+    Undefined
+}
+
+/// Filters use three values. A test on an attribute the caller cannot read is undefined, and so is
+/// its negation, so a filter cannot be used to learn what a read would refuse.
+@derive(Copy, Eq)
+pub enum Tri { True, False, Undefined }
+
+priv fn tri(b: bool) -> Tri { if b { .True } else { .False } }
+
+/// The value a filter compares, in stored form. `None` when it cannot match anything.
+priv fn Dit.filter_key(d: Dit, attr: u32, value: [u8]) -> Option<Vec<u8>> {
+    let syntax = d.schema.attr(attr).syntax
+    if syntax is .Dn {
+        let id = d.resolve(bytes_text(value)) catch { _ => return .None }
+        return .Some(id_bytes(id))
+    }
+    if syntax.is_name() {
+        return d.name_value(syntax, value)
+    }
+    if attr == A_OBJECT_CATEGORY { return .None }
+    let .Some(v) = check_value(syntax, value) else { return .None }
+    .Some(match_key(syntax, v))
+}
+
+pub fn Dit.compile(d: Dit, f: Filter) -> Node {
+    match f {
+        .And(list) => .All(list.map({ x => d.compile(x) }))
+        .Or(list) => .Any(list.map({ x => d.compile(x) }))
+        .Not(x) => .Not(Box.new(d.compile(x.view())))
+        .Equal { attr, value } | .Approx { attr, value } => {
+            let .Some(a) = d.schema.attr_id(attr) else { return .Undefined }
+            if a == A_ANR { return d.compile_anr(value) }
+            if a == A_OBJECT_CATEGORY && std.bytes.find_byte_opt(value, '=').is_none() {
+                // A class name stands for that class's category object.
+                let .Some(c) = d.schema.class_id(bytes_text(value)) else { return .Never }
+                let .Some(id) = d.category_of(c) else { return .Never }
+                return .Equal { attr: a, key: id_bytes(id) }
+            }
+            if a == A_OBJECT_CLASS {
+                let .Some(c) = d.schema.class_id(bytes_text(value)) else { return .Never }
+                return .Equal { attr: a, key: text_bytes(fold(d.schema.class(c).name)) }
+            }
+            let .Some(key) = d.filter_key(a, value) else { return .Never }
+            .Equal { attr: a, key }
+        }
+        .Substring { attr, initial, any, last } => {
+            let .Some(a) = d.schema.attr_id(attr) else { return .Undefined }
+            let syntax = d.schema.attr(a).syntax
+            if a == A_ANR { return d.compile_anr(initial) }
+            if !(syntax is .Unicode | .CaseIgnore | .Printable | .Ia5 | .Numeric | .Octets | .CaseExact) { return .Undefined }
+            .Substring {
+                attr: a, initial: part_key(syntax, initial), any: any.map({ x => part_key(syntax, x) }),
+                last: part_key(syntax, last),
+            }
+        }
+        .AtLeast { attr, value } => {
+            let .Some(a) = d.schema.attr_id(attr) else { return .Undefined }
+            let .Some(key) = d.filter_key(a, value) else { return .Undefined }
+            .AtLeast { attr: a, key }
+        }
+        .AtMost { attr, value } => {
+            let .Some(a) = d.schema.attr_id(attr) else { return .Undefined }
+            let .Some(key) = d.filter_key(a, value) else { return .Undefined }
+            .AtMost { attr: a, key }
+        }
+        .Present(attr) => {
+            let .Some(a) = d.schema.attr_id(attr) else { return .Undefined }
+            .Present { attr: a }
+        }
+        .Extended { rule, attr, value, dn_attrs: _ } => {
+            let .Some(a) = d.schema.attr_id(attr) else { return .Undefined }
+            if rule == RULE_BIT_AND || rule == RULE_BIT_OR {
+                let .Some(n) = parse_i64(value) else { return .Undefined }
+                let bits = if n > 2147483647 && !(d.schema.attr(a).syntax is .LargeInt) { n - 4294967296 } else { n }
+                return if rule == RULE_BIT_AND { .BitAnd { attr: a, bits } } else { .BitOr { attr: a, bits } }
+            }
+            if rule == RULE_IN_CHAIN {
+                let target = d.resolve(bytes_text(value)) catch { _ => return .Never }
+                return .Chain { attr: a, members: d.reaching(a, target) }
+            }
+            if rule.len() > 0 { return .Undefined }
+            let .Some(key) = d.filter_key(a, value) else { return .Never }
+            .Equal { attr: a, key }
+        }
+    }
+}
+
+priv fn part_key(s: Syntax, v: [u8]) -> Vec<u8> {
+    if s is .Unicode | .CaseIgnore { text_bytes(fold(bytes_text(v))) } else { v.to_vec() }
+}
+
+/// Ambiguous name resolution (MS-ADTS section 3.1.1.3.1.3.3): a prefix match on every attribute
+/// marked for it, and a "first last" match when there is a space.
+priv fn Dit.compile_anr(d: Dit, value: [u8]) -> Node {
+    let text: str = fold(bytes_text(value).trim())
+    let exact = text.starts_with("=")
+    if exact { text = text[1..].clone() }
+    if text.is_empty() { return .Never }
+    let tests: Vec<Node> = []
+    for i in 0..d.schema.attrs.len() {
+        if d.schema.attrs[i].search_flags & SF_ANR == 0 { continue }
+        let attr = i.to_u32()
+        if exact {
+            tests.push(.Equal { attr, key: text_bytes(text) })
+        } else {
+            tests.push(.Substring { attr, initial: text_bytes(text), any: [], last: [] })
+        }
+    }
+    let gap = text.find(" ") ?? 0
+    if gap > 0 {
+        let first = text_bytes(text[..gap].clone())
+        let rest = text_bytes(text[gap + 1..].clone())
+        for pair in [(A_GIVEN_NAME, A_SN), (A_SN, A_GIVEN_NAME)] {
+            tests.push(.All([
+                .Substring { attr: pair.0, initial: first.clone(), any: [], last: [] },
+                .Substring { attr: pair.1, initial: rest.clone(), any: [], last: [] },
+            ]))
+        }
+    }
+    .Any(tests)
+}
+
+/// Every object from which `target` can be reached through `attr`.
+priv fn Dit.reaching(d: Dit, attr: u32, target: u64) -> Set<u64> {
+    let seen: Set<u64> = Set.new()
+    let todo: Vec<u64> = [target]
+    let def = d.schema.attr(attr)
+    while (try todo.pop()).ok() is .Some(at) {
+        let next: Vec<u64> = []
+        if def.is_forward_link() {
+            for b in d.backs(at) { if b.attr == attr { next.push(b.source) } }
+        } else if def.is_back_link() {
+            if d.schema.forward_of(attr) is .Some(f) {
+                if d.get(at) is .Some(o) { for v in o.values(f) { next.push(value_id(v)) } }
+            }
+        }
+        for n in next { if seen.insert(n) { todo.push(n) } }
+    }
+    seen
+}
+
+/// Values of an attribute as matching keys, including the ones that are not stored.
+priv fn Dit.any_key(d: Dit, o: Obj, attr: u32, hit: ([u8]) -> bool) -> bool {
+    let def = d.schema.attr(attr)
+    if o.find(attr) is .Some(a) {
+        for v in a.values { if hit(match_key(def.syntax, v)) { return true } }
+        return false
+    }
+    if attr == A_NAME || attr == o.rdn_attr { return hit(text_bytes(fold(o.rdn))) }
+    if attr == A_DISTINGUISHED_NAME { return hit(id_bytes(o.id)) }
+    if attr == A_OBJECT_GUID { return hit(o.guid.b) }
+    if def.is_back_link() {
+        if d.schema.forward_of(attr) is .Some(f) {
+            for b in d.backs(o.id) { if b.attr == f && hit(id_bytes(b.source)) { return true } }
+        }
+    }
+    false
+}
+
+pub fn Dit.matches(d: Dit, mut v: Viewer, o: Obj, n: Node) -> Tri {
+    match n {
+        .All(list) => {
+            let out: Tri = .True
+            for x in list {
+                match d.matches(mut v, o, x) {
+                    .False => return .False
+                    .Undefined => out = .Undefined
+                    .True => {}
+                }
+            }
+            out
+        }
+        .Any(list) => {
+            let out: Tri = .False
+            for x in list {
+                match d.matches(mut v, o, x) {
+                    .True => return .True
+                    .Undefined => out = .Undefined
+                    .False => {}
+                }
+            }
+            out
+        }
+        .Not(x) => {
+            match d.matches(mut v, o, x.view()) {
+                .True => .False
+                .False => .True
+                .Undefined => .Undefined
+            }
+        }
+        .Equal { attr, key } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            tri(d.any_key(o, attr, { k => std.slice.eq(k, key.view_of()) }))
+        }
+        .Substring { attr, initial, any, last } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            tri(d.any_key(o, attr, { k => has_parts(k, initial, any, last) }))
+        }
+        .AtLeast { attr, key } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            tri(d.any_key(o, attr, { k => !(std.slice.cmp(k, key.view_of()) is .Less) }))
+        }
+        .AtMost { attr, key } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            tri(d.any_key(o, attr, { k => !(std.slice.cmp(k, key.view_of()) is .Greater) }))
+        }
+        .Present { attr } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            tri(d.any_key(o, attr, { _ => true }))
+        }
+        .BitAnd { attr, bits } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            let .Some(have) = o.int(attr) else { return .False }
+            tri(have & bits == bits)
+        }
+        .BitOr { attr, bits } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            let .Some(have) = o.int(attr) else { return .False }
+            tri(have & bits != 0)
+        }
+        .Chain { attr, members } => {
+            if !v.can_read(d, o, attr) { return .Undefined }
+            tri(members.contains(o.id))
+        }
+        .Never => .False
+        .Undefined => .Undefined
+    }
+}
+
+priv fn has_parts(k: [u8], initial: Vec<u8>, any: Vec<Vec<u8>>, last: Vec<u8>) -> bool {
+    if k.len() < initial.len() + last.len() { return false }
+    if !std.slice.eq(k[..initial.len()], initial.view_of()) { return false }
+    let end = k.len() - last.len()
+    if !std.slice.eq(k[end..], last.view_of()) { return false }
+    let at = initial.len()
+    for part in any {
+        let found = false
+        while at + part.len() <= end {
+            if std.slice.eq(k[at..at + part.len()], part.view_of()) {
+                found = true
+                break
+            }
+            at += 1
+        }
+        if !found { return false }
+        at += part.len()
+    }
+    true
+}
+
+/// Objects that might match, from the indexes. `None` means only a scan can tell.
+pub fn Dit.candidates(d: Dit, n: Node) -> Option<Vec<u64>> {
+    match n {
+        .Equal { attr, key } => {
+            if attr == A_DISTINGUISHED_NAME { return .Some([value_id(key)]) }
+            if attr == A_OBJECT_GUID {
+                let .Some(g) = (try sec.Guid.from_bytes(key)).ok() else { return .Some([]) }
+                let .Some(id) = d.by_guid(g) else { return .Some([]) }
+                return .Some([id])
+            }
+            let def = d.schema.attr(attr)
+            if def.is_forward_link() {
+                let out: Vec<u64> = []
+                for b in d.backs(value_id(key)) { if b.attr == attr { out.push(b.source) } }
+                return .Some(out)
+            }
+            if def.is_back_link() {
+                let .Some(f) = d.schema.forward_of(attr) else { return .None }
+                let .Some(o) = d.get(value_id(key)) else { return .Some([]) }
+                return .Some(o.values(f).map({ v => value_id(v) }))
+            }
+            if d.is_indexed(attr) { return .Some(d.lookup_key(attr, key)) }
+            .None
+        }
+        .Chain { attr: _, members } => .Some(members.items_view().to_vec())
+        .Never => .Some([])
+        .All(list) => {
+            let best: Option<Vec<u64>> = .None
+            for x in list {
+                let .Some(c) = d.candidates(x) else { continue }
+                let smaller = if best is .Some(b) { c.len() < b.len() } else { true }
+                if smaller { best = .Some(c) }
+            }
+            best
+        }
+        .Any(list) => {
+            let out: Set<u64> = Set.new()
+            for x in list {
+                let .Some(c) = d.candidates(x) else { return .None }
+                for id in c { let _ = out.insert(id) }
+            }
+            .Some(out.items_view().to_vec())
+        }
+        _ => .None
+    }
+}

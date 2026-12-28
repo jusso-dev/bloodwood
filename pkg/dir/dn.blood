@@ -1,0 +1,132 @@
+/// Distinguished names in text (RFC 4514), with the escapes Active Directory writes.
+namespace dir
+
+@derive(Eq)
+pub struct Rdn {
+    pub attr: str
+    pub value: str
+}
+
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// Split a name into its RDNs, leaf first. The empty name has none.
+pub fn parse_dn(s: str) -> Vec<Rdn> fails { Fault } {
+    let out: Vec<Rdn> = []
+    let b = text_bytes(s)
+    let i: u64 = 0
+    while i < b.len() {
+        while i < b.len() && b[i] == ' ' { i += 1 }
+        let name: Vec<u8> = []
+        while i < b.len() && b[i] != '=' {
+            if b[i] == ',' || b[i] == '+' { fail bad_dn(s) }
+            name.push(b[i])
+            i += 1
+        }
+        if i >= b.len() || name.len() == 0 { fail bad_dn(s) }
+        i += 1
+        while i < b.len() && b[i] == ' ' { i += 1 }
+        let value: Vec<u8> = []
+        // Length up to the last character that must stay, so trailing plain spaces are dropped.
+        let keep: u64 = 0
+        let quoted = i < b.len() && b[i] == '"'
+        if quoted { i += 1 }
+        while i < b.len() {
+            let c = b[i]
+            if quoted && c == '"' {
+                i += 1
+                quoted = false
+                while i < b.len() && b[i] == ' ' { i += 1 }
+                if i < b.len() && b[i] != ',' && b[i] != ';' { fail bad_dn(s) }
+                break
+            }
+            if !quoted && (c == ',' || c == ';') { break }
+            if !quoted && c == '+' { fail bad_dn(s) }
+            if c == '\\' {
+                if i + 1 >= b.len() { fail bad_dn(s) }
+                if i + 2 < b.len() {
+                    if hex_digit(b[i + 1]) is .Some(hi) {
+                        if hex_digit(b[i + 2]) is .Some(lo) {
+                            value.push(hi * 16 + lo)
+                            keep = value.len()
+                            i += 3
+                            continue
+                        }
+                    }
+                }
+                value.push(b[i + 1])
+                keep = value.len()
+                i += 2
+                continue
+            }
+            value.push(c)
+            if c != ' ' || quoted { keep = value.len() }
+            i += 1
+        }
+        if quoted { fail bad_dn(s) }
+        value.truncate(keep)
+        if value.len() == 0 { fail bad_dn(s) }
+        let text = std.text.from_utf8_slice(value) catch { _ => fail bad_dn(s) }
+        let attr = std.text.from_utf8_slice(name) catch { _ => fail bad_dn(s) }
+        out.push(Rdn { attr: attr.trim(), value: text })
+        if i < b.len() {
+            i += 1
+            if i >= b.len() { fail bad_dn(s) }
+        }
+    }
+    out
+}
+
+priv fn bad_dn(s: str) -> Fault { fault(INVALID_DN, 0x2081, "The name '$s' is not a valid distinguished name") }
+
+/// Escape an RDN value for a distinguished name.
+pub fn escape_rdn(v: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n = v.len()
+    for i in 0..n {
+        let c = v.byte(i)
+        let edge = (c == ' ' && (i == 0 || i + 1 == n)) || (c == '#' && i == 0)
+        match c {
+            ',' | '+' | '"' | '\\' | '<' | '>' | ';' | '=' => {
+                out.push_byte('\\')
+                out.push_byte(c)
+            }
+            _ if edge => {
+                out.push_byte('\\')
+                out.push_byte(c)
+            }
+            _ if c < 0x20 => {
+                out.push_byte('\\')
+                out.push_hex(c.to_u64(), 2, .Upper)
+            }
+            _ => out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn format_dn(rdns: [Rdn]) -> str {
+    let out: str = ""
+    for r in rdns {
+        if out.len() > 0 { out.push(",") }
+        out.push(r.attr)
+        out.push("=")
+        out.push(escape_rdn(r.value))
+    }
+    out
+}
+
+/// `corp.example.test` as `DC=corp,DC=example,DC=test`.
+pub fn dns_to_dn(dns: str) -> str {
+    let out: str = ""
+    for p in dns.split(".") {
+        if out.len() > 0 { out.push(",") }
+        out.push("DC=")
+        out.push(escape_rdn(p))
+    }
+    out
+}

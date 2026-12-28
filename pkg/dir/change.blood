@@ -1,0 +1,1006 @@
+/// Updates: add, modify, delete, rename and restore (MS-ADTS section 3.1.1.5).
+namespace dir
+
+@derive(Copy, Eq)
+pub enum ModKind { Add, Delete, Replace }
+
+pub struct Mod {
+    pub kind: ModKind
+    pub attr: str
+    pub values: Vec<Vec<u8>>
+}
+
+/// Settings from controls, and the connection's own state.
+pub struct How {
+    /// Adding a value that is there, or removing one that is not, succeeds.
+    pub permissive: bool = false
+    pub tree_delete: bool = false
+    pub show_deleted: bool = false
+    pub sd_flags: Option<u32> = .None
+    /// The connection is encrypted, so it may carry a password.
+    pub is_private: bool = false
+    pub legacy: Legacy = Legacy {}
+}
+
+// Extended rights and validated writes (MS-ADTS sections 5.1.3.2.1 and 5.1.3.2.2).
+priv const R_CHANGE_PASSWORD: str = "ab721a53-1e2f-11d0-9819-00aa0040529b"
+priv const R_RESET_PASSWORD: str = "00299570-246d-11d0-a768-00aa006e0529"
+priv const R_REANIMATE: str = "45ec5156-db7e-47bb-b53f-dbeb2d03c40f"
+priv const W_SELF_MEMBERSHIP: str = "bf9679c0-0de6-11d0-a285-00aa003049e2"
+priv const W_SPN: str = "f3a64788-5306-11d1-a9c5-0000f80367c1"
+priv const W_DNS_NAME: str = "72e39547-7b18-11d1-adef-00c04fd8d5cd"
+
+pub fn guid_of(s: str) -> sec.Guid { sec.Guid.parse(s) ?? sec.Guid { b: [0; 16] } }
+
+priv fn denied(what: str) -> Fault { fault(INSUFFICIENT_ACCESS, 0x5, "Access denied: $what") }
+
+/// Attributes that only the server sets, whatever the schema says.
+priv fn is_server_owned(attr: u32) -> bool {
+    match attr {
+        A_NAME | A_DISTINGUISHED_NAME | A_OBJECT_GUID | A_OBJECT_SID | A_WHEN_CREATED | A_WHEN_CHANGED => true
+        A_USN_CREATED | A_USN_CHANGED | A_SAM_ACCOUNT_TYPE | A_INSTANCE_TYPE | A_IS_DELETED | A_IS_RECYCLED => true
+        A_SUPPLEMENTAL_CREDENTIALS | A_NT_PWD_HISTORY | A_LM_PWD_HISTORY | A_DBCS_PWD | A_BAD_PWD_COUNT => true
+        A_BAD_PASSWORD_TIME | A_LAST_LOGON | A_LAST_LOGON_TIMESTAMP | A_LOGON_COUNT | A_LAST_KNOWN_PARENT => true
+        A_MSDS_LAST_KNOWN_RDN | A_MSDS_CREATOR_SID | A_SID_HISTORY | A_RID_AVAILABLE_POOL | A_RID_ALLOCATION_POOL => true
+        A_RID_PREVIOUS_ALLOCATION_POOL | A_RID_USED_POOL | A_RID_NEXT_RID | A_IS_CRITICAL_SYSTEM_OBJECT => true
+        _ => false
+    }
+}
+
+/// Check a client's value and turn it into stored form.
+priv fn Dit.store_value(d: Dit, attr: u32, value: [u8]) -> Vec<u8> fails { Fault } {
+    let def = d.schema.attr(attr)
+    if def.syntax.is_name() {
+        let .Some(v) = d.name_value(def.syntax, value) else {
+            fail fault(CONSTRAINT, 0x2089, "'${def.name}' names an object that does not exist: ${bytes_text(value)}")
+        }
+        return v
+    }
+    let .Some(v) = check_value(def.syntax, value) else {
+        fail fault(INVALID_SYNTAX, 0x57, "A value of '${def.name}' does not fit its syntax")
+    }
+    let size: i64 = match def.syntax {
+        .Int | .Enumeration | .LargeInt => parse_i64(v) ?? 0
+        .Unicode => (crypt.utf16le(bytes_text(v)).len() / 2).to_i64()
+        _ => v.len().to_i64()
+    }
+    // Ranges on integer syntaxes are signed 32-bit, so -1 can stand for "no upper limit".
+    if def.range_lower is .Some(low) {
+        if size < low && !(def.syntax is .LargeInt) { fail out_of_range(def) }
+    }
+    if def.range_upper is .Some(high) {
+        if size > high && high >= 0 && !(def.syntax is .LargeInt) { fail out_of_range(def) }
+    }
+    v
+}
+
+priv fn out_of_range(def: AttrDef) -> Fault { fault(CONSTRAINT, 0x2082, "A value of '${def.name}' is outside its range") }
+
+/// Record that an object changed now.
+priv fn Dit.touch(d: Dit, mut o: Obj) {
+    d.set_text(mut o, A_WHEN_CHANGED, format_time(d.now))
+    d.set_int(mut o, A_USN_CHANGED, (d.usn + 1).to_i64())
+}
+
+/// sAMAccountType from the kind of account or group (MS-SAMR section 2.2.1.9).
+priv fn Dit.sam_type(d: Dit, o: Obj) -> Option<i64> {
+    if d.is_a(o, "group") {
+        let t = o.int(A_GROUP_TYPE) ?? 0
+        let local = t & GROUP_LOCAL != 0
+        let base: i64 = if local { 0x2000_0000 } else { 0x1000_0000 }
+        return .Some(if t & GROUP_SECURITY != 0 { base } else { base + 1 })
+    }
+    if !d.is_a(o, "user") { return .None }
+    let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    if uac & (UAC_WORKSTATION | UAC_SERVER) != 0 { return .Some(0x3000_0001) }
+    if uac & UAC_INTERDOMAIN != 0 { return .Some(0x3000_0002) }
+    .Some(0x3000_0000)
+}
+
+/// Check userAccountControl and set what follows from it.
+priv fn Dit.apply_uac(d: Dit, v: Viewer, mut o: Obj, old: i64, wanted: i64) fails { Fault } {
+    let uac = wanted
+    // The computed bits are ignored on write.
+    uac = uac & ~(UAC_LOCKOUT | UAC_EXPIRED | UAC_CANNOT_CHANGE)
+    if uac & UAC_KIND == 0 { uac = uac | (if d.is_a(o, "computer") { UAC_WORKSTATION } else { UAC_NORMAL }) }
+    let kinds = uac & UAC_KIND
+    if kinds & (kinds - 1) != 0 { fail fault(UNWILLING, 0x57, "userAccountControl names more than one kind of account") }
+    let gained = uac & ~old
+    let strong = UAC_DELEGATE | UAC_PROTOCOL_TRANSITION | UAC_SERVER | UAC_PARTIAL_SECRETS | UAC_INTERDOMAIN
+    if gained & strong != 0 && !v.is_admin() { fail denied("only an administrator may set these userAccountControl flags") }
+    if gained & UAC_WORKSTATION != 0 && !d.is_a(o, "computer") && !v.is_admin() {
+        fail denied("a workstation account must be a computer object")
+    }
+    // An account without a password can be enabled only when it is allowed to have none.
+    let enabled = uac & UAC_DISABLED == 0
+    if enabled && uac & UAC_NO_PASSWORD == 0 && uac & UAC_NORMAL != 0 && o.generations().len() == 0 && !v.token.is_system {
+        if d.policy_for(o.id).min_length > 0 {
+            fail fault(UNWILLING, 0x52d, "The account has no password, so it cannot be enabled")
+        }
+    }
+    d.set_int(mut o, A_USER_ACCOUNT_CONTROL, uac)
+    let primary: i64 = if uac & UAC_SERVER != 0 { 516 } else if uac & UAC_PARTIAL_SECRETS != 0 { 521 } else if uac & UAC_WORKSTATION != 0 { 515 } else { 513 }
+    let kind_changed = (old ^ uac) & (UAC_KIND | UAC_PARTIAL_SECRETS) != 0
+    if o.int(A_PRIMARY_GROUP_ID).is_none() || (kind_changed && old != 0) { d.set_int(mut o, A_PRIMARY_GROUP_ID, primary) }
+    if d.sam_type(o) is .Some(t) { d.set_int(mut o, A_SAM_ACCOUNT_TYPE, t) }
+}
+
+/// Names that must be unique in the domain or forest (MS-ADTS sections 3.1.1.5.1.2 and 3.1.1.5.1.3).
+priv fn Dit.check_unique(d: Dit, o: Obj) fails { Fault } {
+    for attr in [A_SAM_ACCOUNT_NAME, A_USER_PRINCIPAL_NAME, A_SERVICE_PRINCIPAL_NAME] {
+        for value in o.values(attr) {
+            for id in d.lookup(attr, value) {
+                if id == o.id { continue }
+                let .Some(other) = d.get(id) else { continue }
+                if other.is_deleted() { continue }
+                let win: u32 = if attr == A_SAM_ACCOUNT_NAME { 0x524 } else if attr == A_USER_PRINCIPAL_NAME { 0x21c8 } else { 0x21c7 }
+                let code = if attr == A_SAM_ACCOUNT_NAME { ALREADY_EXISTS } else { CONSTRAINT }
+                fail fault(code, win, "'${bytes_text(value)}' is already used by ${d.dn(id)}")
+            }
+        }
+    }
+}
+
+priv fn check_sam_name(name: str) fails { Fault } {
+    if name.len() == 0 || name.len() > 256 { fail fault(CONSTRAINT, 0x523, "The account name is empty or too long") }
+    for c in text_bytes(name) {
+        if c < 0x20 || c is '"' | '/' | '\\' | '[' | ']' | ':' | ';' | '|' | '=' | ',' | '+' | '*' | '?' | '<' | '>' {
+            fail fault(CONSTRAINT, 0x523, "The account name has a character that is not allowed")
+        }
+    }
+    if name.ends_with(".") { fail fault(CONSTRAINT, 0x523, "The account name cannot end with a full stop") }
+}
+
+/// Required attributes are present, and every attribute is allowed by the classes.
+priv fn Dit.check_schema(d: Dit, o: Obj) fails { Fault } {
+    let classes: Vec<u32> = [o.class]
+    for name in o.values(A_OBJECT_CLASS) { if d.schema.class_id(bytes_text(name)) is .Some(c) { classes.push(c) } }
+    for c in classes {
+        for a in d.schema.class(c).all_must {
+            if o.has(a) || a == o.rdn_attr || a is A_NT_SECURITY_DESCRIPTOR | A_NAME | A_CN | A_OBJECT_GUID { continue }
+            fail fault(OBJECT_CLASS, 0x2077, "'${d.schema.attr(a).name}' is required")
+        }
+    }
+    let allowed = d.attrs_allowed(o)
+    for a in o.attrs {
+        if a.values.len() == 0 || allowed.contains(a.id) { continue }
+        fail fault(OBJECT_CLASS, 0x207d, "'${d.schema.attr(a.id).name}' is not allowed on this class")
+    }
+}
+
+/// The SDDL aliases of this forest.
+pub fn Dit.sid_realm(d: Dit) -> sec.Realm {
+    let none = sec.Realm { domain: sec.everyone(), root: sec.everyone() }
+    let .Some(o) = d.get(d.heads.domain) else { return none }
+    let .Some(s) = o.sid() else { return none }
+    sec.Realm { domain: s.clone(), root: s }
+}
+
+/// New objects of administrators belong to their group, not to one person.
+priv fn Dit.owner_for(d: Dit, v: Viewer) -> sec.Sid {
+    let r = d.sid_realm()
+    let admins = r.domain.child(512)
+    if v.token.is_system || v.token.has(admins) { return admins }
+    if v.is_admin() { return sec.builtin(544) }
+    v.token.sids.get_cloned(0) ?? admins
+}
+
+/// The descriptor a new object starts with.
+priv fn Dit.new_descriptor(d: Dit, v: Viewer, parent: u64, class: u32, given: Option<sec.Descriptor>) -> sec.Descriptor {
+    let r = d.sid_realm()
+    let def = d.schema.class(class)
+    let base = sec.Descriptor {}
+    if given is .Some(g) {
+        base = g.clone()
+    } else if (try sec.Descriptor.parse(def.default_sd, r)).ok() is .Some(p) {
+        base = p
+    }
+    let up: Option<sec.Descriptor> = .None
+    if d.get(parent) is .Some(p) { up = .Some(d.descriptor(p).to_owned()) }
+    let owner = d.owner_for(v)
+    sec.with_inheritance(base, up, def.guid, owner, r.domain.child(513))
+}
+
+/// Work out inherited entries again for everything below an object whose descriptor changed.
+priv fn Dit.reinherit(mut d: Dit, id: u64) fails { Fault } {
+    let todo = d.child_ids(id)
+    while (try todo.pop()).ok() is .Some(at) {
+        let o = d.edit(at)?
+        let .Some(p) = d.get(o.parent) else { continue }
+        let up = d.descriptor(p).to_owned()
+        let now = d.descriptor(o).to_owned()
+        let owner = now.owner ?? sec.system()
+        let next = sec.with_inheritance(now, .Some(up), d.schema.class(o.class).guid, owner, now.group ?? sec.system())
+        let sd = d.intern(next)
+        if sd == o.sd { continue }
+        o.sd = sd
+        d.put(move o)
+        todo.append_move(d.child_ids(at))
+    }
+}
+
+/// Create an object and return its id.
+pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64 needs { std.sys.Random } fails { Fault } {
+    let rdns = parse_dn(dn)?
+    if rdns.len() < 2 { fail fault(NAMING, 0x2099, "The name has no parent") }
+    let parent_id = d.resolve(format_dn(rdns.view_of()[1..]))?
+    let parent = d.edit(parent_id)?
+    if parent.is_deleted() { fail no_object("") }
+    // The most derived structural class decides what the object is. Others may be auxiliary.
+    let class: Option<u32> = .None
+    let extra: Vec<u32> = []
+    for m in attrs {
+        if d.schema.attr_id(m.attr) != .Some(A_OBJECT_CLASS) { continue }
+        for value in m.values {
+            let .Some(c) = d.schema.class_id(bytes_text(value)) else {
+                fail fault(NO_SUCH_ATTRIBUTE, 0x2078, "Unknown object class '${bytes_text(value)}'")
+            }
+            if d.schema.class(c).kind is .Auxiliary {
+                extra.push(c)
+                continue
+            }
+            if class is .Some(now) {
+                if d.schema.class(now).chain.contains(c) { continue }
+                if !d.schema.class(c).chain.contains(now) {
+                    fail fault(OBJECT_CLASS, 0x2076, "The object classes do not form one chain")
+                }
+            }
+            class = .Some(c)
+        }
+    }
+    let .Some(cls) = class else { fail fault(OBJECT_CLASS, 0x2077, "'objectClass' is required") }
+    let def: ClassDef = d.schema.class(cls).to_owned()
+    if def.kind is .Abstract { fail fault(OBJECT_CLASS, 0x2076, "Class '${def.name}' is abstract") }
+    if def.system_only && !v.token.is_system { fail fault(UNWILLING, 0x2084, "Only the system creates '${def.name}' objects") }
+    if !d.may_contain_class(parent, cls) && !v.token.is_system {
+        fail fault(NAMING, 0x2099, "A '${def.name}' cannot be created under a '${d.class_name(parent)}'")
+    }
+    let is_computer = d.schema.is_a(cls, "computer")
+    let by_quota = false
+    if !v.may(d, parent, sec.CREATE_CHILD, [def.guid]) {
+        // Ordinary users may create a few computers when the domain allows it.
+        if is_computer { by_quota = d.within_machine_quota(v) }
+        if !by_quota { fail denied("you may not create a '${def.name}' here") }
+    }
+    let rdn = rdns.get_cloned(0) ?? Rdn { attr: "", value: "" }
+    let .Some(want_rdn) = d.schema.attr_id(def.rdn_attr) else { fail fault(OTHER, 0x20e7, "The class has no naming attribute") }
+    if d.schema.attr_id(rdn.attr) != .Some(want_rdn) {
+        fail fault(NAMING, 0x2099, "A '${def.name}' is named by '${def.rdn_attr}'")
+    }
+    if d.child_named(parent_id, rdn.value).is_some() { fail fault(ALREADY_EXISTS, 0x2071, "An object with this name exists") }
+
+    let guid_raw = random(16)?
+    guid_raw[7] = (guid_raw[7] & 0x0f) | 0x40
+    guid_raw[8] = (guid_raw[8] & 0x3f) | 0x80
+    let o = Obj {
+        id: d.take_id(), parent: parent_id, class: cls, rdn_attr: want_rdn, rdn: rdn.value.clone(),
+        guid: sec.Guid.from_bytes(guid_raw) ?? sec.Guid { b: [0; 16] },
+    }
+    // objectClass lists the whole chain, top first, then auxiliary classes.
+    let names: Vec<Vec<u8>> = []
+    let chain = def.chain.clone()
+    chain.reverse()
+    for c in chain { names.push(text_bytes(d.schema.class(c).name)) }
+    for c in extra { names.push(text_bytes(d.schema.class(c).name)) }
+    d.set(mut o, A_OBJECT_CLASS, move names)
+    d.set_int(mut o, A_INSTANCE_TYPE, 4)
+    d.set_text(mut o, A_WHEN_CREATED, format_time(d.now))
+    d.set_int(mut o, A_USN_CREATED, (d.usn + 1).to_i64())
+    if d.category_of(cls) is .Some(cat) { d.set_one(mut o, A_OBJECT_CATEGORY, id_bytes(cat)) }
+
+    let given: Option<sec.Descriptor> = .None
+    let password: Option<str> = .None
+    let uac: Option<i64> = .None
+    for m in attrs {
+        let .Some(a) = d.schema.attr_id(m.attr) else { fail fault(NO_SUCH_ATTRIBUTE, 0x57, "Unknown attribute '${m.attr}'") }
+        if m.values.len() == 0 { fail fault(CONSTRAINT, 0x57, "'${m.attr}' has no value") }
+        if a == A_OBJECT_CLASS || a == A_DISTINGUISHED_NAME || a == A_INSTANCE_TYPE || a == A_OBJECT_CATEGORY { continue }
+        if a == want_rdn || a == A_NAME {
+            if fold(bytes_text(m.values[0])) != fold(rdn.value) { fail fault(NAMING, 0x2099, "'${m.attr}' differs from the name") }
+            continue
+        }
+        if a == A_NT_SECURITY_DESCRIPTOR {
+            given = .Some(sec.Descriptor.from_bytes(m.values[0]) catch { _ => fail fault(INVALID_SYNTAX, 0x53a, "The security descriptor is not valid") })
+            continue
+        }
+        if a == A_UNICODE_PWD || a == A_USER_PASSWORD {
+            password = .Some(d.password_from(a, m.values, how)?)
+            continue
+        }
+        let ad = d.schema.attr(a)
+        if a == A_USER_ACCOUNT_CONTROL {
+            uac = parse_i64(m.values[0])
+            continue
+        }
+        if (is_server_owned(a) || ad.system_only || ad.is_constructed() || ad.is_back_link()) && !v.token.is_system {
+            fail fault(CONSTRAINT, 0x209a, "Only the system sets '${ad.name}'")
+        }
+        if ad.single && m.values.len() > 1 { fail fault(CONSTRAINT, 0x2081, "'${ad.name}' takes one value") }
+        let values: Vec<Vec<u8>> = []
+        for x in m.values {
+            let stored = d.store_value(a, x)?
+            if values.any({ y => match_key(ad.syntax, y) == match_key(ad.syntax, stored) }) { fail fault(VALUE_EXISTS, 0x2083, "'${ad.name}' repeats a value") }
+            values.push(move stored)
+        }
+        d.set(mut o, a, move values)
+    }
+
+    let is_user = d.schema.is_a(cls, "user")
+    let is_group = d.schema.is_a(cls, "group")
+    if is_user || is_group {
+        if !o.has(A_SAM_ACCOUNT_NAME) {
+            // Active Directory makes up a name. The object's own name is more useful when it fits.
+            let auto: str = if is_computer { "${std.text.upper(rdn.value)}$$" } else { rdn.value.clone() }
+            if (try check_sam_name(auto)).is_err() || d.lookup(A_SAM_ACCOUNT_NAME, text_bytes(auto)).len() > 0 {
+                auto = "$$${std.enc.hex_str_in(random(6)?, .Upper)}"
+            }
+            d.set_text(mut o, A_SAM_ACCOUNT_NAME, auto)
+        }
+        check_sam_name(o.text(A_SAM_ACCOUNT_NAME))?
+        if !o.has(A_OBJECT_SID) {
+            let rid = d.take_rid()?
+            d.set_one(mut o, A_OBJECT_SID, d.sid_realm().domain.child(rid).b.clone())
+        }
+    }
+    if is_group {
+        if !o.has(A_GROUP_TYPE) { d.set_int(mut o, A_GROUP_TYPE, GROUP_SECURITY | GROUP_GLOBAL) }
+        d.check_group(o)?
+        if d.sam_type(o) is .Some(t) { d.set_int(mut o, A_SAM_ACCOUNT_TYPE, t) }
+    }
+    if is_user {
+        if by_quota {
+            if o.has(A_MSDS_ALLOWED_TO_DELEGATE_TO) { fail denied("delegation") }
+            if v.token.sids.get_cloned(0) is .Some(s) { d.set_one(mut o, A_MSDS_CREATOR_SID, s.b.clone()) }
+        }
+        if password is .Some(p) {
+            // The salt depends on the kind of account, so settle that first.
+            d.set_int(mut o, A_USER_ACCOUNT_CONTROL, uac ?? (if is_computer { UAC_WORKSTATION } else { UAC_NORMAL }))
+            d.check_password(o, p, .Reset)?
+            d.set_password(mut o, p, how.legacy)?
+        }
+        let start = uac ?? (if is_computer { UAC_WORKSTATION | UAC_DISABLED | UAC_NO_PASSWORD } else { UAC_NORMAL | UAC_DISABLED | UAC_NO_PASSWORD })
+        if by_quota { start = UAC_WORKSTATION | (start & UAC_DISABLED) }
+        d.apply_uac(v, mut o, 0, start)?
+        for pair in [(A_PWD_LAST_SET, 0i64), (A_ACCOUNT_EXPIRES, NEVER), (A_BAD_PWD_COUNT, 0), (A_BAD_PASSWORD_TIME, 0),
+            (A_LAST_LOGON, 0), (A_LAST_LOGOFF, 0), (A_LOGON_COUNT, 0), (A_CODE_PAGE, 0), (A_COUNTRY_CODE, 0)] {
+            if !o.has(pair.0) { d.set_int(mut o, pair.0, pair.1) }
+        }
+        if o.int(A_PWD_LAST_SET) == .Some(-1) { d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now)) }
+    }
+    if given.is_some() && !v.token.is_system && !v.is_admin() {
+        // Only privileged callers may name another owner.
+        if given is .Some(g) {
+            let mine = g.clone()
+            if mine.owner is .Some(s) { if !v.token.has(s) { mine.owner = .None } }
+            given = .Some(mine)
+        }
+    }
+    let sd = d.new_descriptor(v, parent_id, cls, given)
+    if by_quota { sd.owner = .Some(d.sid_realm().domain.child(512)) }
+    o.sd = d.intern(sd)
+    d.touch(mut o)
+    d.check_unique(o)?
+    // The system builds the schema itself, before everything it needs exists.
+    if !v.token.is_system { d.check_schema(o)? }
+    d.check_special(o)?
+    let id = o.id
+    d.put(move o)
+    id
+}
+
+/// Whether a user who has no rights here may still create a computer (ms-DS-MachineAccountQuota).
+priv fn Dit.within_machine_quota(d: Dit, v: Viewer) -> bool {
+    if v.is_anonymous() { return false }
+    let .Some(dom) = d.get(d.heads.domain) else { return false }
+    let quota = dom.int(A_MSDS_MACHINE_ACCOUNT_QUOTA) ?? 0
+    let .Some(me) = v.token.sids.get_cloned(0) else { return false }
+    let used: i64 = 0
+    for id in d.lookup(A_MSDS_CREATOR_SID, me.b) { if d.get(id) is .Some(o) { if !o.is_deleted() { used += 1 } } }
+    if !d.is_indexed(A_MSDS_CREATOR_SID) {
+        for id in d.all_ids() {
+            if d.get(id) is .Some(o) { if o.first(A_MSDS_CREATOR_SID) == .Some(me.b.clone()) && !o.is_deleted() { used += 1 } }
+        }
+    }
+    used < quota
+}
+
+pub fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Fault } {
+    std.sys.Random.bytes(n) catch { _ => fail fault(UNAVAILABLE, 0x1f, "The system has no random bytes") }
+}
+
+/// The clear password in unicodePwd (quoted UTF-16LE) or userPassword.
+priv fn Dit.password_from(d: Dit, attr: u32, values: Vec<Vec<u8>>, how: How) -> str fails { Fault } {
+    if !how.is_private { fail fault(UNWILLING, 0x1f, "Passwords need an encrypted connection") }
+    if values.len() != 1 { fail fault(CONSTRAINT, 0x57, "Give one password") }
+    let b = values.get_cloned(0) ?? []
+    if attr == A_USER_PASSWORD {
+        // The ninth character of dSHeuristics turns this attribute into a password.
+        if d.heuristic(9) != '1' { fail fault(UNWILLING, 0x57, "userPassword is not a password here. Use unicodePwd") }
+        return std.text.from_utf8_slice(b) catch { _ => fail fault(CONSTRAINT, 0x57, "The password is not UTF-8") }
+    }
+    let bad = fault(UNWILLING, 0x57, "unicodePwd must be the password in quotes, in UTF-16LE")
+    if b.len() < 4 || b.len() % 2 != 0 { fail bad }
+    let units: Vec<u16> = []
+    for i in 0..b.len() / 2 { units.push(sec.le16(b, i * 2)) }
+    if units[0] != 0x22 || units[units.len() - 1] != 0x22 { fail bad }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i + 1 < units.len() {
+        let u = units[i].to_u32()
+        i += 1
+        if u >= 0xd800 && u < 0xdc00 && i + 1 < units.len() {
+            let low = units[i].to_u32()
+            i += 1
+            if low < 0xdc00 || low > 0xdfff { fail bad }
+            let _ = out.push_scalar(0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00))
+        } else {
+            let _ = out.push_scalar(u)
+        }
+    }
+    out.to_str() catch { _ => fail bad }
+}
+
+/// Which members a group scope allows (MS-SAMR section 3.1.1.8.9 and MS-ADTS section 3.1.1.5.3.2).
+priv fn Dit.check_group(d: Dit, o: Obj) fails { Fault } {
+    let t = o.int(A_GROUP_TYPE) ?? 0
+    let scope = t & (GROUP_GLOBAL | GROUP_LOCAL | GROUP_UNIVERSAL)
+    if scope == 0 || scope & (scope - 1) != 0 { fail fault(UNWILLING, 0x2141, "groupType must name one scope") }
+    for m in o.values(A_MEMBER) {
+        let .Some(who) = d.get(value_id(m)) else { continue }
+        if who.id == o.id { fail fault(UNWILLING, 0x56b, "A group cannot be its own member") }
+        if !d.is_a(who, "group") { continue }
+        let ws = (who.int(A_GROUP_TYPE) ?? 0) & (GROUP_GLOBAL | GROUP_LOCAL | GROUP_UNIVERSAL)
+        if scope == GROUP_GLOBAL && ws != GROUP_GLOBAL { fail fault(UNWILLING, 0x2144, "A global group can hold only global groups") }
+        if scope == GROUP_UNIVERSAL && ws == GROUP_LOCAL { fail fault(UNWILLING, 0x2146, "A universal group cannot hold domain local groups") }
+    }
+    for b in d.backs(o.id) {
+        if b.attr != A_MEMBER { continue }
+        let .Some(g) = d.get(b.source) else { continue }
+        let gs = (g.int(A_GROUP_TYPE) ?? 0) & (GROUP_GLOBAL | GROUP_LOCAL | GROUP_UNIVERSAL)
+        if gs == GROUP_GLOBAL && scope != GROUP_GLOBAL { fail fault(UNWILLING, 0x2144, "This group is in a global group, so it must stay global") }
+        if gs == GROUP_UNIVERSAL && scope == GROUP_LOCAL { fail fault(UNWILLING, 0x2146, "This group is in a universal group, so it cannot become domain local") }
+    }
+}
+
+/// Rules for particular attributes, checked on the finished object.
+priv fn Dit.check_special(d: Dit, o: Obj) fails { Fault } {
+    if o.has(A_DS_HEURISTICS) {
+        // Every tenth character must be the count of tens so far (MS-ADTS section 6.1.1.2.4.1.2).
+        let s = o.text(A_DS_HEURISTICS)
+        for i in 1..s.len() / 10 + 1 {
+            if s.byte(i * 10 - 1).to_u64() != 48 + i % 10 {
+                fail fault(CONSTRAINT, 0x57, "Character ${i * 10} of dSHeuristics must be ${i % 10}")
+            }
+        }
+    }
+    if o.id == d.heads.domain {
+        let length = o.int(A_MIN_PWD_LENGTH) ?? 0
+        let history = o.int(A_PWD_HISTORY_LENGTH) ?? 0
+        if length < 0 || length > 255 || history < 0 || history > 1024 { fail fault(CONSTRAINT, 0x57, "The password policy is out of range") }
+        let window = age(o, A_LOCK_OUT_OBSERVATION_WINDOW)
+        let lasts = age(o, A_LOCKOUT_DURATION)
+        if lasts != 0 && lasts < window { fail fault(CONSTRAINT, 0x57, "The lockout duration cannot be shorter than its observation window") }
+    }
+    if d.is_a(o, "msDS-PasswordSettings") {
+        for v in o.values(A_MSDS_PSO_APPLIES_TO) {
+            let .Some(t) = d.get(value_id(v)) else { continue }
+            let global = (t.int(A_GROUP_TYPE) ?? 0) & GROUP_GLOBAL != 0 && is_security_group(t)
+            if !(d.is_a(t, "user") || (d.is_a(t, "group") && global)) {
+                fail fault(CONSTRAINT, 0x57, "A password settings object applies to users and global security groups")
+            }
+        }
+    }
+}
+
+/// Change an object's attributes.
+pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) fails { Fault } {
+    let o = d.edit(id)?
+    let before = o.clone()
+    if o.is_deleted() {
+        if !how.show_deleted { fail no_object("") }
+        return d.reanimate(v, move o, mods)?
+    }
+    let old_uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    let sd_changed = false
+    let n: u64 = 0
+    while n < mods.len() {
+        let m: Mod = mods[n].clone()
+        n += 1
+        let base = m.attr.split(";")[0].clone()
+        let .Some(a) = d.schema.attr_id(base) else { fail fault(NO_SUCH_ATTRIBUTE, 0x57, "Unknown attribute '${m.attr}'") }
+        let ad: AttrDef = d.schema.attr(a).to_owned()
+        if a == A_NT_SECURITY_DESCRIPTOR {
+            d.change_descriptor(v, mut o, m, how)?
+            sd_changed = true
+            continue
+        }
+        if a == A_UNICODE_PWD || (a == A_USER_PASSWORD && d.heuristic(9) == '1') {
+            // Delete old plus add new is a change by the user. A replace is a reset.
+            if m.kind is .Replace {
+                if !v.may(d, before, sec.CONTROL_ACCESS, [guid_of(R_RESET_PASSWORD)]) { fail denied("you may not reset this password") }
+                let p = d.password_from(a, m.values, how)?
+                d.check_password(o, p, .Reset)?
+                d.set_password(mut o, p, how.legacy)?
+                continue
+            }
+            if n >= mods.len() { fail fault(UNWILLING, 0x57, "A password change needs the old and new passwords") }
+            let other: Mod = mods[n].clone()
+            n += 1
+            if d.schema.attr_id(other.attr) != .Some(a) || other.kind == m.kind || other.kind is .Replace {
+                fail fault(UNWILLING, 0x57, "A password change needs the old and new passwords")
+            }
+            let old_values = if m.kind is .Delete { m.values.clone() } else { other.values.clone() }
+            let new_values = if m.kind is .Delete { other.values.clone() } else { m.values.clone() }
+            if !v.may(d, before, sec.CONTROL_ACCESS, [guid_of(R_CHANGE_PASSWORD)]) { fail denied("you may not change this password") }
+            let old = d.password_from(a, old_values, how)?
+            let new = d.password_from(a, new_values, how)?
+            d.change_password(mut o, old, new, how.legacy)?
+            continue
+        }
+        d.check_write(v, before, a, m)?
+        if a == A_OBJECT_CLASS {
+            d.change_classes(mut o, m)?
+            continue
+        }
+        if a == o.rdn_attr || a == A_NAME { fail fault(NOT_ON_RDN, 0x20b1, "Use a rename to change the name") }
+        if (is_server_owned(a) || ad.system_only) && !v.token.is_system {
+            fail fault(CONSTRAINT, 0x209a, "Only the system sets '${ad.name}'")
+        }
+        if ad.is_constructed() || ad.is_back_link() { fail fault(CONSTRAINT, 0x209a, "'${ad.name}' cannot be written") }
+        d.apply(mut o, a, ad, m, how)?
+    }
+    let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+    if uac != old_uac { d.apply_uac(v, mut o, old_uac, uac)? }
+    d.after_modify(v, before, mut o)?
+    d.touch(mut o)
+    d.check_unique(o)?
+    d.check_schema(o)?
+    d.check_special(o)?
+    d.put(move o)
+    if sd_changed { d.reinherit(id)? }
+}
+
+/// A user changes their own password: the old one must be right and every rule applies.
+pub fn Dit.change_password(d: Dit, mut o: Obj, old: str, new: str, legacy: Legacy) fails { Fault } {
+    if d.is_locked(o) { fail fault(CONSTRAINT, 0x775, "The account is locked") }
+    if !o.password_is(old) { fail fault(CONSTRAINT, 0x56, "The old password is wrong") }
+    d.check_password(o, new, .Change)?
+    d.set_password(mut o, new, legacy)?
+}
+
+/// Write access to one attribute, including the writes a caller may make about itself.
+priv fn Dit.check_write(d: Dit, v: Viewer, o: Obj, a: u32, m: Mod) fails { Fault } {
+    if v.token.is_system { return }
+    let ad = d.schema.attr(a)
+    if a == A_MSDS_ALLOWED_TO_DELEGATE_TO && !v.is_admin() { fail denied("only an administrator may set up delegation") }
+    if v.may(d, o, sec.WRITE_PROPERTY, attr_chain(ad)) { return }
+    if a == A_MEMBER && !(m.kind is .Replace) && m.values.len() == 1 && v.account != 0 {
+        if v.may(d, o, sec.VALIDATED_WRITE, [guid_of(W_SELF_MEMBERSHIP)]) {
+            if (try d.resolve(bytes_text(m.values[0]))).ok() == .Some(v.account) { return }
+        }
+    }
+    let host = fold(o.text(A_SAM_ACCOUNT_NAME)).replace("$$", "")
+    let full = "$host.${d.dns_domain()}"
+    if a == A_DNS_HOST_NAME && v.may(d, o, sec.VALIDATED_WRITE, [guid_of(W_DNS_NAME)]) {
+        if m.values.len() == 0 || fold(bytes_text(m.values[0])) == full { return }
+    }
+    if a == A_SERVICE_PRINCIPAL_NAME && v.may(d, o, sec.VALIDATED_WRITE, [guid_of(W_SPN)]) {
+        let fine = true
+        for x in m.values {
+            let parts = fold(bytes_text(x)).split("/")
+            if parts.len() < 2 || parts.len() > 3 { fine = false; continue }
+            let name = parts[1].split(":")[0].clone()
+            if name != host && name != full && name != fold(o.text(A_DNS_HOST_NAME)) { fine = false }
+        }
+        if fine { return }
+    }
+    fail denied("you may not write '${ad.name}'")
+}
+
+/// Apply one modification to stored values (RFC 4511 section 4.6).
+priv fn Dit.apply(d: Dit, mut o: Obj, a: u32, ad: AttrDef, m: Mod, how: How) fails { Fault } {
+    let have = o.values(a)
+    let given: Vec<Vec<u8>> = []
+    for x in m.values {
+        let s: Vec<u8> = if m.kind is .Delete && !ad.syntax.is_name() { x.clone() } else { d.store_value(a, x)? }
+        given.push(move s)
+    }
+    match m.kind {
+        .Replace => have = move given
+        .Add => {
+            if given.len() == 0 { fail fault(CONSTRAINT, 0x57, "'${ad.name}' has no value to add") }
+            for x in given {
+                let k = match_key(ad.syntax, x)
+                if have.any({ y => match_key(ad.syntax, y) == k }) {
+                    if how.permissive { continue }
+                    fail fault(VALUE_EXISTS, if a == A_MEMBER { 0x562 } else { 0x2083 }, "'${ad.name}' already has this value")
+                }
+                have.push(x.clone())
+            }
+        }
+        .Delete => {
+            if have.len() == 0 && !how.permissive { fail fault(NO_SUCH_ATTRIBUTE, 0x2080, "'${ad.name}' has no value to remove") }
+            if given.len() == 0 { have = [] }
+            for x in given {
+                let k = match_key(ad.syntax, x)
+                let size = have.len()
+                have.retain({ y => match_key(ad.syntax, y) != k })
+                if have.len() == size && !how.permissive {
+                    fail fault(NO_SUCH_ATTRIBUTE, if a == A_MEMBER { 0x561 } else { 0x2080 }, "'${ad.name}' does not have this value")
+                }
+            }
+        }
+    }
+    if ad.single && have.len() > 1 { fail fault(CONSTRAINT, 0x2081, "'${ad.name}' takes one value") }
+    d.set(mut o, a, move have)
+}
+
+/// Auxiliary classes can come and go. The structural class cannot.
+priv fn Dit.change_classes(d: Dit, mut o: Obj, m: Mod) fails { Fault } {
+    let have = o.values(A_OBJECT_CLASS)
+    let fixed: Vec<str> = d.schema.class(o.class).chain.map({ c => fold(d.schema.class(c).name) })
+    if m.kind is .Replace {
+        let next: Vec<Vec<u8>> = []
+        for x in have { if fixed.contains(fold(bytes_text(x))) { next.push(x.clone()) } }
+        have = move next
+    }
+    for x in m.values {
+        let name = fold(bytes_text(x))
+        let .Some(c) = d.schema.class_id(name) else { fail fault(NO_SUCH_ATTRIBUTE, 0x2078, "Unknown object class '$name'") }
+        if fixed.contains(name) {
+            if m.kind is .Delete { fail fault(OBJECT_CLASS, 0x2076, "The structural class cannot be removed") }
+            continue
+        }
+        if !(d.schema.class(c).kind is .Auxiliary) { fail fault(OBJECT_CLASS, 0x2076, "Only auxiliary classes can be added") }
+        if m.kind is .Delete {
+            have.retain({ y => fold(bytes_text(y)) != name })
+        } else if !have.any({ y => fold(bytes_text(y)) == name }) {
+            have.push(text_bytes(d.schema.class(c).name))
+        }
+    }
+    d.set(mut o, A_OBJECT_CLASS, move have)
+}
+
+/// Consequences of particular changes.
+priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fault } {
+    let set_at = o.int(A_PWD_LAST_SET)
+    if set_at != before.int(A_PWD_LAST_SET) && set_at is .Some(t) {
+        // Clients may write 0 (must change) or -1 (now).
+        if t == -1 { d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now)) }
+        if t != -1 && t != 0 && t != filetime(d.now) && !v.token.is_system { fail fault(UNWILLING, 0x57, "pwdLastSet takes only 0 or -1") }
+    }
+    let locked = o.int(A_LOCKOUT_TIME)
+    if locked != before.int(A_LOCKOUT_TIME) && !v.token.is_system {
+        if (locked ?? 0) != 0 { fail fault(UNWILLING, 0x57, "lockoutTime can only be set to 0") }
+        d.set_int(mut o, A_BAD_PWD_COUNT, 0)
+    }
+    if o.text(A_SAM_ACCOUNT_NAME) != before.text(A_SAM_ACCOUNT_NAME) { check_sam_name(o.text(A_SAM_ACCOUNT_NAME))? }
+    if d.is_a(o, "group") {
+        let t = o.int(A_GROUP_TYPE) ?? 0
+        let was = before.int(A_GROUP_TYPE) ?? 0
+        if t != was {
+            if was & GROUP_BUILTIN != 0 && !v.token.is_system { fail fault(UNWILLING, 0x2141, "A built-in group cannot change type") }
+            if t & GROUP_BUILTIN != was & GROUP_BUILTIN { fail fault(UNWILLING, 0x2141, "The built-in bit cannot change") }
+            // Global to domain local and back must go through universal.
+            if (was & GROUP_GLOBAL != 0 && t & GROUP_LOCAL != 0) || (was & GROUP_LOCAL != 0 && t & GROUP_GLOBAL != 0) {
+                fail fault(UNWILLING, 0x2141, "Change the group to universal first")
+            }
+            if d.sam_type(o) is .Some(k) { d.set_int(mut o, A_SAM_ACCOUNT_TYPE, k) }
+        }
+        d.check_group(o)?
+    }
+    let primary = o.int(A_PRIMARY_GROUP_ID)
+    if primary != before.int(A_PRIMARY_GROUP_ID) && !v.token.is_system {
+        // The account must already be a member of its new primary group.
+        let ok = false
+        if o.sid() is .Some(s) {
+            if d.by_sid(s.domain().child((primary ?? 0).to_u32())) is .Some(g) {
+                for b in d.backs(o.id) { if b.attr == A_MEMBER && b.source == g { ok = true } }
+            }
+        }
+        let kind_changed = o.int(A_USER_ACCOUNT_CONTROL) != before.int(A_USER_ACCOUNT_CONTROL)
+        if !ok && !kind_changed { fail fault(UNWILLING, 0x528, "The account is not a member of that group") }
+    }
+}
+
+priv fn Dit.change_descriptor(mut d: Dit, v: Viewer, mut o: Obj, m: Mod, how: How) fails { Fault } {
+    if !(m.kind is .Replace) || m.values.len() != 1 { fail fault(UNWILLING, 0x57, "Replace the security descriptor as a whole") }
+    let new = sec.Descriptor.from_bytes(m.values[0]) catch { _ => fail fault(INVALID_SYNTAX, 0x53a, "The security descriptor is not valid") }
+    let now: sec.Descriptor = d.descriptor(o).to_owned()
+    let flags = how.sd_flags ?? 0
+    if flags & 15 == 0 {
+        // Without the control, whatever parts are present are written.
+        flags = (if new.owner.is_some() { 1 } else { 0 }) | (if new.group.is_some() { 2 } else { 0 })
+            | (if new.dacl.is_some() { 4 } else { 0 }) | (if new.sacl.is_some() { 8 } else { 0 })
+    }
+    if flags & 3 != 0 {
+        if !v.may(d, o, sec.WRITE_OWNER, []) { fail denied("you may not change the owner") }
+        if flags & 1 != 0 && new.owner is .Some(s) {
+            if !v.is_admin() && !v.token.has(s) { fail fault(CONSTRAINT, 0x51b, "You may only make yourself the owner") }
+            now.owner = .Some(s.clone())
+        }
+        if flags & 2 != 0 && new.group is .Some(s) { now.group = .Some(s.clone()) }
+    }
+    if flags & 4 != 0 {
+        if !v.may(d, o, sec.WRITE_DACL, []) { fail denied("you may not change permissions") }
+        now.dacl = new.dacl.clone()
+        now.control = (now.control & ~sec.DACL_PROTECTED) | (new.control & sec.DACL_PROTECTED)
+    }
+    if flags & 8 != 0 {
+        if !v.is_admin() { fail denied("you may not change auditing") }
+        now.sacl = new.sacl.clone()
+        now.control = (now.control & ~sec.SACL_PROTECTED) | (new.control & sec.SACL_PROTECTED)
+    }
+    let up: Option<sec.Descriptor> = .None
+    if d.get(o.parent) is .Some(p) { up = .Some(d.descriptor(p).to_owned()) }
+    let owner = now.owner ?? sec.system()
+    let group = now.group ?? sec.system()
+    let next = sec.with_inheritance(now, up, d.schema.class(o.class).guid, owner, group)
+    o.sd = d.intern(next)
+}
+
+/// Whether deletion is refused for an object the directory needs.
+priv fn is_protected(o: Obj) -> bool {
+    o.flag(A_IS_CRITICAL_SYSTEM_OBJECT) || (o.int(A_SYSTEM_FLAGS) ?? 0) & 0x8000_0000 != 0 || o.nc_dn.len() > 0
+}
+
+/// Delete an object, and with the tree-delete control everything below it.
+pub fn Dit.delete(mut d: Dit, v: Viewer, id: u64, how: How) fails { Fault } {
+    let o = d.edit(id)?
+    if o.is_deleted() {
+        // Deleting a deleted object recycles it early.
+        if !how.show_deleted { fail no_object("") }
+        if !v.is_admin() { fail denied("only an administrator may recycle an object") }
+        d.recycle(move o)
+        return
+    }
+    let .Some(parent) = d.get(o.parent) else { fail fault(UNWILLING, 0x2015, "A naming context cannot be deleted") }
+    let kids = d.child_ids(id)
+    if kids.len() > 0 && !how.tree_delete { fail fault(NOT_ON_NON_LEAF, 0x2015, "The object has children") }
+    let class = d.schema.class(o.class).guid
+    if how.tree_delete && kids.len() > 0 {
+        if !v.may(d, o, sec.DELETE_TREE, []) { fail denied("you may not delete this tree") }
+    } else if !v.may(d, o, sec.DELETE, []) && !v.may(d, parent, sec.DELETE_CHILD, [class]) {
+        fail denied("you may not delete this object")
+    }
+    // Children first, so that a refusal below stops the whole operation.
+    let order: Vec<u64> = []
+    let todo: Vec<u64> = [id]
+    while (try todo.pop()).ok() is .Some(at) {
+        order.push(at)
+        todo.append_move(d.child_ids(at))
+    }
+    order.reverse()
+    for at in order {
+        let x = d.edit(at)?
+        if is_protected(x) && !v.token.is_system { fail fault(UNWILLING, 0x2015, "${d.dn(at)} is a critical system object") }
+        d.bury(move x)?
+    }
+}
+
+/// Whether the Recycle Bin feature is on.
+pub fn Dit.recycle_bin(d: Dit) -> bool {
+    let .Some(parts) = d.child_named(d.heads.config, "Partitions") else { return false }
+    let .Some(o) = d.get(parts) else { return false }
+    for v in o.values(A_MSDS_ENABLED_FEATURE) {
+        if d.get(value_id(v)) is .Some(f) { if f.rdn == "Recycle Bin Feature" { return true } }
+    }
+    false
+}
+
+/// Attributes a tombstone keeps when there is no Recycle Bin (MS-ADTS section 3.1.1.5.5.1.1).
+priv fn kept_on_tombstone(a: u32, def: AttrDef) -> bool {
+    match a {
+        A_OBJECT_CLASS | A_OBJECT_SID | A_SID_HISTORY | A_SAM_ACCOUNT_NAME | A_INSTANCE_TYPE | A_WHEN_CREATED => true
+        A_WHEN_CHANGED | A_USN_CREATED | A_USN_CHANGED | A_IS_DELETED | A_LAST_KNOWN_PARENT => true
+        A_MSDS_LAST_KNOWN_RDN | A_USER_ACCOUNT_CONTROL | A_GROUP_TYPE | A_SYSTEM_FLAGS | A_DNS_HOST_NAME => true
+        A_MSDS_CREATOR_SID | A_NC_NAME | A_FLAT_NAME | A_TRUST_PARTNER | A_NETBIOS_NAME | A_DNS_ROOT => true
+        _ => def.search_flags & SF_PRESERVE != 0
+    }
+}
+
+priv const DELETED_OBJECTS: [u8; 16] = [0x18, 0xe2, 0xea, 0x80, 0x68, 0x4f, 0x11, 0xd2, 0xb9, 0xaa, 0x00, 0xc0, 0x4f, 0x79, 0xf8, 0x05]
+
+/// Turn an object into a tombstone in the Deleted Objects container.
+priv fn Dit.bury(mut d: Dit, move o: Obj) fails { Fault } {
+    let bin = d.recycle_bin()
+    let old_parent = o.parent
+    let nc = d.nc_of(o.id)
+    if d.well_known(nc, DELETED_OBJECTS) is .Some(bin_id) { o.parent = bin_id }
+    // Links to a deleted object disappear. With the Recycle Bin they would come back on restore,
+    // which needs deactivated links, so membership has to be restored by hand for now.
+    for b in d.backs(o.id) {
+        if b.source == o.id { continue }
+        let holder = d.edit(b.source)?
+        let keep = holder.values(b.attr)
+        keep.retain({ x => value_id(x) != o.id })
+        d.set(mut holder, b.attr, move keep)
+        d.touch(mut holder)
+        d.put(move holder)
+    }
+    if !bin { d.strip(mut o) }
+    d.set_text(mut o, A_IS_DELETED, "TRUE")
+    d.set_one(mut o, A_LAST_KNOWN_PARENT, id_bytes(old_parent))
+    d.set_text(mut o, A_MSDS_LAST_KNOWN_RDN, o.rdn)
+    o.rdn = "${o.rdn}\nDEL:${o.guid.text()}"
+    d.touch(mut o)
+    d.put(move o)
+}
+
+priv fn Dit.strip(d: Dit, mut o: Obj) {
+    let drop: Vec<u32> = []
+    for a in o.attrs { if a.values.len() > 0 && !kept_on_tombstone(a.id, d.schema.attr(a.id)) { drop.push(a.id) } }
+    for a in drop { d.set(mut o, a, []) }
+}
+
+priv fn Dit.recycle(mut d: Dit, move o: Obj) {
+    d.strip(mut o)
+    d.set_text(mut o, A_IS_RECYCLED, "TRUE")
+    d.touch(mut o)
+    d.put(move o)
+}
+
+/// Restore a deleted object: the client removes isDeleted and writes a new distinguishedName
+/// (MS-ADTS section 3.1.1.5.3.7).
+priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails { Fault } {
+    let undelete = false
+    let dn: str = ""
+    for m in mods {
+        let .Some(a) = d.schema.attr_id(m.attr) else { fail fault(NO_SUCH_ATTRIBUTE, 0x57, "Unknown attribute '${m.attr}'") }
+        if a == A_IS_DELETED && m.kind is .Delete { undelete = true }
+        if a == A_DISTINGUISHED_NAME && m.kind is .Replace && m.values.len() == 1 { dn = bytes_text(m.values[0]) }
+    }
+    if !undelete || dn.len() == 0 { fail fault(UNWILLING, 0x2077, "A deleted object can only be restored") }
+    if o.flag(A_IS_RECYCLED) { fail fault(UNWILLING, 0x2077, "The object has been recycled") }
+    let .Some(head) = d.get(d.nc_of(o.id)) else { fail no_object("") }
+    if !v.may(d, head, sec.CONTROL_ACCESS, [guid_of(R_REANIMATE)]) { fail denied("you may not restore deleted objects") }
+    let rdns = parse_dn(dn)?
+    let rdn = rdns.get_cloned(0) ?? Rdn { attr: "", value: "" }
+    let parent = d.resolve(format_dn(rdns.view_of()[1..]))?
+    if d.child_named(parent, rdn.value).is_some() { fail fault(ALREADY_EXISTS, 0x2071, "An object with this name exists") }
+    let .Some(p) = d.get(parent) else { fail no_object("") }
+    if !v.may(d, p, sec.CREATE_CHILD, [d.schema.class(o.class).guid]) { fail denied("you may not create objects there") }
+    o.parent = parent
+    o.rdn = rdn.value.clone()
+    d.set(mut o, A_IS_DELETED, [])
+    d.set(mut o, A_LAST_KNOWN_PARENT, [])
+    if d.category_of(o.class) is .Some(cat) { d.set_one(mut o, A_OBJECT_CATEGORY, id_bytes(cat)) }
+    if d.is_a(o, "user") && !o.has(A_PRIMARY_GROUP_ID) {
+        let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? UAC_NORMAL
+        // Without its keys the account has no password, so it comes back disabled.
+        if o.generations().len() == 0 { uac = uac | UAC_DISABLED | UAC_NO_PASSWORD }
+        d.apply_uac(Viewer.system(), mut o, 0, uac)?
+    }
+    d.touch(mut o)
+    d.check_unique(o)?
+    d.put(move o)
+}
+
+/// Rename an object, move it, or both.
+pub fn Dit.rename(mut d: Dit, v: Viewer, id: u64, new_rdn: str, new_parent: Option<str>, how: How) fails { Fault } {
+    let _ = how
+    let o = d.edit(id)?
+    if o.is_deleted() { fail no_object("") }
+    if o.parent == 0 { fail fault(UNWILLING, 0x2015, "A naming context cannot be renamed") }
+    let rdns = parse_dn(new_rdn)?
+    if rdns.len() != 1 { fail fault(INVALID_DN, 0x2081, "The new name must be one component") }
+    let rdn = rdns.get_cloned(0) ?? Rdn { attr: "", value: "" }
+    if d.schema.attr_id(rdn.attr) != .Some(o.rdn_attr) { fail fault(NAMING, 0x2099, "The naming attribute cannot change") }
+    let flags = o.int(A_SYSTEM_FLAGS) ?? 0
+    let to = o.parent
+    if new_parent is .Some(p) { to = d.resolve(p)? }
+    let class = d.schema.class(o.class).guid
+    let moving = to != o.parent
+    if (moving && flags & 0x0400_0000 != 0) || (rdn.value != o.rdn && flags & 0x0800_0000 != 0) {
+        fail fault(UNWILLING, 0x2015, "The system flags on this object forbid it")
+    }
+    if moving {
+        if d.nc_of(to) != d.nc_of(id) { fail fault(UNWILLING, 0x2015, "Objects cannot move to another naming context") }
+        if d.is_under(to, id) { fail fault(UNWILLING, 0x2015, "An object cannot move below itself") }
+        let .Some(target) = d.get(to) else { fail no_object("") }
+        if target.is_deleted() { fail no_object("") }
+        if !d.may_contain_class(target, o.class) { fail fault(NAMING, 0x2099, "This class cannot be there") }
+        if !v.may(d, target, sec.CREATE_CHILD, [class]) { fail denied("you may not create objects there") }
+        let .Some(from) = d.get(o.parent) else { fail no_object("") }
+        if !v.may(d, o, sec.DELETE, []) && !v.may(d, from, sec.DELETE_CHILD, [class]) { fail denied("you may not move this object") }
+    }
+    for a in [A_NAME, o.rdn_attr] {
+        if !v.may(d, o, sec.WRITE_PROPERTY, attr_chain(d.schema.attr(a))) { fail denied("you may not rename this object") }
+    }
+    if d.child_named(to, rdn.value) is .Some(other) { if other != id { fail fault(ALREADY_EXISTS, 0x2071, "An object with this name exists") } }
+    o.rdn = rdn.value.clone()
+    o.parent = to
+    if moving {
+        let now: sec.Descriptor = d.descriptor(o).to_owned()
+        let up: Option<sec.Descriptor> = .None
+        if d.get(to) is .Some(p) { up = .Some(d.descriptor(p).to_owned()) }
+        let owner = now.owner ?? sec.system()
+        o.sd = d.intern(sec.with_inheritance(now, up, class, owner, now.group ?? sec.system()))
+    }
+    d.touch(mut o)
+    d.put(move o)
+    if moving { d.reinherit(id)? }
+}
+
+/// Members of these groups, and the groups, get a fixed descriptor (MS-ADTS section 3.1.1.6.1).
+priv const PROTECTED_RIDS: [u32; 6] = [512, 518, 519, 516, 521, 498]
+priv const PROTECTED_BUILTIN: [u32; 6] = [544, 548, 549, 550, 551, 552]
+
+/// Copy the AdminSDHolder descriptor to every privileged account and group.
+/// Returns how many objects changed.
+pub fn Dit.protect_admins(mut d: Dit) -> u64 fails { Fault } {
+    let .Some(system) = d.child_named(d.heads.domain, "System") else { return 0 }
+    let .Some(holder_id) = d.child_named(system, "AdminSDHolder") else { return 0 }
+    let holder = d.edit(holder_id)?
+    let r = d.sid_realm()
+    let seen: Set<u64> = Set.new()
+    let todo: Vec<u64> = []
+    // The sixteenth character of dSHeuristics can leave out the four operator groups.
+    let skip = d.heuristic(16)
+    let mask: u8 = if skip >= '0' && skip <= '9' { skip - '0' } else if skip >= 'a' && skip <= 'f' { skip - 'a' + 10 } else { 0 }
+    for rid in PROTECTED_RIDS { if d.by_sid(r.domain.child(rid)) is .Some(g) { todo.push(g) } }
+    for rid in PROTECTED_BUILTIN {
+        let bit: u8 = match rid { 548 => 1, 549 => 2, 550 => 4, 551 => 8, _ => 0 }
+        if mask & bit != 0 { continue }
+        if d.by_sid(sec.builtin(rid)) is .Some(g) { todo.push(g) }
+    }
+    for rid in [500u32, 502] { if d.by_sid(r.domain.child(rid)) is .Some(u) { todo.push(u) } }
+    while (try todo.pop()).ok() is .Some(id) {
+        if !seen.insert(id) { continue }
+        if d.get(id) is .Some(o) {
+            for m in o.values(A_MEMBER) { todo.push(value_id(m)) }
+            if o.sid() is .Some(s) {
+                if d.is_a(o, "group") {
+                    // Accounts can also be members through primaryGroupID.
+                    for u in d.lookup(A_PRIMARY_GROUP_ID, i64_bytes(s.rid().to_i64())) { todo.push(u) }
+                }
+            }
+        }
+    }
+    let changed: u64 = 0
+    for id in seen.items_view() {
+        let o = d.edit(id)?
+        if o.is_deleted() || !(d.is_a(o, "user") || d.is_a(o, "group")) { continue }
+        // Domain controllers are members of a protected group but are not protected themselves.
+        if d.is_a(o, "computer") { continue }
+        if o.sd == holder.sd && o.int(A_ADMIN_COUNT) == .Some(1) { continue }
+        o.sd = holder.sd
+        d.set_int(mut o, A_ADMIN_COUNT, 1)
+        d.touch(mut o)
+        d.put(move o)
+        changed += 1
+    }
+    changed
+}
+
+/// Remove tombstones and recycled objects whose time is up. Returns how many went.
+pub fn Dit.collect_garbage(mut d: Dit) -> u64 fails { Fault } {
+    let days: i64 = 60
+    let kept: i64 = 60
+    if d.directory_service() is .Some(id) {
+        if d.get(id) is .Some(o) {
+            days = o.int(A_TOMBSTONE_LIFETIME) ?? 60
+            kept = o.int(A_MSDS_DELETED_OBJECT_LIFETIME) ?? days
+        }
+    }
+    let bin = d.recycle_bin()
+    let gone: u64 = 0
+    for id in d.all_ids() {
+        let .Some(o) = d.get(id) else { continue }
+        if !o.is_deleted() { continue }
+        let .Some(at) = o.find(A_IS_DELETED) else { continue }
+        // The container itself is marked deleted and must stay.
+        if o.nc_dn.len() > 0 || !o.has(A_LAST_KNOWN_PARENT) { continue }
+        let recycled = o.flag(A_IS_RECYCLED)
+        if bin && !recycled {
+            if d.now - at.stamp.when > kept * 86400 { d.recycle(d.edit(id)?) }
+            continue
+        }
+        let since = if o.find(A_IS_RECYCLED) is .Some(r) { r.stamp.when } else { at.stamp.when }
+        if d.now - since > days * 86400 {
+            d.erase(id)
+            gone += 1
+        }
+    }
+    gone
+}

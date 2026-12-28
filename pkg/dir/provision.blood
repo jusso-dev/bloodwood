@@ -1,0 +1,455 @@
+/// Create a new forest: naming contexts, well-known objects, groups and the first domain
+/// controller (MS-ADTS section 6.1.1).
+namespace dir
+
+pub struct NewForest {
+    /// DNS name of the root domain, such as `corp.example.test`.
+    pub dns: str
+    pub netbios: str
+    /// Host name of this server, without the domain.
+    pub host: str
+    pub site: str = "Default-First-Site-Name"
+    pub admin_password: str
+    /// Tab-separated `rightsGuid, cn, display name, validAccesses, class GUIDs`.
+    pub rights: str = ""
+    pub legacy: Legacy = Legacy {}
+}
+
+/// Well-known containers and their GUIDs in wellKnownObjects order (MS-ADTS section 6.1.1.4).
+priv const WELL_KNOWN: [(str, str, str); 11] = [
+    ("CN=Users", "container", "a9d1ca15768811d1aded00c04fd8d5cd"),
+    ("CN=Computers", "container", "aa312825768811d1aded00c04fd8d5cd"),
+    ("OU=Domain Controllers", "organizationalUnit", "a361b2ffffd211d1aa4b00c04fd7d83a"),
+    ("CN=System", "container", "ab1d30f3768811d1aded00c04fd8d5cd"),
+    ("CN=LostAndFound", "lostAndFound", "ab8153b7768811d1aded00c04fd8d5cd"),
+    ("CN=Infrastructure", "infrastructureUpdate", "2fbac1870ade11d297c400c04fd8d5cd"),
+    ("CN=ForeignSecurityPrincipals", "container", "22b70c67d56e4efb91e9300fca3dc1aa"),
+    ("CN=Program Data", "container", "09460c08ae1e4a4ea0f64aee7daa1e5a"),
+    ("CN=Microsoft,CN=Program Data", "container", "f4be92a4c777485e878e9421d53087db"),
+    ("CN=NTDS Quotas", "msDS-QuotaContainer", "6227f0af1fc2410d8e3bb10615bb5b0f"),
+    ("CN=Managed Service Accounts", "container", "1eb93889e40c45df9f0c64d23bbb6237"),
+]
+
+/// Domain groups: RID, name, groupType, description.
+priv const DOMAIN_GROUPS: [(u32, str, i64, str); 18] = [
+    (498, "Enterprise Read-only Domain Controllers", -2147483640, "Read-only domain controllers of the forest"),
+    (512, "Domain Admins", -2147483646, "Administrators of the domain"),
+    (513, "Domain Users", -2147483646, "All domain users"),
+    (514, "Domain Guests", -2147483646, "All domain guests"),
+    (515, "Domain Computers", -2147483646, "Workstations and servers joined to the domain"),
+    (516, "Domain Controllers", -2147483646, "Domain controllers of the domain"),
+    (517, "Cert Publishers", -2147483644, "May publish certificates to the directory"),
+    (518, "Schema Admins", -2147483640, "Administrators of the schema"),
+    (519, "Enterprise Admins", -2147483640, "Administrators of the forest"),
+    (520, "Group Policy Creator Owners", -2147483646, "May create and edit their own policies"),
+    (521, "Read-only Domain Controllers", -2147483646, "Read-only domain controllers of the domain"),
+    (522, "Cloneable Domain Controllers", -2147483646, "Domain controllers that may be cloned"),
+    (525, "Protected Users", -2147483646, "Members get extra protection against credential theft"),
+    (526, "Key Admins", -2147483646, "May manage key objects in the domain"),
+    (527, "Enterprise Key Admins", -2147483640, "May manage key objects in the forest"),
+    (553, "RAS and IAS Servers", -2147483644, "Servers that may read remote access properties of users"),
+    (571, "Allowed RODC Password Replication Group", -2147483644, "Passwords may be cached on read-only domain controllers"),
+    (572, "Denied RODC Password Replication Group", -2147483644, "Passwords are never cached on read-only domain controllers"),
+]
+
+/// Built-in groups under S-1-5-32.
+priv const BUILTIN_GROUPS: [(u32, str); 26] = [
+    (544, "Administrators"), (545, "Users"), (546, "Guests"), (548, "Account Operators"), (549, "Server Operators"),
+    (550, "Print Operators"), (551, "Backup Operators"), (552, "Replicator"),
+    (554, "Pre-Windows 2000 Compatible Access"), (555, "Remote Desktop Users"),
+    (556, "Network Configuration Operators"), (557, "Incoming Forest Trust Builders"),
+    (558, "Performance Monitor Users"), (559, "Performance Log Users"), (560, "Windows Authorization Access Group"),
+    (561, "Terminal Server License Servers"), (562, "Distributed COM Users"), (568, "IIS_IUSRS"),
+    (569, "Cryptographic Operators"), (573, "Event Log Readers"), (574, "Certificate Service DCOM Access"),
+    (575, "RDS Remote Access Servers"), (578, "Hyper-V Administrators"), (579, "Access Control Assistance Operators"),
+    (580, "Remote Management Users"), (582, "Storage Replica Administrators"),
+]
+
+priv struct Maker {
+    who: Viewer
+    how: How
+}
+
+priv fn Maker.object(m: Maker, mut d: Dit, dn: str, class: str, extra: Vec<Mod>) -> u64 needs { std.sys.Random } fails { Fault } {
+    let mods: Vec<Mod> = [put("objectClass", class)]
+    mods.append_cloned(extra)
+    d.add(m.who, dn, mods, m.how) catch {
+        Fault { code, win, text, matched } => fail Fault { code, win, text: "$dn: $text", matched }
+    }
+}
+
+/// Add the head of a naming context, which has no parent.
+priv fn Dit.add_head(mut d: Dit, dn: str, class: str, extra: Vec<(u32, Vec<u8>)>) -> u64 needs { std.sys.Random } fails { Fault } {
+    let rdns = parse_dn(dn)?
+    let first = rdns.get_cloned(0) ?? Rdn { attr: "", value: "" }
+    let .Some(c) = d.schema.class_id(class) else { fail fault(OTHER, 0x20e8, "No class '$class'") }
+    let .Some(rdn_attr) = d.schema.attr_id(first.attr) else { fail fault(OTHER, 0x20e7, "No attribute '${first.attr}'") }
+    let o = Obj {
+        id: d.take_id(), parent: 0, class: c, rdn_attr, rdn: first.value.clone(),
+        guid: sec.Guid.from_bytes(random(16)?) ?? sec.Guid { b: [0; 16] }, nc_dn: format_dn(rdns),
+    }
+    let names: Vec<Vec<u8>> = []
+    let chain = d.schema.class(c).chain.clone()
+    chain.reverse()
+    for x in chain { names.push(text_bytes(d.schema.class(x).name)) }
+    d.set(mut o, A_OBJECT_CLASS, move names)
+    d.set_int(mut o, A_INSTANCE_TYPE, 5)
+    d.set_text(mut o, A_WHEN_CREATED, format_time(d.now))
+    d.set_text(mut o, A_WHEN_CHANGED, format_time(d.now))
+    d.set_int(mut o, A_USN_CREATED, (d.usn + 1).to_i64())
+    d.set_int(mut o, A_USN_CHANGED, (d.usn + 1).to_i64())
+    for e in extra { d.set_one(mut o, e.0, e.1.clone()) }
+    let id = o.id
+    d.put(move o)
+    id
+}
+
+/// Set attributes that a client could not.
+priv fn Dit.fix(mut d: Dit, id: u64, values: Vec<(u32, Vec<u8>)>) fails { Fault } {
+    let o = d.edit(id)?
+    for v in values { d.set_one(mut o, v.0, v.1.clone()) }
+    d.put(move o)
+}
+
+/// Give a naming context head its access list, which everything below inherits.
+priv fn Dit.secure_head(mut d: Dit, id: u64, sddl: str) fails { Fault } {
+    let r = d.sid_realm()
+    let sd = sec.Descriptor.parse(sddl, r) catch { sec.Bad { at } => fail fault(OTHER, 0x53a, "Bad built-in descriptor at $at") }
+    let o = d.edit(id)?
+    let own = sec.with_inheritance(sd, .None, d.schema.class(o.class).guid, sec.builtin(544), sec.builtin(544))
+    o.sd = d.intern(own)
+    d.put(move o)
+}
+
+/// The domain: administrators have control, signed-in users can read, controllers can replicate.
+/// Users may change their own passwords through the entries on each user object.
+priv const DOMAIN_SDDL: str = "O:BAG:BAD:(A;;RP;;;WD)(OA;;CR;1131f6aa-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ab-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ac-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ad-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6aa-9c07-11d1-f79f-00c04fc2dcd2;;BA)(OA;;CR;1131f6ab-9c07-11d1-f79f-00c04fc2dcd2;;BA)(OA;;CR;1131f6ad-9c07-11d1-f79f-00c04fc2dcd2;;DD)(A;;RPRC;;;RU)(A;CI;LC;;;RU)(A;CI;RPWPCRCCLCLORCWOWDSDSW;;;BA)(A;;RPWPCRCCLCLORCWOWDSW;;;DA)(A;CI;RPWPCRCCDCLCLORCWOWDSDDTSW;;;EA)(A;;RPLCLORC;;;AU)(A;;RPLCLORC;;;ED)(A;;RPWPCRCCDCLCLORCWOWDSDDTSW;;;SY)(OA;CIIO;RPLCLORC;;4828cc14-1437-45bc-9b07-ad6f015e5f28;RU)(OA;CIIO;RPLCLORC;;bf967a9c-0de6-11d0-a285-00aa003049e2;RU)(OA;CIIO;RPLCLORC;;bf967aba-0de6-11d0-a285-00aa003049e2;RU)(OA;CIIO;RP;b7c69e6d-2cc7-11d2-854e-00a0c983f608;bf967aba-0de6-11d0-a285-00aa003049e2;ED)(OA;CIIO;RP;b7c69e6d-2cc7-11d2-854e-00a0c983f608;bf967a86-0de6-11d0-a285-00aa003049e2;ED)S:(AU;SA;WPWOWD;;;WD)(AU;SA;CR;;;BA)(AU;SA;CR;;;DU)"
+
+priv const CONFIG_SDDL: str = "O:EAG:EAD:(A;;RPLCLORC;;;AU)(A;CI;RPWPCRCCDCLCLORCWOWDSDDTSW;;;EA)(A;;RPWPCRCCDCLCLORCWOWDSDDTSW;;;SY)(A;CIIO;RPWPCRCCLCLORCWOWDSDSW;;;DA)(OA;;CR;1131f6aa-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ab-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ac-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6aa-9c07-11d1-f79f-00c04fc2dcd2;;BA)(OA;;CR;1131f6ab-9c07-11d1-f79f-00c04fc2dcd2;;BA)(OA;;CR;1131f6ad-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ad-9c07-11d1-f79f-00c04fc2dcd2;;BA)S:(AU;CISA;WPWOWD;;;WD)"
+
+priv const SCHEMA_SDDL: str = "O:SAG:SAD:(A;CI;RPLCLORC;;;AU)(A;CI;RPWPCRCCLCLORCWOWDSW;;;SA)(A;;RPWPCRCCDCLCLORCWOWDSDDTSW;;;SY)(OA;;CR;1131f6aa-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ab-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6ac-9c07-11d1-f79f-00c04fc2dcd2;;ED)(OA;;CR;1131f6aa-9c07-11d1-f79f-00c04fc2dcd2;;BA)(OA;;CR;e12b56b6-0a95-11d1-adbb-00c04fd8d5cd;;SA)S:(AU;SA;WPCCDCWOWDSDDTSW;;;WD)"
+
+/// What privileged accounts get, copied to them by [[Dit.protect_admins]].
+priv const ADMIN_HOLDER_SDDL: str = "O:DAG:DAD:PAI(OA;;RPWP;bf967a7f-0de6-11d0-a285-00aa003049e2;;CA)(OA;;RP;46a9b11d-60ae-405a-b7e8-ff8a58d456d2;;S-1-5-32-560)(OA;;CR;ab721a53-1e2f-11d0-9819-00aa0040529b;;WD)(OA;;CR;ab721a53-1e2f-11d0-9819-00aa0040529b;;PS)(A;;RPWPCRCCDCLCLORCWOWDSW;;;DA)(A;;RPWPCRCCDCLCLORCWOWDSW;;;EA)(A;;RPWPCRCCDCLCLORCWOWDSDSW;;;BA)(A;;RPLCLORC;;;RU)(A;;RPLCLORC;;;AU)(A;;RPWPCRCCDCLCLORCWOWDSDDTSW;;;SY)"
+
+/// Default LDAP limits (MS-ADTS section 3.1.1.3.4.6).
+priv const LIMITS: [str; 13] = [
+    "MaxValRange=1500", "MaxReceiveBuffer=10485760", "MaxDatagramRecv=4096", "MaxPoolThreads=4",
+    "MaxResultSetSize=262144", "MaxTempTableSize=10000", "MaxQueryDuration=120", "MaxPageSize=1000",
+    "MaxNotificationPerConn=5", "MaxActiveQueries=20", "MaxConnIdleTime=900", "InitRecvTimeout=120", "MaxConnections=5000",
+]
+
+/// SPN classes that HOST stands for (MS-ADTS section 7.1.3 and sPNMappings).
+priv const SPN_MAP: str = "host=alerter,appmgmt,cisvc,clipsrv,browser,dhcp,dnscache,replicator,eventlog,eventsystem,policyagent,oakley,dmserver,dns,mcsvc,fax,msiserver,ias,messenger,netlogon,netman,netdde,netddedsm,nmagent,plugplay,protectedstorage,rasman,rpclocator,rpc,rpcss,remoteaccess,rsvp,samss,scardsvr,scesrv,seclogon,scm,dcom,cifs,spooler,snmp,schedule,tapisrv,trksvr,trkwks,ups,time,wins,www,http,w3svc,iisadmin,msdtc"
+
+priv const RECYCLE_BIN_GUID: str = "766ddcd8-acd0-445e-f3b9-a7f9b6744f2a"
+
+/// Days to a stored age.
+priv fn days(n: i64) -> Vec<u8> { i64_bytes(-(n * 86400 * TICKS)) }
+
+priv fn minutes(n: i64) -> Vec<u8> { i64_bytes(-(n * 60 * TICKS)) }
+
+/// Fill an empty tree. The caller has set the time and opened a transaction.
+pub fn Dit.provision(mut d: Dit, f: NewForest) needs { std.sys.Random } fails { Fault } {
+    let m = Maker { who: Viewer.system(), how: How { is_private: true, legacy: f.legacy } }
+    let base = dns_to_dn(f.dns)
+    let config = "CN=Configuration,$base"
+    let schema = "CN=Schema,$config"
+    if f.netbios.is_empty() || f.netbios.len() > 15 { fail fault(CONSTRAINT, 0x57, "The NetBIOS name must have 1 to 15 characters") }
+
+    // The domain SID: S-1-5-21 and 96 random bits.
+    let r = random(12)?
+    let domain_sid = sec.Sid.from_parts(5, [21, sec.le32(r, 0), sec.le32(r, 4), sec.le32(r, 8)])
+    d.heads.domain = d.add_head(base, "domainDNS", [
+        (A_OBJECT_SID, domain_sid.b.clone()), (A_MSDS_BEHAVIOR_VERSION, i64_bytes(7)), (A_NT_MIXED_DOMAIN, i64_bytes(0)),
+        (A_MIN_PWD_LENGTH, i64_bytes(14)), (A_PWD_HISTORY_LENGTH, i64_bytes(24)), (A_PWD_PROPERTIES, i64_bytes(PWD_COMPLEX)),
+        (A_MAX_PWD_AGE, days(365)), (A_MIN_PWD_AGE, days(1)), (A_LOCKOUT_THRESHOLD, i64_bytes(10)),
+        (A_LOCKOUT_DURATION, minutes(15)), (A_LOCK_OUT_OBSERVATION_WINDOW, minutes(15)),
+        (A_MSDS_MACHINE_ACCOUNT_QUOTA, i64_bytes(0)), (A_IS_CRITICAL_SYSTEM_OBJECT, text_bytes("TRUE")),
+        (A_SYSTEM_FLAGS, i64_bytes(-1946157056)),
+    ])?
+    d.heads.config = d.add_head(config, "configuration", [(A_SYSTEM_FLAGS, i64_bytes(-1946157056))])?
+    d.heads.schema = d.add_head(schema, "dMD", [(A_SYSTEM_FLAGS, i64_bytes(-1946157056)), (A_OBJECT_VERSION, i64_bytes(56))])?
+    d.secure_head(d.heads.domain, DOMAIN_SDDL)?
+    d.secure_head(d.heads.config, CONFIG_SDDL)?
+    d.secure_head(d.heads.schema, SCHEMA_SDDL)?
+
+    // Classes first: their objects are what objectCategory points to.
+    let classes: Vec<ClassDef> = d.schema.classes.clone()
+    for c in classes { let _ = m.object(mut d, "CN=${escape_rdn(c.cn)},$schema", "classSchema", class_mods(c))? }
+    let attrs: Vec<AttrDef> = d.schema.attrs.clone()
+    for a in attrs { let _ = m.object(mut d, "CN=${escape_rdn(a.cn)},$schema", "attributeSchema", attribute_mods(a))? }
+    let _ = m.object(mut d, "CN=Aggregate,$schema", "subSchema", [])?
+    for c in classes {
+        // Classes whose objects are filed under another class, such as user under person.
+        if c.category.is_empty() { continue }
+        let .Some(id) = d.child_named(d.heads.schema, c.cn) else { continue }
+        let .Some(cid) = d.schema.class_id(c.name) else { continue }
+        if d.category_of(cid) is .Some(t) { d.fix(id, [(A_DEFAULT_OBJECT_CATEGORY, id_bytes(t))])? }
+    }
+
+    d.provision_config(m, f, config, base, schema)?
+    d.provision_domain(m, f, config, base)?
+    d.provision_dns_partitions(m, f, config, base)?
+
+    // Objects made before their category existed.
+    for id in d.all_ids() {
+        let .Some(o) = d.get(id) else { continue }
+        if o.has(A_OBJECT_CATEGORY) { continue }
+        if d.category_of(o.class) is .Some(cat) { d.fix(id, [(A_OBJECT_CATEGORY, id_bytes(cat))])? }
+    }
+    let _ = d.protect_admins()?
+}
+
+priv fn Dit.provision_config(mut d: Dit, m: Maker, f: NewForest, config: str, base: str, schema: str) needs { std.sys.Random } fails { Fault } {
+    let deleted = d.add_deleted_objects(m, config)?
+    d.fix(d.heads.config, [(A_WELL_KNOWN_OBJECTS, deleted)])?
+    let site_root = "CN=Sites,$config"
+    let _ = m.object(mut d, site_root, "sitesContainer", [])?
+    let site = "CN=${escape_rdn(f.site)},$site_root"
+    let _ = m.object(mut d, site, "site", [])?
+    let _ = m.object(mut d, "CN=Servers,$site", "serversContainer", [])?
+    let server = "CN=${escape_rdn(std.text.upper(f.host))},CN=Servers,$site"
+    let _ = m.object(mut d, server, "server", [put("dNSHostName", "${fold(f.host)}.${fold(f.dns)}")])?
+    d.heads.dsa = m.object(mut d, "CN=NTDS Settings,$server", "nTDSDSA", [
+        put_bytes("invocationId", d.invocation.b), put("options", "1"), put("msDS-Behavior-Version", "7"),
+        put("dMDLocation", schema), put_all("hasMasterNCs", [base.clone(), config.clone(), schema.clone()]),
+        put_all("msDS-hasMasterNCs", [base.clone(), config.clone(), schema.clone()]), put("msDS-HasDomainNCs", base),
+    ])?
+    let dsa_dn = d.dn(d.heads.dsa)
+    let _ = m.object(mut d, "CN=NTDS Site Settings,$site", "nTDSSiteSettings", [put("interSiteTopologyGenerator", dsa_dn)])?
+    let _ = m.object(mut d, "CN=Subnets,$site_root", "subnetContainer", [])?
+    let transports = "CN=Inter-Site Transports,$site_root"
+    let _ = m.object(mut d, transports, "interSiteTransportContainer", [])?
+    let _ = m.object(mut d, "CN=IP,$transports", "interSiteTransport", [put("transportAddressAttribute", "dNSHostName"), put("transportDLLName", "ismip.dll")])?
+    let _ = m.object(mut d, "CN=DEFAULTIPSITELINK,CN=IP,$transports", "siteLink", [put("siteList", site), put("cost", "100"), put("replInterval", "180")])?
+
+    let services = "CN=Services,$config"
+    let _ = m.object(mut d, services, "container", [])?
+    let nt = "CN=Windows NT,$services"
+    let _ = m.object(mut d, nt, "container", [])?
+    let ds = "CN=Directory Service,$nt"
+    let _ = m.object(mut d, ds, "nTDSService", [
+        put("tombstoneLifetime", "180"), put("sPNMappings", SPN_MAP),
+        put_all("msDS-Other-Settings", ["DisableVLVSupport=0", "DynamicObjectDefaultTTL=86400", "DynamicObjectMinTTL=900"]),
+    ])?
+    let _ = m.object(mut d, "CN=Query-Policies,$ds", "container", [])?
+    let _ = m.object(mut d, "CN=Default Query Policy,CN=Query-Policies,$ds", "queryPolicy", [put_all("lDAPAdminLimits", const_strs(LIMITS))])?
+    let _ = m.object(mut d, "CN=Optional Features,$ds", "container", [])?
+    let _ = m.object(mut d, "CN=Recycle Bin Feature,CN=Optional Features,$ds", "msDS-OptionalFeature", [
+        put_bytes("msDS-OptionalFeatureGUID", guid_of(RECYCLE_BIN_GUID).b), put("msDS-OptionalFeatureFlags", "1"),
+        put("msDS-RequiredForestBehaviorVersion", "4"),
+    ])?
+    let _ = m.object(mut d, "CN=NetServices,$services", "container", [])?
+    let _ = m.object(mut d, "CN=Public Key Services,$services", "container", [])?
+    let _ = m.object(mut d, "CN=LostAndFoundConfig,$config", "lostAndFound", [])?
+    let _ = m.object(mut d, "CN=NTDS Quotas,$config", "msDS-QuotaContainer", [])?
+    let _ = m.object(mut d, "CN=ForestUpdates,$config", "container", [])?
+    let _ = m.object(mut d, "CN=DisplaySpecifiers,$config", "container", [])?
+
+    let rights = "CN=Extended-Rights,$config"
+    let _ = m.object(mut d, rights, "container", [])?
+    for line in f.rights.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let c = line.split("\t")
+        if c.len() != 5 { fail fault(OTHER, 0x57, "Bad right: $line") }
+        let mods: Vec<Mod> = [put("rightsGuid", c[0]), put("displayName", c[2]), put("validAccesses", c[3])]
+        if c[4].len() > 0 { mods.push(put_all("appliesTo", c[4].split(" "))) }
+        let _ = m.object(mut d, "CN=${escape_rdn(c[1])},$rights", "controlAccessRight", mods)?
+    }
+
+    let parts = "CN=Partitions,$config"
+    let parts_id = m.object(mut d, parts, "crossRefContainer", [put("msDS-Behavior-Version", "7")])?
+    d.fix(parts_id, [(A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))])?
+    d.fix(d.heads.schema, [(A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))])?
+    let _ = m.object(mut d, "CN=Enterprise Configuration,$parts", "crossRef", [put("nCName", config), put("dnsRoot", f.dns), put("systemFlags", "1")])?
+    let _ = m.object(mut d, "CN=Enterprise Schema,$parts", "crossRef", [put("nCName", schema), put("dnsRoot", f.dns), put("systemFlags", "1")])?
+    let _ = m.object(mut d, "CN=${escape_rdn(f.netbios)},$parts", "crossRef", [
+        put("nCName", base), put("dnsRoot", f.dns), put("nETBIOSName", f.netbios), put("systemFlags", "3"), put("msDS-Behavior-Version", "7"),
+    ])?
+}
+
+priv fn const_strs(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+/// The hidden container for tombstones. Returns its wellKnownObjects value.
+priv fn Dit.add_deleted_objects(mut d: Dit, m: Maker, nc: str) -> Vec<u8> needs { std.sys.Random } fails { Fault } {
+    let id = m.object(mut d, "CN=Deleted Objects,$nc", "container", [put("systemFlags", "-1946157056")])?
+    let o = d.edit(id)?
+    d.set_text(mut o, A_IS_DELETED, "TRUE")
+    d.set_text(mut o, A_IS_CRITICAL_SYSTEM_OBJECT, "TRUE")
+    let sd = sec.Descriptor.parse("O:DAG:DAD:P(A;;RPWPCCDCLCRCWOWDSDSW;;;SY)(A;;RPLC;;;BA)", d.sid_realm()) catch { _ => fail fault(OTHER, 0x53a, "") }
+    o.sd = d.intern(sd)
+    d.put(move o)
+    let v = id_bytes(id)
+    v.push_bytes(DELETED_OBJECTS)
+    v
+}
+
+priv fn Dit.provision_domain(mut d: Dit, m: Maker, f: NewForest, config: str, base: str) needs { std.sys.Random } fails { Fault } {
+    let critical: Vec<Mod> = [put("isCriticalSystemObject", "TRUE"), put("showInAdvancedViewOnly", "FALSE")]
+    let known: Vec<Vec<u8>> = [d.add_deleted_objects(m, base)?]
+    for w in WELL_KNOWN {
+        let id = m.object(mut d, "${w.0},$base", w.1, if w.1 == "container" { critical.clone() } else { [put("isCriticalSystemObject", "TRUE")] })?
+        let v = id_bytes(id)
+        let _ = v.push_hex_decoded(w.2) ?? 0
+        known.push(move v)
+    }
+    let head = d.edit(d.heads.domain)?
+    let other = known.slice(known.len() - 1, known.len())
+    known.truncate(known.len() - 1)
+    d.set(mut head, A_WELL_KNOWN_OBJECTS, move known)
+    d.set(mut head, A_OTHER_WELL_KNOWN_OBJECTS, move other)
+    d.set_one(mut head, A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))
+    d.put(move head)
+    if d.child_named(d.heads.domain, "Infrastructure") is .Some(id) { d.fix(id, [(A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))])? }
+
+    let system = "CN=System,$base"
+    let _ = m.object(mut d, "CN=Builtin,$base", "builtinDomain", [put_bytes("objectSid", sec.Sid.from_parts(5, [32]).b)])?
+    let rid_manager = m.object(mut d, "CN=RID Manager$$,$system", "rIDManager", [put("rIDAvailablePool", "4611686014132421709")])?
+    d.fix(rid_manager, [(A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa)), (A_IS_CRITICAL_SYSTEM_OBJECT, text_bytes("TRUE"))])?
+    d.fix(d.heads.domain, [(A_RID_MANAGER_REFERENCE, id_bytes(rid_manager))])?
+    let holder = m.object(mut d, "CN=AdminSDHolder,$system", "container", [put("isCriticalSystemObject", "TRUE")])?
+    let h = d.edit(holder)?
+    let hsd = sec.Descriptor.parse(ADMIN_HOLDER_SDDL, d.sid_realm()) catch { _ => fail fault(OTHER, 0x53a, "Bad AdminSDHolder descriptor") }
+    h.sd = d.intern(hsd)
+    d.put(move h)
+    let _ = m.object(mut d, "CN=Password Settings Container,$system", "msDS-PasswordSettingsContainer", [])?
+    for name in ["IP Security", "WMIPolicy", "Default Domain Policy", "RpcServices", "Meetings", "MicrosoftDNS"] {
+        let _ = m.object(mut d, "CN=$name,$system", "container", [])?
+    }
+    for name in ["SOM", "PolicyTemplate", "PolicyType", "WMIGPO"] { let _ = m.object(mut d, "CN=$name,CN=WMIPolicy,$system", "container", [])? }
+
+    // The two default policies have fixed GUIDs (MS-GPOL section 1.9).
+    let policies = "CN=Policies,$system"
+    let _ = m.object(mut d, policies, "container", [])?
+    for p in [("{31B2F340-016D-11D2-945F-00C04FB984F9}", "Default Domain Policy"), ("{6AC1786C-016F-11D2-945F-00C04FB984F9}", "Default Domain Controllers Policy")] {
+        let _ = m.object(mut d, "CN=${p.0},$policies", "groupPolicyContainer", [
+            put("displayName", p.1), put("gPCFunctionalityVersion", "2"), put("versionNumber", "0"), put("flags", "0"),
+            put("gPCFileSysPath", "\\\\${f.dns}\\sysvol\\${f.dns}\\Policies\\${p.0}"),
+        ])?
+        for side in ["Machine", "User"] { let _ = m.object(mut d, "CN=$side,CN=${p.0},$policies", "container", [])? }
+    }
+    d.fix(d.heads.domain, [(A_GP_LINK, text_bytes("[LDAP://cn={31B2F340-016D-11D2-945F-00C04FB984F9},cn=policies,cn=system,$base;0]"))])?
+    if d.child_named(d.heads.domain, "Domain Controllers") is .Some(id) {
+        d.fix(id, [(A_GP_LINK, text_bytes("[LDAP://cn={6AC1786C-016F-11D2-945F-00C04FB984F9},cn=policies,cn=system,$base;0]"))])?
+    }
+
+    let realm = d.sid_realm()
+    let users = "CN=Users,$base"
+    for g in DOMAIN_GROUPS {
+        let _ = m.object(mut d, "CN=${g.1},$users", "group", [
+            put("sAMAccountName", g.1), put_bytes("objectSid", realm.domain.child(g.0).b), put("groupType", "${g.2}"),
+            put("description", g.3), put("isCriticalSystemObject", "TRUE"),
+        ])?
+    }
+    for g in BUILTIN_GROUPS {
+        let _ = m.object(mut d, "CN=${g.1},CN=Builtin,$base", "group", [
+            put("sAMAccountName", g.1), put_bytes("objectSid", sec.builtin(g.0).b), put("groupType", "-2147483643"),
+            put("isCriticalSystemObject", "TRUE"),
+        ])?
+    }
+
+    // This server's own account, which RIDs come from.
+    let host = std.text.upper(f.host)
+    let fqdn = "${fold(f.host)}.${fold(f.dns)}"
+    let computer = "CN=${escape_rdn(host)},OU=Domain Controllers,$base"
+    let dsa_guid = if d.get(d.heads.dsa) is .Some(o) { o.guid.text() } else { "" }
+    d.heads.computer = m.object(mut d, computer, "computer", [
+        put("sAMAccountName", "$host$$"), put_bytes("objectSid", realm.domain.child(1000).b),
+        put("userAccountControl", "${UAC_SERVER | UAC_DELEGATE}"), put("dNSHostName", fqdn), put("isCriticalSystemObject", "TRUE"),
+        put("operatingSystem", "Bloodwood"), put("msDS-SupportedEncryptionTypes", "24"),
+        put_all("servicePrincipalName", [
+            "HOST/$host", "HOST/$fqdn", "HOST/$fqdn/${f.netbios}", "HOST/$fqdn/${fold(f.dns)}", "GC/$fqdn/${fold(f.dns)}",
+            "ldap/$host", "ldap/$fqdn", "ldap/$fqdn/${f.netbios}", "ldap/$fqdn/${fold(f.dns)}", "ldap/$dsa_guid._msdcs.${fold(f.dns)}",
+            "E3514235-4B06-11D1-AB04-00C04FC2DCD2/$dsa_guid/${fold(f.dns)}", "RestrictedKrbHost/$host", "RestrictedKrbHost/$fqdn",
+            "DNS/$fqdn",
+        ]),
+    ])?
+    let c = d.edit(d.heads.computer)?
+    d.set_random_keys(mut c, random(96)?)
+    d.put(move c)
+    let rid_set = m.object(mut d, "CN=RID Set,$computer", "rIDSet", [
+        put("rIDAllocationPool", "0"), put("rIDPreviousAllocationPool", "0"), put("rIDUsedPool", "0"), put("rIDNextRID", "0"),
+    ])?
+    d.fix(d.heads.computer, [(A_RID_SET_REFERENCES, id_bytes(rid_set))])?
+    if d.get(d.heads.dsa) is .Some(o) { d.fix(o.parent, [(A_SERVER_REFERENCE, id_bytes(d.heads.computer))])? }
+
+    let admin = m.object(mut d, "CN=Administrator,$users", "user", [
+        put("sAMAccountName", "Administrator"), put_bytes("objectSid", realm.domain.child(500).b), put("description", "Built-in account for administering the domain"),
+        put("userAccountControl", "${UAC_NORMAL | UAC_NO_PASSWORD}"), put("isCriticalSystemObject", "TRUE"),
+    ])?
+    let a = d.edit(admin)?
+    d.set_int(mut a, A_USER_ACCOUNT_CONTROL, UAC_NORMAL | UAC_NEVER_EXPIRES)
+    d.check_password(a, f.admin_password, .Reset)?
+    d.set_password(mut a, f.admin_password, f.legacy)?
+    d.put(move a)
+    let _ = m.object(mut d, "CN=Guest,$users", "user", [
+        put("sAMAccountName", "Guest"), put_bytes("objectSid", realm.domain.child(501).b), put("description", "Built-in account for guest access"),
+        put("userAccountControl", "${UAC_NORMAL | UAC_DISABLED | UAC_NO_PASSWORD | UAC_NEVER_EXPIRES}"), put("isCriticalSystemObject", "TRUE"),
+        put("primaryGroupID", "514"),
+    ])?
+    let krbtgt = m.object(mut d, "CN=krbtgt,$users", "user", [
+        put("sAMAccountName", "krbtgt"), put_bytes("objectSid", realm.domain.child(502).b), put("description", "Key Distribution Center service account"),
+        put("userAccountControl", "${UAC_NORMAL | UAC_DISABLED}"), put("servicePrincipalName", "kadmin/changepw"),
+        put("isCriticalSystemObject", "TRUE"),
+    ])?
+    let k = d.edit(krbtgt)?
+    d.set_random_keys(mut k, random(96)?)
+    d.put(move k)
+
+    for s in [sec.authenticated_users(), sec.enterprise_dcs(), sec.everyone(), interactive()] {
+        let _ = m.object(mut d, "CN=${s.text()},CN=ForeignSecurityPrincipals,$base", "foreignSecurityPrincipal", [put_bytes("objectSid", s.b)])?
+    }
+    d.join(sec.builtin(544), [realm.domain.child(500), realm.domain.child(512), realm.domain.child(519)])?
+    d.join(sec.builtin(545), [realm.domain.child(513), sec.authenticated_users(), interactive()])?
+    d.join(sec.builtin(546), [realm.domain.child(501), realm.domain.child(514)])?
+    d.join(sec.builtin(554), [sec.authenticated_users()])?
+    d.join(sec.builtin(560), [sec.enterprise_dcs()])?
+    d.join(realm.domain.child(512), [realm.domain.child(500)])?
+    d.join(realm.domain.child(518), [realm.domain.child(500)])?
+    d.join(realm.domain.child(519), [realm.domain.child(500)])?
+    d.join(realm.domain.child(520), [realm.domain.child(500)])?
+    d.join(realm.domain.child(572), [realm.domain.child(512), realm.domain.child(516), realm.domain.child(517), realm.domain.child(518), realm.domain.child(519), realm.domain.child(520), realm.domain.child(521), realm.domain.child(502)])?
+    for g in [("DnsAdmins", "-2147483644", "Administrators of DNS"), ("DnsUpdateProxy", "-2147483646", "May update DNS records for other clients")] {
+        let _ = m.object(mut d, "CN=${g.0},$users", "group", [put("sAMAccountName", g.0), put("groupType", g.1), put("description", g.2)])?
+    }
+    let _ = config
+}
+
+/// INTERACTIVE
+priv fn interactive() -> sec.Sid { sec.Sid.from_parts(5, [4]) }
+
+priv fn Dit.join(mut d: Dit, group: sec.Sid, members: Vec<sec.Sid>) fails { Fault } {
+    let .Some(id) = d.by_sid(group) else { fail fault(OTHER, 0x560, "No group ${group.text()}") }
+    let o = d.edit(id)?
+    let list = o.values(A_MEMBER)
+    for m in members {
+        let .Some(who) = d.by_sid(m) else { fail fault(OTHER, 0x534, "No account ${m.text()}") }
+        list.push(id_bytes(who))
+    }
+    d.set(mut o, A_MEMBER, move list)
+    d.put(move o)
+}
+
+/// Application partitions for DNS data (MS-ADTS section 6.1.1.5).
+priv fn Dit.provision_dns_partitions(mut d: Dit, m: Maker, f: NewForest, config: str, base: str) needs { std.sys.Random } fails { Fault } {
+    for name in ["DomainDnsZones", "ForestDnsZones"] {
+        let dn = "DC=$name,$base"
+        let id = d.add_head(dn, "domainDNS", [(A_SYSTEM_FLAGS, i64_bytes(-1946157056))])?
+        d.secure_head(id, DOMAIN_SDDL)?
+        let deleted = d.add_deleted_objects(m, dn)?
+        let infra = m.object(mut d, "CN=Infrastructure,$dn", "infrastructureUpdate", [])?
+        d.fix(infra, [(A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))])?
+        d.fix(id, [(A_WELL_KNOWN_OBJECTS, deleted)])?
+        let _ = m.object(mut d, "CN=MicrosoftDNS,$dn", "container", [])?
+        let ref_name = std.enc.hex_str(random(8)?)
+        let _ = m.object(mut d, "CN=$ref_name,CN=Partitions,$config", "crossRef", [
+            put("nCName", dn), put("dnsRoot", "$name.${fold(f.dns)}"), put("systemFlags", "5"),
+            put("msDS-NC-Replica-Locations", d.dn(d.heads.dsa)),
+        ])?
+    }
+}

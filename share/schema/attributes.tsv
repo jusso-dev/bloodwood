@@ -1,0 +1,1421 @@
+# cn, lDAPDisplayName, attributeID, schemaIDGUID, attributeSyntax, oMSyntax, single, linkID, rangeLower, rangeUpper, searchFlags, systemFlags, systemOnly, in global catalog, attributeSecurityGUID
+Account-Expires	accountExpires	1.2.840.113556.1.4.159	bf967915-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				16	16	0	0	
+Account-Name-History	accountNameHistory	1.2.840.113556.1.4.1307	031952ec-3b72-11d2-90cc-00c04fd91ab1	2.5.5.12	64	0				0	16	0	0	
+ACS-Aggregate-Token-Rate-Per-User	aCSAggregateTokenRatePerUser	1.2.840.113556.1.4.760	7f56127d-5301-11d1-a9c5-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Allocable-RSVP-Bandwidth	aCSAllocableRSVPBandwidth	1.2.840.113556.1.4.766	7f561283-5301-11d1-a9c5-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Cache-Timeout	aCSCacheTimeout	1.2.840.113556.1.4.779	1cb355a1-56d0-11d1-a9c6-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Direction	aCSDirection	1.2.840.113556.1.4.757	7f56127a-5301-11d1-a9c5-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-DSBM-DeadTime	aCSDSBMDeadTime	1.2.840.113556.1.4.778	1cb355a0-56d0-11d1-a9c6-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-DSBM-Priority	aCSDSBMPriority	1.2.840.113556.1.4.776	1cb3559e-56d0-11d1-a9c6-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-DSBM-Refresh	aCSDSBMRefresh	1.2.840.113556.1.4.777	1cb3559f-56d0-11d1-a9c6-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Enable-ACS-Service	aCSEnableACSService	1.2.840.113556.1.4.770	7f561287-5301-11d1-a9c5-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+ACS-Enable-RSVP-Accounting	aCSEnableRSVPAccounting	1.2.840.113556.1.4.899	f072230e-aef5-11d1-bdcf-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+ACS-Enable-RSVP-Message-Logging	aCSEnableRSVPMessageLogging	1.2.840.113556.1.4.768	7f561285-5301-11d1-a9c5-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+ACS-Event-Log-Level	aCSEventLogLevel	1.2.840.113556.1.4.769	7f561286-5301-11d1-a9c5-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Identity-Name	aCSIdentityName	1.2.840.113556.1.4.784	dab029b6-ddf7-11d1-90a5-00c04fd91ab1	2.5.5.12	64	0				0	16	0	0	
+ACS-Max-Aggregate-Peak-Rate-Per-User	aCSMaxAggregatePeakRatePerUser	1.2.840.113556.1.4.897	f072230c-aef5-11d1-bdcf-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Max-Duration-Per-Flow	aCSMaxDurationPerFlow	1.2.840.113556.1.4.761	7f56127e-5301-11d1-a9c5-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Maximum-SDU-Size	aCSMaximumSDUSize	1.2.840.113556.1.4.1314	87a2d8f9-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Max-No-Of-Account-Files	aCSMaxNoOfAccountFiles	1.2.840.113556.1.4.901	f0722310-aef5-11d1-bdcf-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Max-No-Of-Log-Files	aCSMaxNoOfLogFiles	1.2.840.113556.1.4.774	1cb3559c-56d0-11d1-a9c6-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Max-Peak-Bandwidth	aCSMaxPeakBandwidth	1.2.840.113556.1.4.767	7f561284-5301-11d1-a9c5-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Max-Peak-Bandwidth-Per-Flow	aCSMaxPeakBandwidthPerFlow	1.2.840.113556.1.4.759	7f56127c-5301-11d1-a9c5-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Max-Size-Of-RSVP-Account-File	aCSMaxSizeOfRSVPAccountFile	1.2.840.113556.1.4.902	f0722311-aef5-11d1-bdcf-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Max-Size-Of-RSVP-Log-File	aCSMaxSizeOfRSVPLogFile	1.2.840.113556.1.4.775	1cb3559d-56d0-11d1-a9c6-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Max-Token-Bucket-Per-Flow	aCSMaxTokenBucketPerFlow	1.2.840.113556.1.4.1313	81f6e0df-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Max-Token-Rate-Per-Flow	aCSMaxTokenRatePerFlow	1.2.840.113556.1.4.758	7f56127b-5301-11d1-a9c5-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Minimum-Delay-Variation	aCSMinimumDelayVariation	1.2.840.113556.1.4.1317	9c65329b-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Minimum-Latency	aCSMinimumLatency	1.2.840.113556.1.4.1316	9517fefb-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Minimum-Policed-Size	aCSMinimumPolicedSize	1.2.840.113556.1.4.1315	8d0e7195-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Non-Reserved-Max-SDU-Size	aCSNonReservedMaxSDUSize	1.2.840.113556.1.4.1320	aec2cfe3-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Non-Reserved-Min-Policed-Size	aCSNonReservedMinPolicedSize	1.2.840.113556.1.4.1321	b6873917-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Non-Reserved-Peak-Rate	aCSNonReservedPeakRate	1.2.840.113556.1.4.1318	a331a73f-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Non-Reserved-Token-Size	aCSNonReservedTokenSize	1.2.840.113556.1.4.1319	a916d7c9-3b90-11d2-90cc-00c04fd91ab1	2.5.5.16	65	1				0	16	0	0	
+ACS-Non-Reserved-Tx-Limit	aCSNonReservedTxLimit	1.2.840.113556.1.4.780	1cb355a2-56d0-11d1-a9c6-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Non-Reserved-Tx-Size	aCSNonReservedTxSize	1.2.840.113556.1.4.898	f072230d-aef5-11d1-bdcf-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Permission-Bits	aCSPermissionBits	1.2.840.113556.1.4.765	7f561282-5301-11d1-a9c5-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+ACS-Policy-Name	aCSPolicyName	1.2.840.113556.1.4.772	1cb3559a-56d0-11d1-a9c6-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+ACS-Priority	aCSPriority	1.2.840.113556.1.4.764	7f561281-5301-11d1-a9c5-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-RSVP-Account-Files-Location	aCSRSVPAccountFilesLocation	1.2.840.113556.1.4.900	f072230f-aef5-11d1-bdcf-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+ACS-RSVP-Log-Files-Location	aCSRSVPLogFilesLocation	1.2.840.113556.1.4.773	1cb3559b-56d0-11d1-a9c6-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+ACS-Server-List	aCSServerList	1.2.840.113556.1.4.1312	7cbd59a5-3b90-11d2-90cc-00c04fd91ab1	2.5.5.12	64	0				0	16	0	0	
+ACS-Service-Type	aCSServiceType	1.2.840.113556.1.4.762	7f56127f-5301-11d1-a9c5-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ACS-Time-Of-Day	aCSTimeOfDay	1.2.840.113556.1.4.756	7f561279-5301-11d1-a9c5-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+ACS-Total-No-Of-Flows	aCSTotalNoOfFlows	1.2.840.113556.1.4.763	7f561280-5301-11d1-a9c5-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Additional-Trusted-Service-Names	additionalTrustedServiceNames	1.2.840.113556.1.4.889	032160be-9824-11d1-aec0-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Address-Book-Roots	addressBookRoots	1.2.840.113556.1.4.1244	f70b6e48-06f4-11d2-aa53-00c04fd7d83a	2.5.5.1	127	0				0	16	0	0	
+Address-Book-Roots2	addressBookRoots2	1.2.840.113556.1.4.2046	508ca374-a511-4e4e-9f4f-856f61a6b7e4	2.5.5.1	127	0	2122			0	16	0	0	
+Address-Entry-Display-Table	addressEntryDisplayTable	1.2.840.113556.1.2.324	5fd42461-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	16	0	0	
+Address-Entry-Display-Table-MSDOS	addressEntryDisplayTableMSDOS	1.2.840.113556.1.2.400	5fd42462-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	16	0	0	
+Address-Syntax	addressSyntax	1.2.840.113556.1.2.255	5fd42463-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	4096	0	16	0	0	
+Address-Type	addressType	1.2.840.113556.1.2.350	5fd42464-1262-11d0-a060-00aa006c33ed	2.5.5.4	20	1		1	32	0	16	0	0	
+Admin-Context-Menu	adminContextMenu	1.2.840.113556.1.4.614	553fd038-f32e-11d0-b0bc-00c04fd8dca6	2.5.5.12	64	0				0	16	0	0	
+Admin-Count	adminCount	1.2.840.113556.1.4.150	bf967918-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Admin-Description	adminDescription	1.2.840.113556.1.2.226	bf967919-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	1024	0	16	0	0	
+Admin-Display-Name	adminDisplayName	1.2.840.113556.1.2.194	bf96791a-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	256	0	16	0	0	
+Admin-Multiselect-Property-Pages	adminMultiselectPropertyPages	1.2.840.113556.1.4.1690	18f9b67d-5ac6-4b3b-97db-d0a406afb7ba	2.5.5.12	64	0				0	16	0	0	
+Admin-Property-Pages	adminPropertyPages	1.2.840.113556.1.4.562	52458038-ca6a-11d0-afff-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Allowed-Attributes	allowedAttributes	1.2.840.113556.1.4.913	9a7ad940-ca53-11d1-bbd0-0080c76670c0	2.5.5.2	6	0				0	134217748	1	0	
+Allowed-Attributes-Effective	allowedAttributesEffective	1.2.840.113556.1.4.914	9a7ad941-ca53-11d1-bbd0-0080c76670c0	2.5.5.2	6	0				0	134217748	1	0	
+Allowed-Child-Classes	allowedChildClasses	1.2.840.113556.1.4.911	9a7ad942-ca53-11d1-bbd0-0080c76670c0	2.5.5.2	6	0				0	134217748	1	0	
+Allowed-Child-Classes-Effective	allowedChildClassesEffective	1.2.840.113556.1.4.912	9a7ad943-ca53-11d1-bbd0-0080c76670c0	2.5.5.2	6	0				0	134217748	1	0	
+Alt-Security-Identities	altSecurityIdentities	1.2.840.113556.1.4.867	00fbf30c-91fe-11d1-aebc-0000f80367c1	2.5.5.12	64	0				1	18	0	1	
+ANR	aNR	1.2.840.113556.1.4.1208	45b01500-c419-11d1-bbc9-0080c76670c0	2.5.5.12	64	1				0	134217748	0	0	
+Application-Name	applicationName	1.2.840.113556.1.4.218	dd712226-10e4-11d0-a05f-00aa006c33ed	2.5.5.12	64	1		1	64	0	16	0	0	
+Applies-To	appliesTo	1.2.840.113556.1.4.341	8297931d-86d3-11d0-afda-00c04fd930c9	2.5.5.12	64	0		36	36	0	16	0	0	
+App-Schema-Version	appSchemaVersion	1.2.840.113556.1.4.848	96a7dd65-9118-11d1-aebc-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Asset-Number	assetNumber	1.2.840.113556.1.4.283	ba305f75-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Assistant	assistant	1.2.840.113556.1.4.652	0296c11c-40da-11d1-a9c0-0000f80367c1	2.5.5.1	127	1				16	16	0	0	
+associatedDomain	associatedDomain	0.9.2342.19200300.100.1.37	3320fc38-c379-4c17-a510-1bdf6133c5da	2.5.5.5	22	0				0	0	0	0	
+associatedName	associatedName	0.9.2342.19200300.100.1.38	f7fbfc45-85ab-42a4-a435-780e62f7858b	2.5.5.1	127	0				0	0	0	0	
+Assoc-NT-Account	assocNTAccount	1.2.840.113556.1.4.1213	398f63c0-ca60-11d1-bbd1-0000f81f10c0	2.5.5.10	127	1				0	0	0	0	
+attributeCertificateAttribute	attributeCertificateAttribute	2.5.4.58	fa4693bb-7bc2-4cb9-81a8-c99c43b7905e	2.5.5.10	127	0				0	0	0	0	
+Attribute-Display-Names	attributeDisplayNames	1.2.840.113556.1.4.748	cb843f80-48d9-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Attribute-ID	attributeID	1.2.840.113556.1.2.30	bf967922-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	1				8	16	1	0	
+Attribute-Security-GUID	attributeSecurityGUID	1.2.840.113556.1.4.149	bf967924-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		16	16	0	16	0	0	
+Attribute-Syntax	attributeSyntax	1.2.840.113556.1.2.32	bf967925-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	1				8	16	1	0	
+Attribute-Types	attributeTypes	2.5.21.5	9a7ad944-ca53-11d1-bbd0-0080c76670c0	2.5.5.12	64	0				0	134217748	1	0	
+audio	audio	0.9.2342.19200300.100.1.55	d0e1d224-e1a0-42ce-a2da-793ba5244f35	2.5.5.10	127	0				0	0	0	0	
+Auditing-Policy	auditingPolicy	1.2.840.113556.1.4.202	6da8a4fe-0e52-11d0-a286-00aa003049e2	2.5.5.10	127	1				0	16	0	0	
+Authentication-Options	authenticationOptions	1.2.840.113556.1.4.11	bf967928-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Authority-Revocation-List	authorityRevocationList	2.5.4.38	1677578d-47f3-11d1-a9c3-0000f80367c1	2.5.5.10	127	0				0	16	0	0	
+Auxiliary-Class	auxiliaryClass	1.2.840.113556.1.2.351	bf96792c-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	16	0	0	
+Bad-Password-Time	badPasswordTime	1.2.840.113556.1.4.49	bf96792d-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	17	0	0	
+Bad-Pwd-Count	badPwdCount	1.2.840.113556.1.4.12	bf96792e-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	17	0	0	
+Birth-Location	birthLocation	1.2.840.113556.1.4.332	1f0075f9-7e40-11d0-afd6-00c04fd930c9	2.5.5.10	127	1		32	32	1	16	0	0	
+bootFile	bootFile	1.3.6.1.1.1.1.24	e3f3cb4e-0f20-42eb-9703-d2ff26e52667	2.5.5.5	22	0				0	0	0	0	
+bootParameter	bootParameter	1.3.6.1.1.1.1.23	d72a0750-8c7c-416e-8714-e65f11e908be	2.5.5.5	22	0				0	0	0	0	
+Bridgehead-Server-List-BL	bridgeheadServerListBL	1.2.840.113556.1.4.820	d50c2cdb-8951-11d1-aebc-0000f80367c1	2.5.5.1	127	0	99			0	16	1	0	
+Bridgehead-Transport-List	bridgeheadTransportList	1.2.840.113556.1.4.819	d50c2cda-8951-11d1-aebc-0000f80367c1	2.5.5.1	127	0	98			0	16	0	0	
+buildingName	buildingName	0.9.2342.19200300.100.1.48	f87fa54b-b2c5-4fd7-88c0-daccb21d93c5	2.5.5.12	64	0		1	256	0	0	0	0	
+Builtin-Creation-Time	builtinCreationTime	1.2.840.113556.1.4.13	bf96792f-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Builtin-Modified-Count	builtinModifiedCount	1.2.840.113556.1.4.14	bf967930-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Business-Category	businessCategory	2.5.4.15	bf967931-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	128	0	16	0	0	
+Bytes-Per-Minute	bytesPerMinute	1.2.840.113556.1.4.284	ba305f76-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Country-Name	c	2.5.4.6	bf967945-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	3	16	18	0	1	
+CA-Certificate	cACertificate	2.5.4.37	bf967932-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0		1	32768	0	16	0	1	
+CA-Certificate-DN	cACertificateDN	1.2.840.113556.1.4.697	963d2740-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	1	
+CA-Connect	cAConnect	1.2.840.113556.1.4.687	963d2735-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Canonical-Name	canonicalName	1.2.840.113556.1.4.916	9a7ad945-ca53-11d1-bbd0-0080c76670c0	2.5.5.12	64	0				0	134217748	1	0	
+Can-Upgrade-Script	canUpgradeScript	1.2.840.113556.1.4.815	d9e18314-8939-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+carLicense	carLicense	2.16.840.1.113730.3.1.1	d4159c92-957d-4a87-8a67-8d2934e01649	2.5.5.12	64	0				0	0	0	0	
+Catalogs	catalogs	1.2.840.113556.1.4.675	7bfdcb81-4807-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Categories	categories	1.2.840.113556.1.4.672	7bfdcb7e-4807-11d1-a9c3-0000f80367c1	2.5.5.12	64	0		36	36	0	16	0	0	
+Category-Id	categoryId	1.2.840.113556.1.4.322	7d6c0e94-7e20-11d0-afd6-00c04fd930c9	2.5.5.10	127	1		16	16	0	16	0	0	
+CA-Usages	cAUsages	1.2.840.113556.1.4.690	963d2738-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+CA-WEB-URL	cAWEBURL	1.2.840.113556.1.4.688	963d2736-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Certificate-Authority-Object	certificateAuthorityObject	1.2.840.113556.1.4.684	963d2732-48be-11d1-a9c3-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Certificate-Revocation-List	certificateRevocationList	2.5.4.39	1677579f-47f3-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+Certificate-Templates	certificateTemplates	1.2.840.113556.1.4.823	2a39c5b1-8960-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	1	
+Class-Display-Name	classDisplayName	1.2.840.113556.1.4.610	548e1c22-dea6-11d0-b010-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Common-Name	cn	2.5.4.3	bf96793f-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	64	1	18	0	1	
+Text-Country	co	1.2.840.113556.1.2.131	f0f8ffa7-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	128	16	16	0	0	
+Code-Page	codePage	1.2.840.113556.1.4.16	bf967938-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1		0	65535	16	16	0	0	
+COM-ClassID	cOMClassID	1.2.840.113556.1.4.19	bf96793b-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0				1	16	0	0	
+COM-CLSID	cOMCLSID	1.2.840.113556.1.4.249	281416d9-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	1		36	36	0	16	0	0	
+COM-InterfaceID	cOMInterfaceID	1.2.840.113556.1.4.20	bf96793c-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		36	36	0	16	0	0	
+User-Comment	comment	1.2.840.113556.1.4.156	bf967a6a-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				0	16	0	0	
+COM-Other-Prog-Id	cOMOtherProgId	1.2.840.113556.1.4.253	281416dd-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+Company	company	1.2.840.113556.1.2.146	f0f8ff88-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	64	16	16	0	0	
+COM-ProgID	cOMProgID	1.2.840.113556.1.4.21	bf96793d-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+COM-Treat-As-Class-Id	cOMTreatAsClassId	1.2.840.113556.1.4.251	281416db-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	1		36	36	0	16	0	0	
+COM-Typelib-Id	cOMTypelibId	1.2.840.113556.1.4.254	281416de-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	0		36	36	0	16	0	0	
+COM-Unique-LIBID	cOMUniqueLIBID	1.2.840.113556.1.4.250	281416da-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	1		36	36	0	16	0	0	
+Content-Indexing-Allowed	contentIndexingAllowed	1.2.840.113556.1.4.24	bf967943-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				0	16	0	0	
+Context-Menu	contextMenu	1.2.840.113556.1.4.499	4d8601ee-ac85-11d0-afe3-00c04fd930c9	2.5.5.12	64	0				0	16	0	0	
+Control-Access-Rights	controlAccessRights	1.2.840.113556.1.4.200	6da8a4fc-0e52-11d0-a286-00aa003049e2	2.5.5.10	127	0		16	16	0	16	0	0	
+Cost	cost	1.2.840.113556.1.2.135	bf967944-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	0	0	0	
+Country-Code	countryCode	1.2.840.113556.1.4.25	5fd42471-1262-11d0-a060-00aa006c33ed	2.5.5.9	10	1		0	65535	16	16	0	0	
+Create-Dialog	createDialog	1.2.840.113556.1.4.810	2b09958a-8931-11d1-aebc-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Create-Time-Stamp	createTimeStamp	2.5.18.1	2df90d73-009f-11d2-aa4c-00c04fd7d83a	2.5.5.11	24	1				0	134217748	1	0	
+Create-Wizard-Ext	createWizardExt	1.2.840.113556.1.4.812	2b09958b-8931-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Creation-Time	creationTime	1.2.840.113556.1.4.26	bf967946-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Creation-Wizard	creationWizard	1.2.840.113556.1.4.498	4d8601ed-ac85-11d0-afe3-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Creator	creator	1.2.840.113556.1.4.679	7bfdcb85-4807-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+CRL-Object	cRLObject	1.2.840.113556.1.4.689	963d2737-48be-11d1-a9c3-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+CRL-Partitioned-Revocation-List	cRLPartitionedRevocationList	1.2.840.113556.1.4.683	963d2731-48be-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+Cross-Certificate-Pair	crossCertificatePair	2.5.4.40	167757b2-47f3-11d1-a9c3-0000f80367c1	2.5.5.10	127	0				0	16	0	0	
+Current-Location	currentLocation	1.2.840.113556.1.4.335	1f0075fc-7e40-11d0-afd6-00c04fd930c9	2.5.5.10	127	1		32	32	0	16	0	0	
+Current-Parent-CA	currentParentCA	1.2.840.113556.1.4.696	963d273f-48be-11d1-a9c3-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+Current-Value	currentValue	1.2.840.113556.1.4.27	bf967947-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	0	0	
+Curr-Machine-Id	currMachineId	1.2.840.113556.1.4.337	1f0075fe-7e40-11d0-afd6-00c04fd930c9	2.5.5.10	127	1		16	16	0	16	0	0	
+DBCS-Pwd	dBCSPwd	1.2.840.113556.1.4.55	bf96799c-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	0	0	
+Domain-Component	dc	0.9.2342.19200300.100.1.25	19195a55-6da0-11d0-afd3-00c04fd930c9	2.5.5.12	64	1		1	255	0	18	0	1	
+Default-Class-Store	defaultClassStore	1.2.840.113556.1.4.213	bf967948-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0				0	16	0	0	
+Default-Group	defaultGroup	1.2.840.113556.1.4.480	720bc4e2-a54a-11d0-afdf-00c04fd930c9	2.5.5.1	127	1				0	16	0	0	
+Default-Hiding-Value	defaultHidingValue	1.2.840.113556.1.4.518	b7b13116-b82e-11d0-afee-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+Default-Local-Policy-Object	defaultLocalPolicyObject	1.2.840.113556.1.4.57	bf96799f-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1				0	16	0	0	
+Default-Object-Category	defaultObjectCategory	1.2.840.113556.1.4.783	26d97367-6070-11d1-a9c6-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Default-Priority	defaultPriority	1.2.840.113556.1.4.232	281416c8-1968-11d0-a28f-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Default-Security-Descriptor	defaultSecurityDescriptor	1.2.840.113556.1.4.224	807a6d30-1669-11d0-a064-00aa006c33ed	2.5.5.12	64	1		0	32767	0	16	0	0	
+Delta-Revocation-List	deltaRevocationList	2.5.4.53	167757b5-47f3-11d1-a9c3-0000f80367c1	2.5.5.10	127	0				0	0	0	0	
+Department	department	1.2.840.113556.1.2.141	bf96794f-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	64	16	16	0	0	
+departmentNumber	departmentNumber	2.16.840.1.113730.3.1.2	be9ef6ee-cbc7-4f22-b27b-96967e7ee585	2.5.5.12	64	0				0	0	0	0	
+Description	description	2.5.4.13	bf967950-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		0	1024	0	16	0	1	
+Desktop-Profile	desktopProfile	1.2.840.113556.1.4.346	eea65906-8ac6-11d0-afda-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Destination-Indicator	destinationIndicator	2.5.4.27	bf967951-0de6-11d0-a285-00aa003049e2	2.5.5.5	22	0		1	128	0	16	0	0	
+dhcp-Classes	dhcpClasses	1.2.840.113556.1.4.715	963d2750-48be-11d1-a9c3-0000f80367c1	2.5.5.10	127	0				0	16	0	0	
+dhcp-Flags	dhcpFlags	1.2.840.113556.1.4.700	963d2741-48be-11d1-a9c3-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+dhcp-Identification	dhcpIdentification	1.2.840.113556.1.4.701	963d2742-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+dhcp-Mask	dhcpMask	1.2.840.113556.1.4.706	963d2747-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+dhcp-MaxKey	dhcpMaxKey	1.2.840.113556.1.4.719	963d2754-48be-11d1-a9c3-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+dhcp-Obj-Description	dhcpObjDescription	1.2.840.113556.1.4.703	963d2744-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+dhcp-Obj-Name	dhcpObjName	1.2.840.113556.1.4.702	963d2743-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+dhcp-Options	dhcpOptions	1.2.840.113556.1.4.714	963d274f-48be-11d1-a9c3-0000f80367c1	2.5.5.10	127	0				0	16	0	0	
+dhcp-Properties	dhcpProperties	1.2.840.113556.1.4.718	963d2753-48be-11d1-a9c3-0000f80367c1	2.5.5.10	127	0				0	16	0	0	
+dhcp-Ranges	dhcpRanges	1.2.840.113556.1.4.707	963d2748-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+dhcp-Reservations	dhcpReservations	1.2.840.113556.1.4.709	963d274a-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+dhcp-Servers	dhcpServers	1.2.840.113556.1.4.704	963d2745-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+dhcp-Sites	dhcpSites	1.2.840.113556.1.4.708	963d2749-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+dhcp-State	dhcpState	1.2.840.113556.1.4.717	963d2752-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+dhcp-Subnets	dhcpSubnets	1.2.840.113556.1.4.705	963d2746-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+dhcp-Type	dhcpType	1.2.840.113556.1.4.699	963d273b-48be-11d1-a9c3-0000f80367c1	2.5.5.9	10	1				1	16	0	0	
+dhcp-Unique-Key	dhcpUniqueKey	1.2.840.113556.1.4.698	963d273a-48be-11d1-a9c3-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+dhcp-Update-Time	dhcpUpdateTime	1.2.840.113556.1.4.720	963d2755-48be-11d1-a9c3-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+Reports	directReports	1.2.840.113556.1.2.436	bf967a1c-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0	43			0	16	1	0	
+Display-Name	displayName	1.2.840.113556.1.2.13	bf967953-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	256	5	16	0	1	
+Display-Name-Printable	displayNamePrintable	1.2.840.113556.1.2.353	bf967954-0de6-11d0-a285-00aa003049e2	2.5.5.5	22	1		1	256	0	16	0	0	
+Obj-Dist-Name	distinguishedName	2.5.4.49	bf9679e4-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1				8	19	1	1	
+DIT-Content-Rules	dITContentRules	2.5.21.2	9a7ad946-ca53-11d1-bbd0-0080c76670c0	2.5.5.12	64	0				0	134217748	1	0	
+Division	division	1.2.840.113556.1.4.261	fe6136a0-2073-11d0-a9c2-00aa006c33ed	2.5.5.12	64	1		0	256	16	16	0	0	
+DMD-Location	dMDLocation	1.2.840.113556.1.2.36	f0f8ff8b-1191-11d0-a060-00aa006c33ed	2.5.5.1	127	1				0	16	1	0	
+DMD-Name	dmdName	1.2.840.113556.1.2.598	167757b9-47f3-11d1-a9c3-0000f80367c1	2.5.5.12	64	1		1	1024	0	16	0	0	
+DN-Reference-Update	dNReferenceUpdate	1.2.840.113556.1.4.1242	2df90d86-009f-11d2-aa4c-00c04fd7d83a	2.5.5.1	127	0				8	16	1	0	
+Dns-Allow-Dynamic	dnsAllowDynamic	1.2.840.113556.1.4.378	e0fa1e65-9b45-11d0-afdd-00c04fd930c9	2.5.5.8	1	1				0	16	0	0	
+Dns-Allow-XFR	dnsAllowXFR	1.2.840.113556.1.4.379	e0fa1e66-9b45-11d0-afdd-00c04fd930c9	2.5.5.8	1	1				0	16	0	0	
+DNS-Host-Name	dNSHostName	1.2.840.113556.1.4.619	72e39547-7b18-11d1-adef-00c04fd8d5cd	2.5.5.12	64	1		0	2048	0	16	0	1	
+Dns-Notify-Secondaries	dnsNotifySecondaries	1.2.840.113556.1.4.381	e0fa1e68-9b45-11d0-afdd-00c04fd930c9	2.5.5.9	10	0				0	16	0	0	
+DNS-Property	dNSProperty	1.2.840.113556.1.4.1306	675a15fe-3b70-11d2-90cc-00c04fd91ab1	2.5.5.10	127	0				0	16	0	0	
+Dns-Record	dnsRecord	1.2.840.113556.1.4.382	e0fa1e69-9b45-11d0-afdd-00c04fd930c9	2.5.5.10	127	0				0	16	0	0	
+Dns-Root	dnsRoot	1.2.840.113556.1.4.28	bf967959-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	255	1	16	0	0	
+Dns-Secure-Secondaries	dnsSecureSecondaries	1.2.840.113556.1.4.380	e0fa1e67-9b45-11d0-afdd-00c04fd930c9	2.5.5.9	10	0				0	16	0	0	
+DNS-Tombstoned	dNSTombstoned	1.2.840.113556.1.4.1414	d5eb2eb7-be4e-463b-a214-634a44d7392e	2.5.5.8	1	1				1	16	0	0	
+documentAuthor	documentAuthor	0.9.2342.19200300.100.1.14	f18a8e19-af5f-4478-b096-6f35c27eb83f	2.5.5.1	127	0				0	0	0	0	
+documentIdentifier	documentIdentifier	0.9.2342.19200300.100.1.11	0b21ce82-ff63-46d9-90fb-c8b9f24e97b9	2.5.5.12	64	0		1	256	0	0	0	0	
+documentLocation	documentLocation	0.9.2342.19200300.100.1.15	b958b14e-ac6d-4ec4-8892-be70b69f7281	2.5.5.12	64	0		1	256	0	0	0	0	
+documentPublisher	documentPublisher	0.9.2342.19200300.100.1.56	170f09d7-eb69-448a-9a30-f1afecfd32d7	2.5.5.12	64	0		1	256	0	0	0	0	
+documentTitle	documentTitle	0.9.2342.19200300.100.1.12	de265a9c-ff2c-47b9-91dc-6e6fe2c43062	2.5.5.12	64	0		1	256	0	0	0	0	
+documentVersion	documentVersion	0.9.2342.19200300.100.1.13	94b3a8a9-d613-4cec-9aad-5fbcc1046b43	2.5.5.12	64	0		1	256	0	0	0	0	
+Domain-Certificate-Authorities	domainCAs	1.2.840.113556.1.4.668	7bfdcb7a-4807-11d1-a9c3-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+Domain-Cross-Ref	domainCrossRef	1.2.840.113556.1.4.472	b000ea7b-a086-11d0-afdd-00c04fd930c9	2.5.5.1	127	1				0	16	0	0	
+Domain-ID	domainID	1.2.840.113556.1.4.686	963d2734-48be-11d1-a9c3-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Domain-Identifier	domainIdentifier	1.2.840.113556.1.4.755	7f561278-5301-11d1-a9c5-0000f80367c1	2.5.5.9	10	1				0	16	1	0	
+Domain-Policy-Object	domainPolicyObject	1.2.840.113556.1.4.32	bf96795d-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1				0	16	0	0	
+Domain-Policy-Reference	domainPolicyReference	1.2.840.113556.1.4.422	80a67e2a-9f22-11d0-afdd-00c04fd930c9	2.5.5.1	127	1				0	16	0	0	
+Domain-Replica	domainReplica	1.2.840.113556.1.4.158	bf96795e-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	32767	0	16	0	0	
+Domain-Wide-Policy	domainWidePolicy	1.2.840.113556.1.4.421	80a67e29-9f22-11d0-afdd-00c04fd930c9	2.5.5.10	127	0				0	16	0	0	
+drink	drink	0.9.2342.19200300.100.1.5	1a1aa5b5-262e-4df6-af04-2cf6b0d80048	2.5.5.12	64	0		1	256	0	0	0	0	
+Driver-Name	driverName	1.2.840.113556.1.4.229	281416c5-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	1				0	16	0	1	
+Driver-Version	driverVersion	1.2.840.113556.1.4.276	ba305f6e-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+DSA-Signature	dSASignature	1.2.840.113556.1.2.74	167757bc-47f3-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+DS-Core-Propagation-Data	dSCorePropagationData	1.2.840.113556.1.4.1357	d167aa4b-8b08-11d2-9939-0000f87a57d4	2.5.5.11	24	0				0	19	1	1	
+DS-Heuristics	dSHeuristics	1.2.840.113556.1.2.212	f0f8ff86-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1				0	16	0	0	
+DS-UI-Admin-Maximum	dSUIAdminMaximum	1.2.840.113556.1.4.1344	ee8d0ae0-6f91-11d2-9905-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+DS-UI-Admin-Notification	dSUIAdminNotification	1.2.840.113556.1.4.1343	f6ea0a94-6f91-11d2-9905-0000f87a57d4	2.5.5.12	64	0				0	16	0	0	
+DS-UI-Shell-Maximum	dSUIShellMaximum	1.2.840.113556.1.4.1345	fcca766a-6f91-11d2-9905-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+Dynamic-LDAP-Server	dynamicLDAPServer	1.2.840.113556.1.4.537	52458021-ca6a-11d0-afff-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+EFSPolicy	eFSPolicy	1.2.840.113556.1.4.268	8e4eb2ec-4712-11d0-a1a0-00c04fd930c9	2.5.5.10	127	0				0	16	0	0	
+Employee-ID	employeeID	1.2.840.113556.1.4.35	bf967962-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	16	0	16	0	0	
+Employee-Number	employeeNumber	1.2.840.113556.1.2.610	a8df73ef-c5ea-11d1-bbcb-0080c76670c0	2.5.5.12	64	1		1	512	0	0	0	0	
+Employee-Type	employeeType	1.2.840.113556.1.2.613	a8df73f0-c5ea-11d1-bbcb-0080c76670c0	2.5.5.12	64	1		1	256	16	0	0	0	
+Enabled	Enabled	1.2.840.113556.1.2.557	a8df73f2-c5ea-11d1-bbcb-0080c76670c0	2.5.5.8	1	1				0	16	0	0	
+Enabled-Connection	enabledConnection	1.2.840.113556.1.4.36	bf967963-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				0	16	0	0	
+Enrollment-Providers	enrollmentProviders	1.2.840.113556.1.4.825	2a39c5b3-8960-11d1-aebc-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Entry-TTL	entryTTL	1.3.6.1.4.1.1466.101.119.3	d213decc-d81a-4384-aac2-dcfcfd631cf8	2.5.5.9	10	1		0	31557600	0	20	0	0	
+Extended-Attribute-Info	extendedAttributeInfo	1.2.840.113556.1.4.909	9a7ad947-ca53-11d1-bbd0-0080c76670c0	2.5.5.12	64	0				0	134217748	1	0	
+Extended-Chars-Allowed	extendedCharsAllowed	1.2.840.113556.1.2.380	bf967966-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				0	16	0	0	
+Extended-Class-Info	extendedClassInfo	1.2.840.113556.1.4.908	9a7ad948-ca53-11d1-bbd0-0080c76670c0	2.5.5.12	64	0				0	134217748	1	0	
+Extension-Name	extensionName	1.2.840.113556.1.2.227	bf967972-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	255	0	16	0	0	
+Extra-Columns	extraColumns	1.2.840.113556.1.4.1687	d24e2846-1dd9-4bcf-99d7-a6227cc86da7	2.5.5.12	64	0				0	16	0	0	
+Facsimile-Telephone-Number	facsimileTelephoneNumber	2.5.4.23	bf967974-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	64	0	16	0	0	
+File-Ext-Priority	fileExtPriority	1.2.840.113556.1.4.816	d9e18315-8939-11d1-aebc-0000f80367c1	2.5.5.12	64	0				1	16	0	0	
+Flags	flags	1.2.840.113556.1.4.38	bf967976-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	1	
+Flat-Name	flatName	1.2.840.113556.1.4.511	b7b13117-b82e-11d0-afee-0000f80367c1	2.5.5.12	64	1				1	16	0	0	
+Force-Logoff	forceLogoff	1.2.840.113556.1.4.39	bf967977-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Foreign-Identifier	foreignIdentifier	1.2.840.113556.1.4.356	3e97891e-8c01-11d0-afda-00c04fd930c9	2.5.5.10	127	1				0	16	0	0	
+Friendly-Names	friendlyNames	1.2.840.113556.1.4.682	7bfdcb88-4807-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+From-Entry	fromEntry	1.2.840.113556.1.4.910	9a7ad949-ca53-11d1-bbd0-0080c76670c0	2.5.5.8	1	0				0	134217748	1	0	
+From-Server	fromServer	1.2.840.113556.1.4.40	bf967979-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1				1	16	0	0	
+Frs-Computer-Reference	frsComputerReference	1.2.840.113556.1.4.869	2a132578-9373-11d1-aebc-0000f80367c1	2.5.5.1	127	1	102			0	18	0	1	
+Frs-Computer-Reference-BL	frsComputerReferenceBL	1.2.840.113556.1.4.870	2a132579-9373-11d1-aebc-0000f80367c1	2.5.5.1	127	0	103			0	16	1	0	
+FRS-Control-Data-Creation	fRSControlDataCreation	1.2.840.113556.1.4.871	2a13257a-9373-11d1-aebc-0000f80367c1	2.5.5.12	64	1		0	32	0	16	0	0	
+FRS-Control-Inbound-Backlog	fRSControlInboundBacklog	1.2.840.113556.1.4.872	2a13257b-9373-11d1-aebc-0000f80367c1	2.5.5.12	64	1		0	32	0	16	0	0	
+FRS-Control-Outbound-Backlog	fRSControlOutboundBacklog	1.2.840.113556.1.4.873	2a13257c-9373-11d1-aebc-0000f80367c1	2.5.5.12	64	1		0	32	0	16	0	0	
+FRS-Directory-Filter	fRSDirectoryFilter	1.2.840.113556.1.4.484	1be8f171-a9ff-11d0-afe2-00c04fd930c9	2.5.5.12	64	1		0	2048	0	16	0	0	
+FRS-DS-Poll	fRSDSPoll	1.2.840.113556.1.4.490	1be8f177-a9ff-11d0-afe2-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+FRS-Extensions	fRSExtensions	1.2.840.113556.1.4.536	52458020-ca6a-11d0-afff-0000f80367c1	2.5.5.10	127	1		0	65536	0	16	0	0	
+FRS-Fault-Condition	fRSFaultCondition	1.2.840.113556.1.4.491	1be8f178-a9ff-11d0-afe2-00c04fd930c9	2.5.5.12	64	1		1	16	0	16	0	0	
+FRS-File-Filter	fRSFileFilter	1.2.840.113556.1.4.483	1be8f170-a9ff-11d0-afe2-00c04fd930c9	2.5.5.12	64	1		0	2048	0	16	0	0	
+FRS-Flags	fRSFlags	1.2.840.113556.1.4.874	2a13257d-9373-11d1-aebc-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+FRS-Level-Limit	fRSLevelLimit	1.2.840.113556.1.4.534	5245801e-ca6a-11d0-afff-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+FRS-Member-Reference	fRSMemberReference	1.2.840.113556.1.4.875	2a13257e-9373-11d1-aebc-0000f80367c1	2.5.5.1	127	1	104			0	18	0	1	
+FRS-Member-Reference-BL	fRSMemberReferenceBL	1.2.840.113556.1.4.876	2a13257f-9373-11d1-aebc-0000f80367c1	2.5.5.1	127	0	105			0	16	1	0	
+FRS-Partner-Auth-Level	fRSPartnerAuthLevel	1.2.840.113556.1.4.877	2a132580-9373-11d1-aebc-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+FRS-Primary-Member	fRSPrimaryMember	1.2.840.113556.1.4.878	2a132581-9373-11d1-aebc-0000f80367c1	2.5.5.1	127	1	106			0	16	0	0	
+FRS-Replica-Set-GUID	fRSReplicaSetGUID	1.2.840.113556.1.4.533	5245801a-ca6a-11d0-afff-0000f80367c1	2.5.5.10	127	1		16	16	0	16	0	0	
+FRS-Replica-Set-Type	fRSReplicaSetType	1.2.840.113556.1.4.31	26d9736b-6070-11d1-a9c6-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+FRS-Root-Path	fRSRootPath	1.2.840.113556.1.4.487	1be8f174-a9ff-11d0-afe2-00c04fd930c9	2.5.5.12	64	1		0	2048	0	16	0	0	
+FRS-Root-Security	fRSRootSecurity	1.2.840.113556.1.4.535	5245801f-ca6a-11d0-afff-0000f80367c1	2.5.5.15	66	1		0	65535	0	16	0	0	
+FRS-Service-Command	fRSServiceCommand	1.2.840.113556.1.4.500	ddac0cee-af8f-11d0-afeb-00c04fd930c9	2.5.5.12	64	1		0	512	0	16	0	0	
+FRS-Service-Command-Status	fRSServiceCommandStatus	1.2.840.113556.1.4.879	2a132582-9373-11d1-aebc-0000f80367c1	2.5.5.12	64	1		0	512	0	16	0	0	
+FRS-Staging-Path	fRSStagingPath	1.2.840.113556.1.4.488	1be8f175-a9ff-11d0-afe2-00c04fd930c9	2.5.5.12	64	1		0	2048	0	16	0	0	
+FRS-Time-Last-Command	fRSTimeLastCommand	1.2.840.113556.1.4.880	2a132583-9373-11d1-aebc-0000f80367c1	2.5.5.11	24	1				0	16	0	0	
+FRS-Time-Last-Config-Change	fRSTimeLastConfigChange	1.2.840.113556.1.4.881	2a132584-9373-11d1-aebc-0000f80367c1	2.5.5.11	24	1				0	16	0	0	
+FRS-Update-Timeout	fRSUpdateTimeout	1.2.840.113556.1.4.485	1be8f172-a9ff-11d0-afe2-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+FRS-Version	fRSVersion	1.2.840.113556.1.4.882	2a132585-9373-11d1-aebc-0000f80367c1	2.5.5.12	64	1		0	32	0	16	0	0	
+FRS-Version-GUID	fRSVersionGUID	1.2.840.113556.1.4.43	26d9736c-6070-11d1-a9c6-0000f80367c1	2.5.5.10	127	1		16	16	0	16	0	0	
+FRS-Working-Path	fRSWorkingPath	1.2.840.113556.1.4.486	1be8f173-a9ff-11d0-afe2-00c04fd930c9	2.5.5.12	64	1		0	2048	0	16	0	0	
+FSMO-Role-Owner	fSMORoleOwner	1.2.840.113556.1.4.369	66171887-8f3c-11d0-afda-00c04fd930c9	2.5.5.1	127	1				1	16	0	0	
+Garbage-Coll-Period	garbageCollPeriod	1.2.840.113556.1.2.301	5fd424a1-1262-11d0-a060-00aa006c33ed	2.5.5.9	10	1				0	16	0	0	
+gecos	gecos	1.3.6.1.1.1.1.2	a3e03f1f-1d55-4253-a0af-30c2a784e46e	2.5.5.5	22	1				0	0	0	0	
+Generated-Connection	generatedConnection	1.2.840.113556.1.4.41	bf96797a-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				0	16	0	0	
+Generation-Qualifier	generationQualifier	2.5.4.44	16775804-47f3-11d1-a9c3-0000f80367c1	2.5.5.12	64	1		1	64	0	16	0	0	
+gidNumber	gidNumber	1.3.6.1.1.1.1.1	c5b95f0c-ec9e-41c4-849c-b46597ed6696	2.5.5.9	10	1				1	0	0	0	
+Given-Name	givenName	2.5.4.42	f0f8ff8e-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	64	5	16	0	1	
+Global-Address-List	globalAddressList	1.2.840.113556.1.4.1245	f754c748-06f4-11d2-aa53-00c04fd7d83a	2.5.5.1	127	0				0	16	0	0	
+Global-Address-List2	globalAddressList2	1.2.840.113556.1.4.2047	4898f63d-4112-477c-8826-3ca00bd8277d	2.5.5.1	127	0	2124			0	16	0	0	
+Governs-ID	governsID	1.2.840.113556.1.2.22	bf96797d-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	1				8	16	1	0	
+GPC-File-Sys-Path	gPCFileSysPath	1.2.840.113556.1.4.894	f30e3bc1-9ff0-11d1-b603-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+GPC-Functionality-Version	gPCFunctionalityVersion	1.2.840.113556.1.4.893	f30e3bc0-9ff0-11d1-b603-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+GPC-Machine-Extension-Names	gPCMachineExtensionNames	1.2.840.113556.1.4.1348	32ff8ecc-783f-11d2-9916-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+GPC-User-Extension-Names	gPCUserExtensionNames	1.2.840.113556.1.4.1349	42a75fc6-783f-11d2-9916-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+GPC-WQL-Filter	gPCWQLFilter	1.2.840.113556.1.4.1694	7bd4c7a6-1add-4436-8c04-3999a880154c	2.5.5.12	64	1				0	16	0	0	
+GP-Link	gPLink	1.2.840.113556.1.4.891	f30e3bbe-9ff0-11d1-b603-0000f80367c1	2.5.5.12	64	1				0	16	0	1	
+GP-Options	gPOptions	1.2.840.113556.1.4.892	f30e3bbf-9ff0-11d1-b603-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Group-Attributes	groupAttributes	1.2.840.113556.1.4.152	bf96797e-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				1	16	0	0	
+Group-Membership-SAM	groupMembershipSAM	1.2.840.113556.1.4.166	bf967980-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	0	0	
+Group-Priority	groupPriority	1.2.840.113556.1.4.345	eea65905-8ac6-11d0-afda-00c04fd930c9	2.5.5.12	64	0				0	16	0	0	
+Groups-to-Ignore	groupsToIgnore	1.2.840.113556.1.4.344	eea65904-8ac6-11d0-afda-00c04fd930c9	2.5.5.12	64	0				0	16	0	0	
+Group-Type	groupType	1.2.840.113556.1.4.750	9a9a021e-4a5b-11d1-a9c3-0000f80367c1	2.5.5.9	10	1				9	18	0	1	
+Has-Master-NCs	hasMasterNCs	1.2.840.113556.1.2.14	bf967982-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0	76			0	16	1	0	
+Has-Partial-Replica-NCs	hasPartialReplicaNCs	1.2.840.113556.1.2.15	bf967981-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0	74			0	16	1	0	
+Help-Data16	helpData16	1.2.840.113556.1.2.402	5fd424a7-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	16	0	0	
+Help-Data32	helpData32	1.2.840.113556.1.2.9	5fd424a8-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	16	0	0	
+Help-File-Name	helpFileName	1.2.840.113556.1.2.327	5fd424a9-1262-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	13	0	16	0	0	
+Hide-From-AB	hideFromAB	1.2.840.113556.1.4.1780	ec05b750-a977-4efe-8e8d-ba6c1a6e33a8	2.5.5.8	1	1				0	0	0	0	
+Home-Directory	homeDirectory	1.2.840.113556.1.4.44	bf967985-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				16	16	0	0	
+Home-Drive	homeDrive	1.2.840.113556.1.4.45	bf967986-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				16	16	0	0	
+Phone-Home-Primary	homePhone	0.9.2342.19200300.100.1.20	f0f8ffa1-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	64	0	16	0	1	
+Address-Home	homePostalAddress	1.2.840.113556.1.2.617	16775781-47f3-11d1-a9c3-0000f80367c1	2.5.5.12	64	1		1	4096	0	0	0	0	
+host	host	0.9.2342.19200300.100.1.9	6043df71-fa48-46cf-ab7c-cbd54644b22d	2.5.5.12	64	0		1	256	0	0	0	0	
+houseIdentifier	houseIdentifier	2.5.4.51	a45398b7-c44a-4eb6-82d3-13c10946dbfe	2.5.5.12	64	0		1	32768	0	0	0	0	
+Icon-Path	iconPath	1.2.840.113556.1.4.219	f0f8ff83-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	0		0	2048	0	16	0	0	
+Implemented-Categories	implementedCategories	1.2.840.113556.1.4.320	7d6c0e92-7e20-11d0-afd6-00c04fd930c9	2.5.5.10	127	0		16	16	1	16	0	0	
+IndexedScopes	indexedScopes	1.2.840.113556.1.4.681	7bfdcb87-4807-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Comment	info	1.2.840.113556.1.2.81	bf96793e-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	1024	0	16	0	0	
+Initial-Auth-Incoming	initialAuthIncoming	1.2.840.113556.1.4.539	52458023-ca6a-11d0-afff-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Initial-Auth-Outgoing	initialAuthOutgoing	1.2.840.113556.1.4.540	52458024-ca6a-11d0-afff-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Initials	initials	2.5.4.43	f0f8ff90-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	6	0	16	0	0	
+Install-Ui-Level	installUiLevel	1.2.840.113556.1.4.847	96a7dd64-9118-11d1-aebc-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Instance-Type	instanceType	1.2.840.113556.1.2.1	bf96798c-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				8	18	1	1	
+International-ISDN-Number	internationalISDNNumber	2.5.4.25	bf96798d-0de6-11d0-a285-00aa003049e2	2.5.5.6	18	0		1	16	0	16	0	0	
+Inter-Site-Topology-Failover	interSiteTopologyFailover	1.2.840.113556.1.4.1248	b7c69e60-2cc7-11d2-854e-00a0c983f608	2.5.5.9	10	1				0	16	0	0	
+Inter-Site-Topology-Generator	interSiteTopologyGenerator	1.2.840.113556.1.4.1246	b7c69e5e-2cc7-11d2-854e-00a0c983f608	2.5.5.1	127	1				0	16	0	0	
+Inter-Site-Topology-Renew	interSiteTopologyRenew	1.2.840.113556.1.4.1247	b7c69e5f-2cc7-11d2-854e-00a0c983f608	2.5.5.9	10	1				0	16	0	0	
+Invocation-Id	invocationId	1.2.840.113556.1.2.115	bf96798e-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				1	16	1	0	
+ipHostNumber	ipHostNumber	1.3.6.1.1.1.1.19	de8bb721-85dc-4fde-b687-9657688e667e	2.5.5.5	22	0				0	0	0	0	
+ipNetmaskNumber	ipNetmaskNumber	1.3.6.1.1.1.1.21	6ff64fcd-462e-4f62-b44a-9a5347659eb9	2.5.5.5	22	1				0	0	0	0	
+ipNetworkNumber	ipNetworkNumber	1.3.6.1.1.1.1.20	4e3854f4-3087-42a4-a813-bb0c528958d3	2.5.5.5	22	1				0	0	0	0	
+Phone-Ip-Primary	ipPhone	1.2.840.113556.1.4.721	4d146e4a-48d4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	1	
+ipProtocolNumber	ipProtocolNumber	1.3.6.1.1.1.1.17	ebf5c6eb-0e2d-4415-9670-1081993b4211	2.5.5.9	10	1				0	0	0	0	
+Ipsec-Data	ipsecData	1.2.840.113556.1.4.623	b40ff81f-427a-11d1-a9c2-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+Ipsec-Data-Type	ipsecDataType	1.2.840.113556.1.4.622	b40ff81e-427a-11d1-a9c2-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Ipsec-Filter-Reference	ipsecFilterReference	1.2.840.113556.1.4.629	b40ff823-427a-11d1-a9c2-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+Ipsec-ID	ipsecID	1.2.840.113556.1.4.621	b40ff81d-427a-11d1-a9c2-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Ipsec-ISAKMP-Reference	ipsecISAKMPReference	1.2.840.113556.1.4.626	b40ff820-427a-11d1-a9c2-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Ipsec-Name	ipsecName	1.2.840.113556.1.4.620	b40ff81c-427a-11d1-a9c2-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+IPSEC-Negotiation-Policy-Action	iPSECNegotiationPolicyAction	1.2.840.113556.1.4.888	07383075-91df-11d1-aebc-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Ipsec-Negotiation-Policy-Reference	ipsecNegotiationPolicyReference	1.2.840.113556.1.4.628	b40ff822-427a-11d1-a9c2-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+IPSEC-Negotiation-Policy-Type	iPSECNegotiationPolicyType	1.2.840.113556.1.4.887	07383074-91df-11d1-aebc-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Ipsec-NFA-Reference	ipsecNFAReference	1.2.840.113556.1.4.627	b40ff821-427a-11d1-a9c2-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+Ipsec-Owners-Reference	ipsecOwnersReference	1.2.840.113556.1.4.624	b40ff824-427a-11d1-a9c2-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+Ipsec-Policy-Reference	ipsecPolicyReference	1.2.840.113556.1.4.517	b7b13118-b82e-11d0-afee-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+ipServicePort	ipServicePort	1.3.6.1.1.1.1.15	ff2daebf-f463-495a-8405-3e483641eaa2	2.5.5.9	10	1				0	0	0	0	
+ipServiceProtocol	ipServiceProtocol	1.3.6.1.1.1.1.16	cd96ec0b-1ed6-43b4-b26b-f170b645883f	2.5.5.5	22	0				0	0	0	0	
+Is-Critical-System-Object	isCriticalSystemObject	1.2.840.113556.1.4.868	00fbf30d-91fe-11d1-aebc-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+Is-Defunct	isDefunct	1.2.840.113556.1.4.661	28630ebe-41d5-11d1-a9c1-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+Is-Deleted	isDeleted	1.2.840.113556.1.2.48	bf96798f-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				0	18	1	1	
+Is-Ephemeral	isEphemeral	1.2.840.113556.1.4.1212	f4c453f0-c5f1-11d1-bbcb-0080c76670c0	2.5.5.8	1	1				0	16	1	0	
+Is-Member-Of-Partial-Attribute-Set	isMemberOfPartialAttributeSet	1.2.840.113556.1.4.639	19405b9d-3cfa-11d1-a9c0-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+Is-Privilege-Holder	isPrivilegeHolder	1.2.840.113556.1.4.638	19405b9c-3cfa-11d1-a9c0-0000f80367c1	2.5.5.1	127	0	71			0	16	1	0	
+Is-Recycled	isRecycled	1.2.840.113556.1.4.2058	8fb59256-55f1-444b-aacb-f5b482fe3459	2.5.5.8	1	1				8	18	1	1	
+Is-Single-Valued	isSingleValued	1.2.840.113556.1.2.33	bf967992-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				0	16	1	0	
+jpegPhoto	jpegPhoto	0.9.2342.19200300.100.1.60	bac80572-09c4-4fa9-9ae6-7628d7adbe0e	2.5.5.10	127	0				0	0	0	0	
+Keywords	keywords	1.2.840.113556.1.4.48	bf967993-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	256	1	16	0	1	
+Knowledge-Information	knowledgeInformation	2.5.4.2	1677581f-47f3-11d1-a9c3-0000f80367c1	2.5.5.4	20	0				0	0	0	0	
+Locality-Name	l	2.5.4.7	bf9679a2-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	128	17	18	0	1	
+labeledURI	labeledURI	1.3.6.1.4.1.250.1.57	c569bb46-c680-44bc-a273-e6c227d71b45	2.5.5.12	64	0				0	0	0	0	
+Last-Backup-Restoration-Time	lastBackupRestorationTime	1.2.840.113556.1.4.519	1fbb0be8-ba63-11d0-afef-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+Last-Content-Indexed	lastContentIndexed	1.2.840.113556.1.4.50	bf967995-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Last-Known-Parent	lastKnownParent	1.2.840.113556.1.4.781	52ab8670-5709-11d1-a9c6-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Last-Logoff	lastLogoff	1.2.840.113556.1.4.51	bf967996-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	17	0	0	
+Last-Logon	lastLogon	1.2.840.113556.1.4.52	bf967997-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	17	0	0	
+Last-Logon-Timestamp	lastLogonTimestamp	1.2.840.113556.1.4.1696	c0e20a04-0e5a-4ff3-9482-5efeaecd7060	2.5.5.16	65	1				1	16	0	1	
+Last-Set-Time	lastSetTime	1.2.840.113556.1.4.53	bf967998-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Last-Update-Sequence	lastUpdateSequence	1.2.840.113556.1.4.330	7d6c0e9c-7e20-11d0-afd6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+LDAP-Admin-Limits	lDAPAdminLimits	1.2.840.113556.1.4.843	7359a352-90f7-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+LDAP-Display-Name	lDAPDisplayName	1.2.840.113556.1.2.460	bf96799a-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	256	9	16	0	1	
+LDAP-IPDeny-List	lDAPIPDenyList	1.2.840.113556.1.4.844	7359a353-90f7-11d1-aebc-0000f80367c1	2.5.5.10	127	0				0	16	0	0	
+Legacy-Exchange-DN	legacyExchangeDN	1.2.840.113556.1.4.655	28630ebc-41d5-11d1-a9c1-0000f80367c1	2.5.5.4	20	1				13	16	0	1	
+Link-ID	linkID	1.2.840.113556.1.2.50	bf96799b-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	1	0	
+Link-Track-Secret	linkTrackSecret	1.2.840.113556.1.4.269	2ae80fe2-47b4-11d0-a1a4-00c04fd930c9	2.5.5.10	127	1		0	16	0	16	0	0	
+Lm-Pwd-History	lmPwdHistory	1.2.840.113556.1.4.160	bf96799d-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+Locale-ID	localeID	1.2.840.113556.1.4.58	bf9679a1-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	0				16	16	0	0	
+Localization-Display-Id	localizationDisplayId	1.2.840.113556.1.4.1353	a746f0d1-78d0-11d2-9916-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+Localized-Description	localizedDescription	1.2.840.113556.1.4.817	d9e18316-8939-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Local-Policy-Flags	localPolicyFlags	1.2.840.113556.1.4.56	bf96799e-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Local-Policy-Reference	localPolicyReference	1.2.840.113556.1.4.457	80a67e4d-9f22-11d0-afdd-00c04fd930c9	2.5.5.1	127	1				0	16	0	0	
+Location	location	1.2.840.113556.1.4.222	09dcb79f-165f-11d0-a064-00aa006c33ed	2.5.5.12	64	1		0	1024	1	16	0	1	
+Lockout-Duration	lockoutDuration	1.2.840.113556.1.4.60	bf9679a5-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Lock-Out-Observation-Window	lockOutObservationWindow	1.2.840.113556.1.4.61	bf9679a4-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Lockout-Threshold	lockoutThreshold	1.2.840.113556.1.4.73	bf9679a6-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Lockout-Time	lockoutTime	1.2.840.113556.1.4.662	28630ebf-41d5-11d1-a9c1-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+loginShell	loginShell	1.3.6.1.1.1.1.4	a553d12c-3231-4c5e-8adf-8d189697721e	2.5.5.5	22	1				0	0	0	0	
+Logon-Count	logonCount	1.2.840.113556.1.4.169	bf9679aa-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	17	0	0	
+Logon-Hours	logonHours	1.2.840.113556.1.4.64	bf9679ab-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				16	16	0	0	
+Logon-Workstation	logonWorkstation	1.2.840.113556.1.4.65	bf9679ac-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				16	16	0	0	
+LSA-Creation-Time	lSACreationTime	1.2.840.113556.1.4.66	bf9679ad-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+LSA-Modified-Count	lSAModifiedCount	1.2.840.113556.1.4.67	bf9679ae-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+macAddress	macAddress	1.3.6.1.1.1.1.22	e6a522dd-9770-43e1-89de-1de5044328f7	2.5.5.5	22	0				0	0	0	0	
+Machine-Architecture	machineArchitecture	1.2.840.113556.1.4.68	bf9679af-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	0				0	16	0	0	
+Machine-Password-Change-Interval	machinePasswordChangeInterval	1.2.840.113556.1.4.520	c9b6358e-bb38-11d0-afef-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+Machine-Role	machineRole	1.2.840.113556.1.4.71	bf9679b2-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Machine-Wide-Policy	machineWidePolicy	1.2.840.113556.1.4.459	80a67e4f-9f22-11d0-afdd-00c04fd930c9	2.5.5.10	127	0				0	16	0	0	
+E-mail-Addresses	mail	0.9.2342.19200300.100.1.3	bf967961-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	256	1	16	0	1	
+SMTP-Mail-Address	mailAddress	1.2.840.113556.1.4.786	26d9736f-6070-11d1-a9c6-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Managed-By	managedBy	1.2.840.113556.1.4.653	0296c120-40da-11d1-a9c0-0000f80367c1	2.5.5.1	127	1	72			0	16	0	0	
+Managed-Objects	managedObjects	1.2.840.113556.1.4.654	0296c124-40da-11d1-a9c0-0000f80367c1	2.5.5.1	127	0	73			0	16	1	0	
+Manager	manager	0.9.2342.19200300.100.1.10	bf9679b5-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1	42			16	16	0	1	
+MAPI-ID	mAPIID	1.2.840.113556.1.2.49	bf9679b7-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	1	0	
+Marshalled-Interface	marshalledInterface	1.2.840.113556.1.4.72	bf9679b9-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+Mastered-By	masteredBy	1.2.840.113556.1.4.1409	e48e64e0-12c9-11d3-9102-00c04fd91ab1	2.5.5.1	127	0	77			0	16	1	0	
+Max-Pwd-Age	maxPwdAge	1.2.840.113556.1.4.74	bf9679bb-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Max-Renew-Age	maxRenewAge	1.2.840.113556.1.4.75	bf9679bc-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Max-Storage	maxStorage	1.2.840.113556.1.4.76	bf9679bd-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				16	16	0	0	
+Max-Ticket-Age	maxTicketAge	1.2.840.113556.1.4.77	bf9679be-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+May-Contain	mayContain	1.2.840.113556.1.2.25	bf9679bf-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	16	0	0	
+meetingAdvertiseScope	meetingAdvertiseScope	1.2.840.113556.1.4.582	11b6cc8b-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingApplication	meetingApplication	1.2.840.113556.1.4.573	11b6cc83-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+meetingBandwidth	meetingBandwidth	1.2.840.113556.1.4.589	11b6cc92-48c4-11d1-a9c3-0000f80367c1	2.5.5.9	10	0				0	16	0	0	
+meetingBlob	meetingBlob	1.2.840.113556.1.4.590	11b6cc93-48c4-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	0	1	
+meetingContactInfo	meetingContactInfo	1.2.840.113556.1.4.578	11b6cc87-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingDescription	meetingDescription	1.2.840.113556.1.4.567	11b6cc7e-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	1	
+meetingEndTime	meetingEndTime	1.2.840.113556.1.4.588	11b6cc91-48c4-11d1-a9c3-0000f80367c1	2.5.5.11	24	0				0	16	0	0	
+meetingID	meetingID	1.2.840.113556.1.4.565	11b6cc7c-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingIP	meetingIP	1.2.840.113556.1.4.580	11b6cc89-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingIsEncrypted	meetingIsEncrypted	1.2.840.113556.1.4.585	11b6cc8e-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingKeyword	meetingKeyword	1.2.840.113556.1.4.568	11b6cc7f-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+meetingLanguage	meetingLanguage	1.2.840.113556.1.4.574	11b6cc84-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+meetingLocation	meetingLocation	1.2.840.113556.1.4.569	11b6cc80-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+meetingMaxParticipants	meetingMaxParticipants	1.2.840.113556.1.4.576	11b6cc85-48c4-11d1-a9c3-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+meetingName	meetingName	1.2.840.113556.1.4.566	11b6cc7d-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	1	
+meetingOriginator	meetingOriginator	1.2.840.113556.1.4.577	11b6cc86-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingOwner	meetingOwner	1.2.840.113556.1.4.579	11b6cc88-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingProtocol	meetingProtocol	1.2.840.113556.1.4.570	11b6cc81-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	1	
+meetingRating	meetingRating	1.2.840.113556.1.4.584	11b6cc8d-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+meetingRecurrence	meetingRecurrence	1.2.840.113556.1.4.586	11b6cc8f-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingScope	meetingScope	1.2.840.113556.1.4.581	11b6cc8a-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+meetingStartTime	meetingStartTime	1.2.840.113556.1.4.587	11b6cc90-48c4-11d1-a9c3-0000f80367c1	2.5.5.11	24	0				0	16	0	0	
+meetingType	meetingType	1.2.840.113556.1.4.571	11b6cc82-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+meetingURL	meetingURL	1.2.840.113556.1.4.583	11b6cc8c-48c4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Member	member	2.5.4.31	bf9679c0-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0	2			0	18	0	1	
+memberNisNetgroup	memberNisNetgroup	1.3.6.1.1.1.1.13	0f6a17dc-53e5-4be8-9442-8f3ce2f9012a	2.5.5.5	22	0				0	0	0	0	
+Is-Member-Of-DL	memberOf	1.2.840.113556.1.2.102	bf967991-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0	3			16	16	1	0	
+memberUid	memberUid	1.3.6.1.1.1.1.12	03dab236-672e-4f61-ab64-f77d2dc2ffab	2.5.5.5	22	0				0	0	0	0	
+MHS-OR-Address	mhsORAddress	1.2.840.113556.1.4.650	0296c122-40da-11d1-a9c0-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Other-Name	middleName	2.16.840.1.113730.3.1.34	bf9679f2-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	64	0	16	0	0	
+Min-Pwd-Age	minPwdAge	1.2.840.113556.1.4.78	bf9679c2-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Min-Pwd-Length	minPwdLength	1.2.840.113556.1.4.79	bf9679c3-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Min-Ticket-Age	minTicketAge	1.2.840.113556.1.4.80	bf9679c4-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Phone-Mobile-Primary	mobile	0.9.2342.19200300.100.1.41	f0f8ffa3-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	64	0	16	0	0	
+Modified-Count	modifiedCount	1.2.840.113556.1.4.168	bf9679c5-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	17	0	0	
+Modified-Count-At-Last-Prom	modifiedCountAtLastProm	1.2.840.113556.1.4.81	bf9679c6-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Modify-Time-Stamp	modifyTimeStamp	2.5.18.2	9a7ad94a-ca53-11d1-bbd0-0080c76670c0	2.5.5.11	24	1				0	134217748	1	0	
+Moniker	moniker	1.2.840.113556.1.4.82	bf9679c7-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+Moniker-Display-Name	monikerDisplayName	1.2.840.113556.1.4.83	bf9679c8-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+Move-Tree-State	moveTreeState	1.2.840.113556.1.4.1305	1f2ac2c8-3b71-11d2-90cc-00c04fd91ab1	2.5.5.10	127	0				0	16	0	0	
+MS-DS-Consistency-Child-Count	mS-DS-ConsistencyChildCount	1.2.840.113556.1.4.1361	178b7bc2-b63a-11d2-90e1-00c04fd91ab1	2.5.5.9	10	1				0	16	0	0	
+MS-DS-Consistency-Guid	mS-DS-ConsistencyGuid	1.2.840.113556.1.4.1360	23773dc2-b63a-11d2-90e1-00c04fd91ab1	2.5.5.10	127	1				0	16	0	0	
+MS-DS-Creator-SID	mS-DS-CreatorSID	1.2.840.113556.1.4.1410	c5e60132-1480-11d3-91c1-0000f87a57d4	2.5.5.17	4	1				1	16	1	0	
+MS-DS-Machine-Account-Quota	ms-DS-MachineAccountQuota	1.2.840.113556.1.4.1411	d064fb68-1480-11d3-91c1-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+MS-DS-Replicates-NC-Reason	mS-DS-ReplicatesNCReason	1.2.840.113556.1.4.1408	0ea12b84-08b3-11d3-91bc-0000f87a57d4	2.5.5.7	127	0				0	16	0	0	
+ms-DS-User-Account-Auto-Locked	ms-DS-UserAccountAutoLocked	1.2.840.113556.1.4.1857	f2dd7bab-1f3b-47cf-89fa-143b56ad0a3d	2.5.5.8	1	1				0	20	0	0	
+ms-DS-User-Encrypted-Text-Password-Allowed	ms-DS-UserEncryptedTextPasswordAllowed	1.2.840.113556.1.4.1856	5a87c7f2-93c5-454c-a8c5-8cb09613292e	2.5.5.8	1	1				0	16	0	0	
+ms-DS-User-Password-Not-Required	ms-DS-UserPasswordNotRequired	1.2.840.113556.1.4.1854	8f066172-a25e-4f53-8dcd-0a67d5fb883d	2.5.5.8	1	1				0	16	0	0	
+ms-net-ieee-80211-GP-PolicyData	ms-net-ieee-80211-GP-PolicyData	1.2.840.113556.1.4.1952	9c1495a5-4d76-468e-991e-1433b0a67855	2.5.5.12	64	1				0	16	0	0	
+ms-net-ieee-80211-GP-PolicyGUID	ms-net-ieee-80211-GP-PolicyGUID	1.2.840.113556.1.4.1951	35697062-1eaf-448b-ac1e-388e0be4fdee	2.5.5.12	64	1				0	16	0	0	
+ms-net-ieee-80211-GP-PolicyReserved	ms-net-ieee-80211-GP-PolicyReserved	1.2.840.113556.1.4.1953	0f69c62e-088e-4ff5-a53a-e923cec07c0a	2.5.5.10	127	1				0	16	0	0	
+ms-net-ieee-8023-GP-PolicyData	ms-net-ieee-8023-GP-PolicyData	1.2.840.113556.1.4.1955	8398948b-7457-4d91-bd4d-8d7ed669c9f7	2.5.5.12	64	1				0	16	0	0	
+ms-net-ieee-8023-GP-PolicyGUID	ms-net-ieee-8023-GP-PolicyGUID	1.2.840.113556.1.4.1954	94a7b05a-b8b2-4f59-9c25-39e69baa1684	2.5.5.12	64	1				0	16	0	0	
+ms-net-ieee-8023-GP-PolicyReserved	ms-net-ieee-8023-GP-PolicyReserved	1.2.840.113556.1.4.1956	d3c527c7-2606-4deb-8cfd-18426feec8ce	2.5.5.10	127	1				0	16	0	0	
+MS-SQL-Alias	mS-SQL-Alias	1.2.840.113556.1.4.1395	e0c6baae-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				1	16	0	1	
+MS-SQL-AllowAnonymousSubscription	mS-SQL-AllowAnonymousSubscription	1.2.840.113556.1.4.1394	db77be4a-ccee-11d2-9993-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-AllowImmediateUpdatingSubscription	mS-SQL-AllowImmediateUpdatingSubscription	1.2.840.113556.1.4.1404	c4186b6e-d34b-11d2-999a-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-AllowKnownPullSubscription	mS-SQL-AllowKnownPullSubscription	1.2.840.113556.1.4.1403	c3bb7054-d34b-11d2-999a-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-AllowQueuedUpdatingSubscription	mS-SQL-AllowQueuedUpdatingSubscription	1.2.840.113556.1.4.1405	c458ca80-d34b-11d2-999a-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-AllowSnapshotFilesFTPDownloading	mS-SQL-AllowSnapshotFilesFTPDownloading	1.2.840.113556.1.4.1406	c49b8be8-d34b-11d2-999a-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-AppleTalk	mS-SQL-AppleTalk	1.2.840.113556.1.4.1378	8fda89f4-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Applications	mS-SQL-Applications	1.2.840.113556.1.4.1400	fbcda2ea-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	0				0	16	0	0	
+MS-SQL-Build	mS-SQL-Build	1.2.840.113556.1.4.1368	603e94c4-ccee-11d2-9993-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+MS-SQL-CharacterSet	mS-SQL-CharacterSet	1.2.840.113556.1.4.1370	696177a6-ccee-11d2-9993-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+MS-SQL-Clustered	mS-SQL-Clustered	1.2.840.113556.1.4.1373	7778bd90-ccee-11d2-9993-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-ConnectionURL	mS-SQL-ConnectionURL	1.2.840.113556.1.4.1383	a92d23da-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Contact	mS-SQL-Contact	1.2.840.113556.1.4.1365	4f6cbdd8-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-CreationDate	mS-SQL-CreationDate	1.2.840.113556.1.4.1397	ede14754-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Database	mS-SQL-Database	1.2.840.113556.1.4.1393	d5a0dbdc-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				1	16	0	1	
+MS-SQL-Description	mS-SQL-Description	1.2.840.113556.1.4.1390	8386603c-ccef-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-GPSHeight	mS-SQL-GPSHeight	1.2.840.113556.1.4.1387	bcdd4f0e-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-GPSLatitude	mS-SQL-GPSLatitude	1.2.840.113556.1.4.1385	b222ba0e-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-GPSLongitude	mS-SQL-GPSLongitude	1.2.840.113556.1.4.1386	b7577c94-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-InformationDirectory	mS-SQL-InformationDirectory	1.2.840.113556.1.4.1392	d0aedb2e-ccee-11d2-9993-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-InformationURL	mS-SQL-InformationURL	1.2.840.113556.1.4.1382	a42cd510-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Keywords	mS-SQL-Keywords	1.2.840.113556.1.4.1401	01e9a98a-ccef-11d2-9993-0000f87a57d4	2.5.5.12	64	0				0	16	0	0	
+MS-SQL-Language	mS-SQL-Language	1.2.840.113556.1.4.1389	c57f72f4-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-LastBackupDate	mS-SQL-LastBackupDate	1.2.840.113556.1.4.1398	f2b6abca-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-LastDiagnosticDate	mS-SQL-LastDiagnosticDate	1.2.840.113556.1.4.1399	f6d6dd88-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-LastUpdatedDate	mS-SQL-LastUpdatedDate	1.2.840.113556.1.4.1381	9fcc43d4-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Location	mS-SQL-Location	1.2.840.113556.1.4.1366	561c9644-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Memory	mS-SQL-Memory	1.2.840.113556.1.4.1367	5b5d448c-ccee-11d2-9993-0000f87a57d4	2.5.5.16	65	1				0	16	0	0	
+MS-SQL-MultiProtocol	mS-SQL-MultiProtocol	1.2.840.113556.1.4.1375	8157fa38-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Name	mS-SQL-Name	1.2.840.113556.1.4.1363	3532dfd8-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				1	16	0	1	
+MS-SQL-NamedPipe	mS-SQL-NamedPipe	1.2.840.113556.1.4.1374	7b91c840-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-PublicationURL	mS-SQL-PublicationURL	1.2.840.113556.1.4.1384	ae0c11b8-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Publisher	mS-SQL-Publisher	1.2.840.113556.1.4.1402	c1676858-d34b-11d2-999a-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-RegisteredOwner	mS-SQL-RegisteredOwner	1.2.840.113556.1.4.1364	48fd44ea-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-ServiceAccount	mS-SQL-ServiceAccount	1.2.840.113556.1.4.1369	64933a3e-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Size	mS-SQL-Size	1.2.840.113556.1.4.1396	e9098084-ccee-11d2-9993-0000f87a57d4	2.5.5.16	65	1				0	16	0	0	
+MS-SQL-SortOrder	mS-SQL-SortOrder	1.2.840.113556.1.4.1371	6ddc42c0-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-SPX	mS-SQL-SPX	1.2.840.113556.1.4.1376	86b08004-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-Status	mS-SQL-Status	1.2.840.113556.1.4.1380	9a7d4770-ccee-11d2-9993-0000f87a57d4	2.5.5.16	65	1				0	16	0	0	
+MS-SQL-TCPIP	mS-SQL-TCPIP	1.2.840.113556.1.4.1377	8ac263a6-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-ThirdParty	mS-SQL-ThirdParty	1.2.840.113556.1.4.1407	c4e311fc-d34b-11d2-999a-0000f87a57d4	2.5.5.8	1	1				0	16	0	0	
+MS-SQL-Type	mS-SQL-Type	1.2.840.113556.1.4.1391	ca48eba8-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+MS-SQL-UnicodeSortOrder	mS-SQL-UnicodeSortOrder	1.2.840.113556.1.4.1372	72dc918a-ccee-11d2-9993-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+MS-SQL-Version	mS-SQL-Version	1.2.840.113556.1.4.1388	c07cc1d0-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				1	16	0	1	
+MS-SQL-Vines	mS-SQL-Vines	1.2.840.113556.1.4.1379	94c56394-ccee-11d2-9993-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+ms-Authz-Central-Access-Policy-ID	msAuthz-CentralAccessPolicyID	1.2.840.113556.1.4.2154	62f29b60-be74-4630-9456-2f6691993a86	2.5.5.17	4	1				0	16	0	0	
+ms-Authz-Effective-Security-Policy	msAuthz-EffectiveSecurityPolicy	1.2.840.113556.1.4.2150	07831919-8f94-4fb6-8a42-91545dccdad3	2.5.5.12	64	1				0	16	0	0	
+ms-Authz-Last-Effective-Security-Policy	msAuthz-LastEffectiveSecurityPolicy	1.2.840.113556.1.4.2152	8e1685c6-3e2f-48a2-a58d-5af0ea789fa0	2.5.5.12	64	1				0	16	0	0	
+ms-Authz-Member-Rules-In-Central-Access-Policy	msAuthz-MemberRulesInCentralAccessPolicy	1.2.840.113556.1.4.2155	57f22f7a-377e-42c3-9872-cec6f21d2e3e	2.5.5.1	127	0	2184			0	16	0	0	
+ms-Authz-Member-Rules-In-Central-Access-Policy-BL	msAuthz-MemberRulesInCentralAccessPolicyBL	1.2.840.113556.1.4.2156	516e67cf-fedd-4494-bb3a-bc506a948891	2.5.5.1	127	0	2185			0	16	0	0	
+ms-Authz-Proposed-Security-Policy	msAuthz-ProposedSecurityPolicy	1.2.840.113556.1.4.2151	b946bece-09b5-4b6a-b25a-4b63a330e80e	2.5.5.12	64	1				0	16	0	0	
+ms-Authz-Resource-Condition	msAuthz-ResourceCondition	1.2.840.113556.1.4.2153	80997877-f874-4c68-864d-6e508a83bdbd	2.5.5.12	64	1				0	16	0	0	
+ms-COM-DefaultPartitionLink	msCOM-DefaultPartitionLink	1.2.840.113556.1.4.1427	998b10f7-aa1a-4364-b867-753d197fe670	2.5.5.1	127	1				0	16	0	0	
+ms-COM-ObjectId	msCOM-ObjectId	1.2.840.113556.1.4.1428	430f678b-889f-41f2-9843-203b5a65572f	2.5.5.10	127	1				0	16	0	0	
+ms-COM-PartitionLink	msCOM-PartitionLink	1.2.840.113556.1.4.1423	09abac62-043f-4702-ac2b-6ca15eee5754	2.5.5.1	127	0	1040			0	16	0	0	
+ms-COM-PartitionSetLink	msCOM-PartitionSetLink	1.2.840.113556.1.4.1424	67f121dc-7d02-4c7d-82f5-9ad4c950ac34	2.5.5.1	127	0	1041			0	17	1	0	
+ms-COM-UserLink	msCOM-UserLink	1.2.840.113556.1.4.1425	9e6f3a4d-242c-4f37-b068-36b57f9fc852	2.5.5.1	127	0	1049			0	17	1	0	
+ms-COM-UserPartitionSetLink	msCOM-UserPartitionSetLink	1.2.840.113556.1.4.1426	8e940c8a-e477-4367-b08d-ff2ff942dcd7	2.5.5.1	127	1	1048			0	16	0	0	
+Mscope-Id	mscopeId	1.2.840.113556.1.4.716	963d2751-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	1				0	16	0	0	
+ms-DFS-Comment-v2	msDFS-Commentv2	1.2.840.113556.1.4.2036	b786cec9-61fd-4523-b2c1-5ceb3860bb32	2.5.5.12	64	1		0	32766	0	16	0	0	
+ms-DFS-Generation-GUID-v2	msDFS-GenerationGUIDv2	1.2.840.113556.1.4.2032	35b8b3d9-c58f-43d6-930e-5040f2f1a781	2.5.5.10	127	1		16	16	0	16	0	0	
+ms-DFS-Last-Modified-v2	msDFS-LastModifiedv2	1.2.840.113556.1.4.2034	3c095e8a-314e-465b-83f5-ab8277bcf29b	2.5.5.11	24	1				0	16	0	0	
+ms-DFS-Link-Identity-GUID-v2	msDFS-LinkIdentityGUIDv2	1.2.840.113556.1.4.2041	edb027f3-5726-4dee-8d4e-dbf07e1ad1f1	2.5.5.10	127	1		16	16	0	16	0	0	
+ms-DFS-Link-Path-v2	msDFS-LinkPathv2	1.2.840.113556.1.4.2039	86b021f6-10ab-40a2-a252-1dc0cc3be6a9	2.5.5.12	64	1		0	32766	0	16	0	0	
+ms-DFS-Link-Security-Descriptor-v2	msDFS-LinkSecurityDescriptorv2	1.2.840.113556.1.4.2040	57cf87f7-3426-4841-b322-02b3b6e9eba8	2.5.5.15	66	1				0	16	0	0	
+ms-DFS-Namespace-Identity-GUID-v2	msDFS-NamespaceIdentityGUIDv2	1.2.840.113556.1.4.2033	200432ce-ec5f-4931-a525-d7f4afe34e68	2.5.5.10	127	1		16	16	0	16	0	0	
+ms-DFS-Properties-v2	msDFS-Propertiesv2	1.2.840.113556.1.4.2037	0c3e5bc5-eb0e-40f5-9b53-334e958dffdb	2.5.5.12	64	0		0	1024	0	16	0	0	
+ms-DFS-Schema-Major-Version	msDFS-SchemaMajorVersion	1.2.840.113556.1.4.2030	ec6d7855-704a-4f61-9aa6-c49a7c1d54c7	2.5.5.9	10	1		2	2	0	16	0	0	
+ms-DFS-Schema-Minor-Version	msDFS-SchemaMinorVersion	1.2.840.113556.1.4.2031	fef9a725-e8f1-43ab-bd86-6a0115ce9e38	2.5.5.9	10	1		0	0	0	16	0	0	
+ms-DFS-Short-Name-Link-Path-v2	msDFS-ShortNameLinkPathv2	1.2.840.113556.1.4.2042	2d7826f0-4cf7-42e9-a039-1110e0d9ca99	2.5.5.12	64	1		0	32766	0	16	0	0	
+ms-DFS-Target-List-v2	msDFS-TargetListv2	1.2.840.113556.1.4.2038	6ab126c6-fa41-4b36-809e-7ca91610d48f	2.5.5.10	127	1		0	2097152	0	16	0	0	
+ms-DFS-Ttl-v2	msDFS-Ttlv2	1.2.840.113556.1.4.2035	ea944d31-864a-4349-ada5-062e2c614f5e	2.5.5.9	10	1				0	16	0	0	
+ms-DFSR-CachePolicy	msDFSR-CachePolicy	1.2.840.113556.1.6.13.3.29	db7a08e7-fc76-4569-a45f-f5ecb66a88b5	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-CommonStagingPath	msDFSR-CommonStagingPath	1.2.840.113556.1.6.13.3.38	936eac41-d257-4bb9-bd55-f310a3cf09ad	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-CommonStagingSizeInMb	msDFSR-CommonStagingSizeInMb	1.2.840.113556.1.6.13.3.39	135eb00e-4846-458b-8ea2-a37559afd405	2.5.5.16	65	1				0	0	0	0	
+ms-DFSR-ComputerReference	msDFSR-ComputerReference	1.2.840.113556.1.6.13.3.101	6c7b5785-3d21-41bf-8a8a-627941544d5a	2.5.5.1	127	1	2050			0	0	0	0	
+ms-DFSR-ComputerReferenceBL	msDFSR-ComputerReferenceBL	1.2.840.113556.1.6.13.3.103	5eb526d7-d71b-44ae-8cc6-95460052e6ac	2.5.5.1	127	0	2051			0	0	0	0	
+ms-DFSR-ConflictPath	msDFSR-ConflictPath	1.2.840.113556.1.6.13.3.7	5cf0bcc8-60f7-4bff-bda6-aea0344eb151	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-ConflictSizeInMb	msDFSR-ConflictSizeInMb	1.2.840.113556.1.6.13.3.8	9ad33fc9-aacf-4299-bb3e-d1fc6ea88e49	2.5.5.16	65	1				0	0	0	0	
+ms-DFSR-ContentSetGuid	msDFSR-ContentSetGuid	1.2.840.113556.1.6.13.3.18	1035a8e1-67a8-4c21-b7bb-031cdf99d7a0	2.5.5.10	127	1		16	16	0	0	0	0	
+ms-DFSR-DefaultCompressionExclusionFilter	msDFSR-DefaultCompressionExclusionFilter	1.2.840.113556.1.6.13.3.34	87811bd5-cd8b-45cb-9f5d-980f3a9e0c97	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-DeletedPath	msDFSR-DeletedPath	1.2.840.113556.1.6.13.3.26	817cf0b8-db95-4914-b833-5a079ef65764	2.5.5.12	64	1				0	0	0	0	
+ms-DFSR-DeletedSizeInMb	msDFSR-DeletedSizeInMb	1.2.840.113556.1.6.13.3.27	53ed9ad1-9975-41f4-83f5-0c061a12553a	2.5.5.16	65	1				0	0	0	0	
+ms-DFSR-DfsLinkTarget	msDFSR-DfsLinkTarget	1.2.840.113556.1.6.13.3.24	f7b85ba9-3bf9-428f-aab4-2eee6d56f063	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-DfsPath	msDFSR-DfsPath	1.2.840.113556.1.6.13.3.21	2cc903e2-398c-443b-ac86-ff6b01eac7ba	2.5.5.12	64	1		0	32767	1	0	0	0	
+ms-DFSR-DirectoryFilter	msDFSR-DirectoryFilter	1.2.840.113556.1.6.13.3.13	93c7b477-1f2e-4b40-b7bf-007e8d038ccf	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-DisablePacketPrivacy	msDFSR-DisablePacketPrivacy	1.2.840.113556.1.6.13.3.32	6a84ede5-741e-43fd-9dd6-aa0f61578621	2.5.5.8	1	1				0	0	0	0	
+ms-DFSR-Enabled	msDFSR-Enabled	1.2.840.113556.1.6.13.3.9	03726ae7-8e7d-4446-8aae-a91657c00993	2.5.5.8	1	1				0	0	0	0	
+ms-DFSR-Extension	msDFSR-Extension	1.2.840.113556.1.6.13.3.2	78f011ec-a766-4b19-adcf-7b81ed781a4d	2.5.5.10	127	1		0	65536	0	0	0	0	
+ms-DFSR-FileFilter	msDFSR-FileFilter	1.2.840.113556.1.6.13.3.12	d68270ac-a5dc-4841-a6ac-cd68be38c181	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-Flags	msDFSR-Flags	1.2.840.113556.1.6.13.3.16	fe515695-3f61-45c8-9bfa-19c148c57b09	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-Keywords	msDFSR-Keywords	1.2.840.113556.1.6.13.3.15	048b4692-6227-4b67-a074-c4437083e14b	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-MaxAgeInCacheInMin	msDFSR-MaxAgeInCacheInMin	1.2.840.113556.1.6.13.3.31	2ab0e48d-ac4e-4afc-83e5-a34240db6198	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-MemberReference	msDFSR-MemberReference	1.2.840.113556.1.6.13.3.100	261337aa-f1c3-44b2-bbea-c88d49e6f0c7	2.5.5.1	127	1	2052			0	0	0	0	
+ms-DFSR-MemberReferenceBL	msDFSR-MemberReferenceBL	1.2.840.113556.1.6.13.3.102	adde62c6-1880-41ed-bd3c-30b7d25e14f0	2.5.5.1	127	0	2053			0	0	0	0	
+ms-DFSR-MinDurationCacheInMin	msDFSR-MinDurationCacheInMin	1.2.840.113556.1.6.13.3.30	4c5d607a-ce49-444a-9862-82a95f5d1fcc	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-OnDemandExclusionDirectoryFilter	msDFSR-OnDemandExclusionDirectoryFilter	1.2.840.113556.1.6.13.3.36	7d523aff-9012-49b2-9925-f922a0018656	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-OnDemandExclusionFileFilter	msDFSR-OnDemandExclusionFileFilter	1.2.840.113556.1.6.13.3.35	a68359dc-a581-4ee6-9015-5382c60f0fb4	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-Options	msDFSR-Options	1.2.840.113556.1.6.13.3.17	d6d67084-c720-417d-8647-b696237a114c	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-Options2	msDFSR-Options2	1.2.840.113556.1.6.13.3.37	11e24318-4ca6-4f49-9afe-e5eb1afa3473	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-Priority	msDFSR-Priority	1.2.840.113556.1.6.13.3.25	eb20e7d6-32ad-42de-b141-16ad2631b01b	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-RdcEnabled	msDFSR-RdcEnabled	1.2.840.113556.1.6.13.3.19	e3b44e05-f4a7-4078-a730-f48670a743f8	2.5.5.8	1	1				0	0	0	0	
+ms-DFSR-RdcMinFileSizeInKb	msDFSR-RdcMinFileSizeInKb	1.2.840.113556.1.6.13.3.20	f402a330-ace5-4dc1-8cc9-74d900bf8ae0	2.5.5.16	65	1				0	0	0	0	
+ms-DFSR-ReadOnly	msDFSR-ReadOnly	1.2.840.113556.1.6.13.3.28	5ac48021-e447-46e7-9d23-92c0c6a90dfb	2.5.5.8	1	1				0	0	0	0	
+ms-DFSR-ReplicationGroupGuid	msDFSR-ReplicationGroupGuid	1.2.840.113556.1.6.13.3.23	2dad8796-7619-4ff8-966e-0a5cc67b287f	2.5.5.10	127	1		16	16	1	0	0	0	
+ms-DFSR-ReplicationGroupType	msDFSR-ReplicationGroupType	1.2.840.113556.1.6.13.3.10	eeed0fc8-1001-45ed-80cc-bbf744930720	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-RootFence	msDFSR-RootFence	1.2.840.113556.1.6.13.3.22	51928e94-2cd8-4abe-b552-e50412444370	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-RootPath	msDFSR-RootPath	1.2.840.113556.1.6.13.3.3	d7d5e8c1-e61f-464f-9fcf-20bbe0a2ec54	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-RootSizeInMb	msDFSR-RootSizeInMb	1.2.840.113556.1.6.13.3.4	90b769ac-4413-43cf-ad7a-867142e740a3	2.5.5.16	65	1				0	0	0	0	
+ms-DFSR-Schedule	msDFSR-Schedule	1.2.840.113556.1.6.13.3.14	4699f15f-a71f-48e2-9ff5-5897c0759205	2.5.5.10	127	1		336	336	0	0	0	0	
+ms-DFSR-StagingCleanupTriggerInPercent	msDFSR-StagingCleanupTriggerInPercent	1.2.840.113556.1.6.13.3.40	d64b9c23-e1fa-467b-b317-6964d744d633	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-StagingPath	msDFSR-StagingPath	1.2.840.113556.1.6.13.3.5	86b9a69e-f0a6-405d-99bb-77d977992c2a	2.5.5.12	64	1		0	32767	0	0	0	0	
+ms-DFSR-StagingSizeInMb	msDFSR-StagingSizeInMb	1.2.840.113556.1.6.13.3.6	250a8f20-f6fc-4559-ae65-e4b24c67aebe	2.5.5.16	65	1				0	0	0	0	
+ms-DFSR-TombstoneExpiryInMin	msDFSR-TombstoneExpiryInMin	1.2.840.113556.1.6.13.3.11	23e35d4c-e324-4861-a22f-e199140dae00	2.5.5.9	10	1				0	0	0	0	
+ms-DFSR-Version	msDFSR-Version	1.2.840.113556.1.6.13.3.1	1a861408-38c3-49ea-ba75-85481a77c655	2.5.5.12	64	1				0	0	0	0	
+ms-DNS-DNSKEY-Records	msDNS-DNSKEYRecords	1.2.840.113556.1.4.2145	28c458f5-602d-4ac9-a77c-b3f1be503a7e	2.5.5.10	127	0				8	16	0	0	
+ms-DNS-DNSKEY-Record-Set-TTL	msDNS-DNSKEYRecordSetTTL	1.2.840.113556.1.4.2139	8f4e317f-28d7-442c-a6df-1f491f97b326	2.5.5.9	10	1		0	2592000	8	16	0	0	
+ms-DNS-DS-Record-Algorithms	msDNS-DSRecordAlgorithms	1.2.840.113556.1.4.2134	5c5b7ad2-20fa-44bb-beb3-34b9c0f65579	2.5.5.9	10	1				8	16	0	0	
+ms-DNS-DS-Record-Set-TTL	msDNS-DSRecordSetTTL	1.2.840.113556.1.4.2140	29869b7c-64c4-42fe-97d5-fbc2fa124160	2.5.5.9	10	1		0	2592000	8	16	0	0	
+ms-DNS-Is-Signed	msDNS-IsSigned	1.2.840.113556.1.4.2130	aa12854c-d8fc-4d5e-91ca-368b8d829bee	2.5.5.8	1	1				8	16	0	0	
+ms-DNS-Keymaster-Zones	msDNS-KeymasterZones	1.2.840.113556.1.4.2128	0be0dd3b-041a-418c-ace9-2f17d23e9d42	2.5.5.12	64	0				0	16	0	0	
+ms-DNS-Maintain-Trust-Anchor	msDNS-MaintainTrustAnchor	1.2.840.113556.1.4.2133	0dc063c1-52d9-4456-9e15-9c2434aafd94	2.5.5.9	10	1				8	16	0	0	
+ms-DNS-NSEC3-Current-Salt	msDNS-NSEC3CurrentSalt	1.2.840.113556.1.4.2149	387d9432-a6d1-4474-82cd-0a89aae084ae	2.5.5.12	64	1		0	510	8	16	0	0	
+ms-DNS-NSEC3-Hash-Algorithm	msDNS-NSEC3HashAlgorithm	1.2.840.113556.1.4.2136	ff9e5552-7db7-4138-8888-05ce320a0323	2.5.5.9	10	1				8	16	0	0	
+ms-DNS-NSEC3-Iterations	msDNS-NSEC3Iterations	1.2.840.113556.1.4.2138	80b70aab-8959-4ec0-8e93-126e76df3aca	2.5.5.9	10	1		0	10000	8	16	0	0	
+ms-DNS-NSEC3-OptOut	msDNS-NSEC3OptOut	1.2.840.113556.1.4.2132	7bea2088-8ce2-423c-b191-66ec506b1595	2.5.5.8	1	1				8	16	0	0	
+ms-DNS-NSEC3-Random-Salt-Length	msDNS-NSEC3RandomSaltLength	1.2.840.113556.1.4.2137	13361665-916c-4de7-a59d-b1ebbd0de129	2.5.5.9	10	1		0	255	8	16	0	0	
+ms-DNS-NSEC3-User-Salt	msDNS-NSEC3UserSalt	1.2.840.113556.1.4.2148	aff16770-9622-4fbc-a128-3088777605b9	2.5.5.12	64	1		0	510	8	16	0	0	
+ms-DNS-Parent-Has-Secure-Delegation	msDNS-ParentHasSecureDelegation	1.2.840.113556.1.4.2146	285c6964-c11a-499e-96d8-bf7c75a223c6	2.5.5.8	1	1				8	16	0	0	
+ms-DNS-Propagation-Time	msDNS-PropagationTime	1.2.840.113556.1.4.2147	ba340d47-2181-4ca0-a2f6-fae4479dab2a	2.5.5.9	10	1				8	16	0	0	
+ms-DNS-RFC5011-Key-Rollovers	msDNS-RFC5011KeyRollovers	1.2.840.113556.1.4.2135	27d93c40-065a-43c0-bdd8-cdf2c7d120aa	2.5.5.8	1	1				8	16	0	0	
+ms-DNS-Secure-Delegation-Polling-Period	msDNS-SecureDelegationPollingPeriod	1.2.840.113556.1.4.2142	f6b0f0be-a8e4-4468-8fd9-c3c47b8722f9	2.5.5.9	10	1		0	2592000	8	16	0	0	
+ms-DNS-Signature-Inception-Offset	msDNS-SignatureInceptionOffset	1.2.840.113556.1.4.2141	03d4c32e-e217-4a61-9699-7bbc4729a026	2.5.5.9	10	1		0	2592000	8	16	0	0	
+ms-DNS-Signing-Key-Descriptors	msDNS-SigningKeyDescriptors	1.2.840.113556.1.4.2143	3443d8cd-e5b6-4f3b-b098-659a0214a079	2.5.5.10	127	0				8	16	0	0	
+ms-DNS-Signing-Keys	msDNS-SigningKeys	1.2.840.113556.1.4.2144	b7673e6d-cad9-4e9e-b31a-63e8098fdd63	2.5.5.10	127	0				8	16	0	0	
+ms-DNS-Sign-With-NSEC3	msDNS-SignWithNSEC3	1.2.840.113556.1.4.2131	c79f2199-6da1-46ff-923c-1f3f800c721e	2.5.5.8	1	1				8	16	0	0	
+MS-DRM-Identity-Certificate	msDRM-IdentityCertificate	1.2.840.113556.1.4.1843	e85e1204-3434-41ad-9b56-e2901228fff0	2.5.5.10	127	0		1	10240	0	16	0	1	
+ms-DS-Additional-Dns-Host-Name	msDS-AdditionalDnsHostName	1.2.840.113556.1.4.1717	80863791-dbe9-4eb8-837e-7f0ab55d9ac7	2.5.5.12	64	0		0	2048	0	16	1	0	
+ms-DS-Additional-Sam-Account-Name	msDS-AdditionalSamAccountName	1.2.840.113556.1.4.1718	975571df-a4d5-429a-9f59-cdc6581d91e6	2.5.5.12	64	0		0	256	13	16	1	0	
+ms-DS-Allowed-DNS-Suffixes	msDS-AllowedDNSSuffixes	1.2.840.113556.1.4.1710	8469441b-9ac4-4e45-8205-bd219dbf672d	2.5.5.12	64	0		0	2048	0	16	0	0	
+ms-DS-Allowed-To-Act-On-Behalf-Of-Other-Identity	msDS-AllowedToActOnBehalfOfOtherIdentity	1.2.840.113556.1.4.2182	3f78c3e5-f79a-46bd-a0b8-9d18116ddc79	2.5.5.15	66	1		0	132096	0	16	1	0	
+ms-DS-Allowed-To-Delegate-To	msDS-AllowedToDelegateTo	1.2.840.113556.1.4.1787	800d94d7-b7a1-42a1-b14d-7cae1423d07f	2.5.5.12	64	0				0	16	0	0	
+MS-DS-All-Users-Trust-Quota	msDS-AllUsersTrustQuota	1.2.840.113556.1.4.1789	d3aa4a5c-4e03-4810-97aa-2b339e7a434b	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Applies-To-Resource-Types	msDS-AppliesToResourceTypes	1.2.840.113556.1.4.2195	693f2006-5764-3d4a-8439-58f04aab4b59	2.5.5.12	64	0				0	16	0	0	
+ms-DS-Approx-Immed-Subordinates	msDS-Approx-Immed-Subordinates	1.2.840.113556.1.4.1669	e185d243-f6ce-4adb-b496-b0c005d7823c	2.5.5.9	10	1				0	20	1	0	
+ms-DS-AuthenticatedAt-DC	msDS-AuthenticatedAtDC	1.2.840.113556.1.4.1958	3e1ee99c-6604-4489-89d9-84798a89515a	2.5.5.1	127	0	2112			0	16	0	0	
+ms-DS-AuthenticatedTo-Accountlist	msDS-AuthenticatedToAccountlist	1.2.840.113556.1.4.1957	e8b2c971-a6df-47bc-8d6f-62770d527aa5	2.5.5.1	127	0	2113			0	17	1	0	
+ms-DS-Auxiliary-Classes	msDS-Auxiliary-Classes	1.2.840.113556.1.4.1458	c4af1073-ee50-4be0-b8c0-89a41fe99abe	2.5.5.2	6	0				8	20	1	0	
+ms-DS-Az-Application-Data	msDS-AzApplicationData	1.2.840.113556.1.4.1819	503fc3e8-1cc6-461a-99a3-9eee04f402a7	2.5.5.12	64	1				0	16	0	0	
+ms-DS-Az-Application-Name	msDS-AzApplicationName	1.2.840.113556.1.4.1798	db5b0728-6208-4876-83b7-95d3e5695275	2.5.5.12	64	1		0	512	0	16	0	0	
+ms-DS-Az-Application-Version	msDS-AzApplicationVersion	1.2.840.113556.1.4.1817	7184a120-3ac4-47ae-848f-fe0ab20784d4	2.5.5.12	64	1				0	16	0	0	
+ms-DS-Az-Biz-Rule	msDS-AzBizRule	1.2.840.113556.1.4.1801	33d41ea8-c0c9-4c92-9494-f104878413fd	2.5.5.12	64	1		0	65536	0	16	0	0	
+ms-DS-Az-Biz-Rule-Language	msDS-AzBizRuleLanguage	1.2.840.113556.1.4.1802	52994b56-0e6c-4e07-aa5c-ef9d7f5a0e25	2.5.5.12	64	1		0	64	0	16	0	0	
+ms-DS-Az-Class-ID	msDS-AzClassId	1.2.840.113556.1.4.1816	013a7277-5c2d-49ef-a7de-b765b36a3f6f	2.5.5.12	64	1		0	40	0	16	0	0	
+ms-DS-Az-Domain-Timeout	msDS-AzDomainTimeout	1.2.840.113556.1.4.1795	6448f56a-ca70-4e2e-b0af-d20e4ce653d0	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Az-Generate-Audits	msDS-AzGenerateAudits	1.2.840.113556.1.4.1805	f90abab0-186c-4418-bb85-88447c87222a	2.5.5.8	1	1				0	16	0	0	
+ms-DS-Az-Generic-Data	msDS-AzGenericData	1.2.840.113556.1.4.1950	b5f7e349-7a5b-407c-a334-a31c3f538b98	2.5.5.12	64	1				0	16	0	0	
+ms-DS-Az-Last-Imported-Biz-Rule-Path	msDS-AzLastImportedBizRulePath	1.2.840.113556.1.4.1803	665acb5c-bb92-4dbc-8c59-b3638eab09b3	2.5.5.12	64	1		0	65536	0	16	0	0	
+ms-DS-Az-LDAP-Query	msDS-AzLDAPQuery	1.2.840.113556.1.4.1792	5e53368b-fc94-45c8-9d7d-daf31ee7112d	2.5.5.12	64	1		0	4096	0	16	0	0	
+ms-DS-Az-Major-Version	msDS-AzMajorVersion	1.2.840.113556.1.4.1824	cfb9adb7-c4b7-4059-9568-1ed9db6b7248	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Az-Minor-Version	msDS-AzMinorVersion	1.2.840.113556.1.4.1825	ee85ed93-b209-4788-8165-e702f51bfbf3	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Az-Object-Guid	msDS-AzObjectGuid	1.2.840.113556.1.4.1949	8491e548-6c38-4365-a732-af041569b02c	2.5.5.10	127	1		16	16	1	16	1	0	
+ms-DS-Az-Operation-ID	msDS-AzOperationID	1.2.840.113556.1.4.1800	a5f3b553-5d76-4cbe-ba3f-4312152cab18	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Az-Scope-Name	msDS-AzScopeName	1.2.840.113556.1.4.1799	515a6b06-2617-4173-8099-d5605df043c6	2.5.5.12	64	1		0	65536	0	16	0	0	
+ms-DS-Az-Script-Engine-Cache-Max	msDS-AzScriptEngineCacheMax	1.2.840.113556.1.4.1796	2629f66a-1f95-4bf3-a296-8e9d7b9e30c8	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Az-Script-Timeout	msDS-AzScriptTimeout	1.2.840.113556.1.4.1797	87d0fb41-2c8b-41f6-b972-11fdfd50d6b0	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Az-Task-Is-Role-Definition	msDS-AzTaskIsRoleDefinition	1.2.840.113556.1.4.1818	7b078544-6c82-4fe9-872f-ff48ad2b2e26	2.5.5.8	1	1				0	16	0	0	
+ms-DS-Behavior-Version	msDS-Behavior-Version	1.2.840.113556.1.4.1459	d31a8757-2447-4545-8081-3bb610cacbf2	2.5.5.9	10	1				0	16	1	0	
+ms-DS-BridgeHead-Servers-Used	msDS-BridgeHeadServersUsed	1.2.840.113556.1.4.2049	3ced1465-7b71-2541-8780-1e1ea6243a82	2.5.5.7	127	0	2160			0	25	0	0	
+ms-DS-Byte-Array	msDS-ByteArray	1.2.840.113556.1.4.1831	f0d8972e-dd5b-40e5-a51d-044c7c17ece7	2.5.5.10	127	0				0	0	0	0	
+ms-DS-Cached-Membership	msDS-Cached-Membership	1.2.840.113556.1.4.1441	69cab008-cdd4-4bc9-bab8-0ff37efe1b20	2.5.5.10	127	1				0	17	0	0	
+ms-DS-Cached-Membership-Time-Stamp	msDS-Cached-Membership-Time-Stamp	1.2.840.113556.1.4.1442	3566bf1f-beee-4dcb-8abe-ef89fcfec6c1	2.5.5.16	65	1				1	17	0	0	
+ms-DS-Claim-Attribute-Source	msDS-ClaimAttributeSource	1.2.840.113556.1.4.2099	eebc123e-bae6-4166-9e5b-29884a8b76b0	2.5.5.1	127	1				0	16	0	0	
+ms-DS-Claim-Is-Single-Valued	msDS-ClaimIsSingleValued	1.2.840.113556.1.4.2160	cd789fb9-96b4-4648-8219-ca378161af38	2.5.5.8	1	1				0	16	1	0	
+ms-DS-Claim-Is-Value-Space-Restricted	msDS-ClaimIsValueSpaceRestricted	1.2.840.113556.1.4.2159	0c2ce4c7-f1c3-4482-8578-c60d4bb74422	2.5.5.8	1	1				0	16	1	0	
+ms-DS-Claim-Possible-Values	msDS-ClaimPossibleValues	1.2.840.113556.1.4.2097	2e28edee-ed7c-453f-afe4-93bd86f2174f	2.5.5.12	64	1				0	16	0	0	
+ms-DS-Claim-Shares-Possible-Values-With	msDS-ClaimSharesPossibleValuesWith	1.2.840.113556.1.4.2101	52c8d13a-ce0b-4f57-892b-18f5a43a2400	2.5.5.1	127	1	2178			0	16	0	0	
+ms-DS-Claim-Shares-Possible-Values-With-BL	msDS-ClaimSharesPossibleValuesWithBL	1.2.840.113556.1.4.2102	54d522db-ec95-48f5-9bbd-1880ebbb2180	2.5.5.1	127	0	2179			0	16	0	0	
+ms-DS-Claim-Source	msDS-ClaimSource	1.2.840.113556.1.4.2157	fa32f2a6-f28b-47d0-bf91-663e8f910a72	2.5.5.12	64	1				0	16	0	0	
+ms-DS-Claim-Source-Type	msDS-ClaimSourceType	1.2.840.113556.1.4.2158	92f19c05-8dfa-4222-bbd1-2c4f01487754	2.5.5.12	64	1				0	16	0	0	
+ms-DS-Claim-Type-Applies-To-Class	msDS-ClaimTypeAppliesToClass	1.2.840.113556.1.4.2100	6afb0e4c-d876-437c-aeb6-c3e41454c272	2.5.5.1	127	0	2176			0	16	0	0	
+ms-DS-Claim-Value-Type	msDS-ClaimValueType	1.2.840.113556.1.4.2098	c66217b9-e48e-47f7-b7d5-6552b8afd619	2.5.5.16	65	1				0	16	1	0	
+ms-DS-Date-Time	msDS-DateTime	1.2.840.113556.1.4.1832	234fcbd8-fb52-4908-a328-fd9f6e58e403	2.5.5.11	24	0				0	0	0	0	
+ms-DS-Default-Quota	msDS-DefaultQuota	1.2.840.113556.1.4.1846	6818f726-674b-441b-8a3a-f40596374cea	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Deleted-Object-Lifetime	msDS-DeletedObjectLifetime	1.2.840.113556.1.4.2068	a9b38cb6-189a-4def-8a70-0fcfa158148e	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Disable-For-Instances	msDS-DisableForInstances	1.2.840.113556.1.4.1870	5f8f45cb-0fb7-fc4f-b44f-66f781aa66dd	2.5.5.1	127	0	2042			0	16	0	0	
+ms-DS-Disable-For-Instances-BL	msDS-DisableForInstancesBL	1.2.840.113556.1.4.1871	8f9d31dd-67ea-cd42-9b88-7cddb36c21f4	2.5.5.1	127	0	2043			0	16	1	0	
+ms-DS-DnsRootAlias	msDS-DnsRootAlias	1.2.840.113556.1.4.1719	2143acca-eead-4d29-b591-85fa49ce9173	2.5.5.12	64	1		0	255	0	16	0	0	
+ms-DS-Egress-Claims-Transformation-Policy	msDS-EgressClaimsTransformationPolicy	1.2.840.113556.1.4.2192	c137427e-9a73-b040-9190-1b095bb43288	2.5.5.1	127	1	2192			0	16	0	0	
+ms-DS-Enabled-Feature	msDS-EnabledFeature	1.2.840.113556.1.4.2061	5706aeaf-b940-4fb2-bcfc-5268683ad9fe	2.5.5.1	127	0	2168			0	16	1	1	
+ms-DS-Enabled-Feature-BL	msDS-EnabledFeatureBL	1.2.840.113556.1.4.2069	ce5b01bc-17c6-44b8-9dc1-a9668b00901b	2.5.5.1	127	0	2169			0	17	1	0	
+ms-DS-Entry-Time-To-Die	msDS-Entry-Time-To-Die	1.2.840.113556.1.4.1622	e1e9bad7-c6dd-4101-a843-794cec85b038	2.5.5.11	24	1				9	24	1	1	
+ms-DS-ExecuteScriptPassword	msDS-ExecuteScriptPassword	1.2.840.113556.1.4.1783	9d054a5a-d187-46c1-9d85-42dfc44a56dd	2.5.5.10	127	1		0	64	0	17	1	0	
+ms-DS-External-Key	msDS-ExternalKey	1.2.840.113556.1.4.1833	b92fd528-38ac-40d4-818d-0433380837c1	2.5.5.12	64	0				0	0	0	0	
+ms-DS-External-Store	msDS-ExternalStore	1.2.840.113556.1.4.1834	604877cd-9cdb-47c7-b03d-3daadb044910	2.5.5.12	64	0				0	0	0	0	
+ms-DS-Failed-Interactive-Logon-Count	msDS-FailedInteractiveLogonCount	1.2.840.113556.1.4.1972	dc3ca86f-70ad-4960-8425-a4d6313d93dd	2.5.5.9	10	1				0	16	1	0	
+ms-DS-Failed-Interactive-Logon-Count-At-Last-Successful-Logon	msDS-FailedInteractiveLogonCountAtLastSuccessfulLogon	1.2.840.113556.1.4.1973	c5d234e5-644a-4403-a665-e26e0aef5e98	2.5.5.9	10	1				0	16	1	0	
+ms-DS-Filter-Containers	msDS-FilterContainers	1.2.840.113556.1.4.1703	fb00dcdf-ac37-483a-9c12-ac53a6603033	2.5.5.12	64	0		1	64	0	16	0	0	
+ms-DS-Generation-Id	msDS-GenerationId	1.2.840.113556.1.4.2166	1e5d393d-8cb7-4b4f-840a-973b36cc09c3	2.5.5.10	127	1		16	16	0	17	1	0	
+ms-DS-GeoCoordinates-Altitude	msDS-GeoCoordinatesAltitude	1.2.840.113556.1.4.2183	a11703b7-5641-4d9c-863e-5fb3325e74e0	2.5.5.16	65	1				1	0	0	0	
+ms-DS-GeoCoordinates-Latitude	msDS-GeoCoordinatesLatitude	1.2.840.113556.1.4.2184	dc66d44e-3d43-40f5-85c5-3c12e169927e	2.5.5.16	65	1				1	0	0	0	
+ms-DS-GeoCoordinates-Longitude	msDS-GeoCoordinatesLongitude	1.2.840.113556.1.4.2185	94c42110-bae4-4cea-8577-af813af5da25	2.5.5.16	65	1				1	0	0	0	
+ms-DS-GroupMSAMembership	msDS-GroupMSAMembership	1.2.840.113556.1.4.2200	888eedd6-ce04-df40-b462-b8a50e41ba38	2.5.5.15	66	1				0	16	0	0	
+ms-DS-HAB-Seniority-Index	msDS-HABSeniorityIndex	1.2.840.113556.1.4.1997	def449f1-fd3b-4045-98cf-d9658da788b5	2.5.5.9	10	1				1	16	0	1	
+ms-DS-Has-Domain-NCs	msDS-HasDomainNCs	1.2.840.113556.1.4.1820	6f17e347-a842-4498-b8b3-15e007da4fed	2.5.5.1	127	0	2026	4	4	0	16	1	0	
+ms-DS-Has-Full-Replica-NCs	msDS-hasFullReplicaNCs	1.2.840.113556.1.4.1925	1d3c2d18-42d0-4868-99fe-0eca1e6fa9f3	2.5.5.1	127	0	2104			0	16	1	0	
+ms-DS-Has-Instantiated-NCs	msDS-HasInstantiatedNCs	1.2.840.113556.1.4.1709	11e9a5bc-4517-4049-af9c-51554fb0fc09	2.5.5.7	127	0	2002	4	4	0	16	1	0	
+ms-DS-Has-Master-NCs	msDS-hasMasterNCs	1.2.840.113556.1.4.1836	ae2de0e2-59d7-4d47-8d47-ed4dfe4357ad	2.5.5.1	127	0	2036			0	16	1	0	
+ms-DS-Host-Service-Account	msDS-HostServiceAccount	1.2.840.113556.1.4.2056	80641043-15a2-40e1-92a2-8ca866f70776	2.5.5.1	127	0	2166			0	16	0	0	
+ms-DS-Host-Service-Account-BL	msDS-HostServiceAccountBL	1.2.840.113556.1.4.2057	79abe4eb-88f3-48e7-89d6-f4bc7e98c331	2.5.5.1	127	0	2167			0	17	0	0	
+ms-DS-Ingress-Claims-Transformation-Policy	msDS-IngressClaimsTransformationPolicy	1.2.840.113556.1.4.2191	86284c08-0c6e-1540-8b15-75147d23d20d	2.5.5.1	127	1	2190			0	16	0	0	
+ms-DS-Integer	msDS-Integer	1.2.840.113556.1.4.1835	7bc64cea-c04e-4318-b102-3e0729371a65	2.5.5.9	10	0				0	0	0	0	
+ms-DS-IntId	msDS-IntId	1.2.840.113556.1.4.1716	bc60096a-1b47-4b30-8877-602c93f56532	2.5.5.9	10	1				8	16	1	0	
+ms-DS-Is-Domain-For	msDS-IsDomainFor	1.2.840.113556.1.4.1933	ff155a2a-44e5-4de0-8318-13a58988de4f	2.5.5.1	127	0	2027			0	17	1	0	
+ms-DS-Is-Full-Replica-For	msDS-IsFullReplicaFor	1.2.840.113556.1.4.1932	c8bc72e0-a6b4-48f0-94a5-fd76a88c9987	2.5.5.1	127	0	2105			0	17	1	0	
+ms-DS-isGC	msDS-isGC	1.2.840.113556.1.4.1959	1df5cf33-0fe5-499e-90e1-e94b42718a46	2.5.5.8	1	1				0	20	0	0	
+ms-DS-Is-Partial-Replica-For	msDS-IsPartialReplicaFor	1.2.840.113556.1.4.1934	37c94ff6-c6d4-498f-b2f9-c6f7f8647809	2.5.5.1	127	0	75			0	17	1	0	
+ms-DS-Is-Possible-Values-Present	msDS-IsPossibleValuesPresent	1.2.840.113556.1.4.2186	6fabdcda-8c53-204f-b1a4-9df0c67c1eb4	2.5.5.8	1	1				0	16	1	0	
+ms-DS-Is-Primary-Computer-For	msDS-IsPrimaryComputerFor	1.2.840.113556.1.4.2168	998c06ac-3f87-444e-a5df-11b03dc8a50c	2.5.5.1	127	0	2187			0	16	0	0	
+ms-DS-isRODC	msDS-isRODC	1.2.840.113556.1.4.1960	a8e8aa23-3e67-4af1-9d7a-2f1a1d633ac9	2.5.5.8	1	1				0	20	0	0	
+ms-DS-Is-Used-As-Resource-Security-Attribute	msDS-IsUsedAsResourceSecurityAttribute	1.2.840.113556.1.4.2095	51c9f89d-4730-468d-a2b5-1d493212d17e	2.5.5.8	1	1				0	16	0	0	
+ms-DS-Is-User-Cachable-At-Rodc	msDS-IsUserCachableAtRodc	1.2.840.113556.1.4.2025	fe01245a-341f-4556-951f-48c033a89050	2.5.5.9	10	1				0	20	0	0	
+ms-DS-KeyVersionNumber	msDS-KeyVersionNumber	1.2.840.113556.1.4.1782	c523e9c0-33b5-4ac8-8923-b57b927f42f6	2.5.5.9	10	1				0	20	1	0	
+ms-DS-KrbTgt-Link	msDS-KrbTgtLink	1.2.840.113556.1.4.1923	778ff5c9-6f4e-4b74-856a-d68383313910	2.5.5.1	127	1	2100			0	16	0	0	
+ms-DS-KrbTgt-Link-BL	msDS-KrbTgtLinkBl	1.2.840.113556.1.4.1931	5dd68c41-bfdf-438b-9b5d-39d9618bf260	2.5.5.1	127	0	2101			0	17	1	0	
+ms-DS-Last-Failed-Interactive-Logon-Time	msDS-LastFailedInteractiveLogonTime	1.2.840.113556.1.4.1971	c7e7dafa-10c3-4b8b-9acd-54f11063742e	2.5.5.16	65	1				0	16	1	0	
+ms-DS-Last-Known-RDN	msDS-LastKnownRDN	1.2.840.113556.1.4.2067	8ab15858-683e-466d-877f-d640e1f9a611	2.5.5.12	64	1		1	255	0	16	1	0	
+ms-DS-Last-Successful-Interactive-Logon-Time	msDS-LastSuccessfulInteractiveLogonTime	1.2.840.113556.1.4.1970	011929e6-8b5d-4258-b64a-00b0b4949747	2.5.5.16	65	1				0	16	1	0	
+ms-DS-local-Effective-Deletion-Time	msDS-LocalEffectiveDeletionTime	1.2.840.113556.1.4.2059	94f2800c-531f-4aeb-975d-48ac39fd8ca4	2.5.5.11	24	1				0	20	1	0	
+ms-DS-local-Effective-Recycle-Time	msDS-LocalEffectiveRecycleTime	1.2.840.113556.1.4.2060	4ad6016b-b0d2-4c9b-93b6-5964b17b968c	2.5.5.11	24	1				0	20	1	0	
+ms-DS-Lockout-Duration	msDS-LockoutDuration	1.2.840.113556.1.4.2018	421f889a-472e-4fe4-8eb9-e1d0bc6071b2	2.5.5.16	65	1				0	16	0	0	
+ms-DS-Lockout-Observation-Window	msDS-LockoutObservationWindow	1.2.840.113556.1.4.2017	b05bda89-76af-468a-b892-1be55558ecc8	2.5.5.16	65	1				0	16	0	0	
+ms-DS-Lockout-Threshold	msDS-LockoutThreshold	1.2.840.113556.1.4.2019	b8c8c35e-4a19-4a95-99d0-69fe4446286f	2.5.5.9	10	1		0	65535	0	16	0	0	
+ms-DS-Logon-Time-Sync-Interval	msDS-LogonTimeSyncInterval	1.2.840.113556.1.4.1784	ad7940f8-e43a-4a42-83bc-d688e59ea605	2.5.5.9	10	1				0	16	0	0	
+ms-DS-ManagedPassword	msDS-ManagedPassword	1.2.840.113556.1.4.2196	e362ed86-b728-0842-b27d-2dea7a9df218	2.5.5.10	127	1				0	20	0	0	
+ms-DS-ManagedPasswordId	msDS-ManagedPasswordId	1.2.840.113556.1.4.2197	0e78295a-c6d3-0a40-b491-d62251ffa0a6	2.5.5.10	127	1				0	16	1	0	
+ms-DS-ManagedPasswordInterval	msDS-ManagedPasswordInterval	1.2.840.113556.1.4.2199	f8758ef7-ac76-8843-a2ee-a26b4dcaf409	2.5.5.9	10	1				0	16	1	0	
+ms-DS-ManagedPasswordPreviousId	msDS-ManagedPasswordPreviousId	1.2.840.113556.1.4.2198	d0d62131-2d4a-d04f-99d9-1c63646229a4	2.5.5.10	127	1				0	16	1	0	
+ms-DS-Mastered-By	msDs-masteredBy	1.2.840.113556.1.4.1837	60234769-4819-4615-a1b2-49d2f119acb5	2.5.5.1	127	0	2037			0	16	1	0	
+ms-DS-Maximum-Password-Age	msDS-MaximumPasswordAge	1.2.840.113556.1.4.2011	fdd337f5-4999-4fce-b252-8ff9c9b43875	2.5.5.16	65	1				0	16	0	0	
+ms-DS-Max-Values	msDs-MaxValues	1.2.840.113556.1.4.1842	d1e169a4-ebe9-49bf-8fcb-8aef3874592d	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Members-For-Az-Role	msDS-MembersForAzRole	1.2.840.113556.1.4.1806	cbf7e6cd-85a4-4314-8939-8bfe80597835	2.5.5.1	127	0	2016			0	16	0	0	
+ms-DS-Members-For-Az-Role-BL	msDS-MembersForAzRoleBL	1.2.840.113556.1.4.1807	ececcd20-a7e0-4688-9ccf-02ece5e287f5	2.5.5.1	127	0	2017			0	16	1	0	
+ms-DS-Members-Of-Resource-Property-List	msDS-MembersOfResourcePropertyList	1.2.840.113556.1.4.2103	4d371c11-4cad-4c41-8ad2-b180ab2bd13c	2.5.5.1	127	0	2180			0	16	0	0	
+ms-DS-Members-Of-Resource-Property-List-BL	msDS-MembersOfResourcePropertyListBL	1.2.840.113556.1.4.2104	7469b704-edb0-4568-a5a5-59f4862c75a7	2.5.5.1	127	0	2181			0	16	0	0	
+ms-DS-Minimum-Password-Age	msDS-MinimumPasswordAge	1.2.840.113556.1.4.2012	2a74f878-4d9c-49f9-97b3-6767d1cbd9a3	2.5.5.16	65	1				0	16	0	0	
+ms-DS-Minimum-Password-Length	msDS-MinimumPasswordLength	1.2.840.113556.1.4.2013	b21b3439-4c3a-441c-bb5f-08f20e9b315e	2.5.5.9	10	1		0	255	0	16	0	0	
+ms-DS-NC-Replica-Locations	msDS-NC-Replica-Locations	1.2.840.113556.1.4.1661	97de9615-b537-46bc-ac0f-10720f3909f3	2.5.5.1	127	0	1044			0	16	0	0	
+ms-DS-NC-RO-Replica-Locations	msDS-NC-RO-Replica-Locations	1.2.840.113556.1.4.1967	3df793df-9858-4417-a701-735a1ecebf74	2.5.5.1	127	0	2114			0	16	0	0	
+ms-DS-NC-RO-Replica-Locations-BL	msDS-NC-RO-Replica-Locations-BL	1.2.840.113556.1.4.1968	f547511c-5b2a-44cc-8358-992a88258164	2.5.5.1	127	0	2115			0	17	0	0	
+ms-DS-NC-Repl-Cursors	msDS-NCReplCursors	1.2.840.113556.1.4.1704	8a167ce4-f9e8-47eb-8d78-f7fe80abb2cc	2.5.5.12	64	0				0	20	0	0	
+ms-DS-NC-Repl-Inbound-Neighbors	msDS-NCReplInboundNeighbors	1.2.840.113556.1.4.1705	9edba85a-3e9e-431b-9b1a-a5b6e9eda796	2.5.5.12	64	0				0	20	0	0	
+ms-DS-NC-Repl-Outbound-Neighbors	msDS-NCReplOutboundNeighbors	1.2.840.113556.1.4.1706	855f2ef5-a1c5-4cc4-ba6d-32522848b61f	2.5.5.12	64	0				0	20	0	0	
+ms-DS-NC-Type	msDS-NcType	1.2.840.113556.1.4.2024	5a2eacd7-cc2b-48cf-9d9a-b6f1a0024de9	2.5.5.9	10	1				0	17	1	0	
+ms-DS-Never-Reveal-Group	msDS-NeverRevealGroup	1.2.840.113556.1.4.1926	15585999-fd49-4d66-b25d-eeb96aba8174	2.5.5.1	127	0	2106			0	16	0	0	
+ms-DS-Non-Security-Group-Extra-Classes	msDS-Non-Security-Group-Extra-Classes	1.2.840.113556.1.4.1689	2de144fc-1f52-486f-bdf4-16fcc3084e54	2.5.5.12	64	0				0	16	0	0	
+ms-DS-Non-Members	msDS-NonMembers	1.2.840.113556.1.4.1793	cafcb1de-f23c-46b5-adf7-1e64957bd5db	2.5.5.1	127	0	2014			0	16	0	0	
+ms-DS-Non-Members-BL	msDS-NonMembersBL	1.2.840.113556.1.4.1794	2a8c68fc-3a7a-4e87-8720-fe77c51cbe74	2.5.5.1	127	0	2015			0	16	1	0	
+ms-DS-Object-Reference	msDS-ObjectReference	1.2.840.113556.1.4.1840	638ec2e8-22e7-409c-85d2-11b21bee72de	2.5.5.1	127	0	2038			0	0	0	0	
+ms-DS-Object-Reference-BL	msDS-ObjectReferenceBL	1.2.840.113556.1.4.1841	2b702515-c1f7-4b3b-b148-c0e4c6ceecb4	2.5.5.1	127	0	2039			0	0	1	0	
+ms-DS-OIDToGroup-Link	msDS-OIDToGroupLink	1.2.840.113556.1.4.2051	f9c9a57c-3941-438d-bebf-0edaf2aca187	2.5.5.1	127	1	2164			0	16	0	0	
+ms-DS-OIDToGroup-Link-BL	msDS-OIDToGroupLinkBl	1.2.840.113556.1.4.2052	1a3d0d20-5844-4199-ad25-0f5039a76ada	2.5.5.1	127	0	2165			0	17	1	0	
+ms-DS-Operations-For-Az-Role	msDS-OperationsForAzRole	1.2.840.113556.1.4.1812	93f701be-fa4c-43b6-bc2f-4dbea718ffab	2.5.5.1	127	0	2022			0	16	0	0	
+ms-DS-Operations-For-Az-Role-BL	msDS-OperationsForAzRoleBL	1.2.840.113556.1.4.1813	f85b6228-3734-4525-b6b7-3f3bb220902c	2.5.5.1	127	0	2023			0	16	1	0	
+ms-DS-Operations-For-Az-Task	msDS-OperationsForAzTask	1.2.840.113556.1.4.1808	1aacb436-2e9d-44a9-9298-ce4debeb6ebf	2.5.5.1	127	0	2018			0	16	0	0	
+ms-DS-Operations-For-Az-Task-BL	msDS-OperationsForAzTaskBL	1.2.840.113556.1.4.1809	a637d211-5739-4ed1-89b2-88974548bc59	2.5.5.1	127	0	2019			0	16	1	0	
+ms-DS-Optional-Feature-Flags	msDS-OptionalFeatureFlags	1.2.840.113556.1.4.2063	8a0560c1-97b9-4811-9db7-dc061598965b	2.5.5.9	10	1				0	16	1	0	
+ms-DS-Optional-Feature-GUID	msDS-OptionalFeatureGUID	1.2.840.113556.1.4.2062	9b88bda8-dd82-4998-a91d-5f2d2baf1927	2.5.5.10	127	1		16	16	0	16	1	0	
+ms-DS-Other-Settings	msDS-Other-Settings	1.2.840.113556.1.4.1621	79d2f34c-9d7d-42bb-838f-866b3e4400e2	2.5.5.12	64	0				0	16	0	0	
+ms-DS-Password-Complexity-Enabled	msDS-PasswordComplexityEnabled	1.2.840.113556.1.4.2015	db68054b-c9c3-4bf0-b15b-0fb52552a610	2.5.5.8	1	1				0	16	0	0	
+ms-DS-Password-History-Length	msDS-PasswordHistoryLength	1.2.840.113556.1.4.2014	fed81bb7-768c-4c2f-9641-2245de34794d	2.5.5.9	10	1		0	65535	0	16	0	0	
+ms-DS-Password-Reversible-Encryption-Enabled	msDS-PasswordReversibleEncryptionEnabled	1.2.840.113556.1.4.2016	75ccdd8f-af6c-4487-bb4b-69e4d38a959c	2.5.5.8	1	1				0	16	0	0	
+ms-DS-Password-Settings-Precedence	msDS-PasswordSettingsPrecedence	1.2.840.113556.1.4.2023	456374ac-1f0a-4617-93cf-bc55a7c9d341	2.5.5.9	10	1				0	16	0	0	
+MS-DS-Per-User-Trust-Quota	msDS-PerUserTrustQuota	1.2.840.113556.1.4.1788	d161adf0-ca24-4993-a3aa-8b2c981302e8	2.5.5.9	10	1				0	16	0	0	
+MS-DS-Per-User-Trust-Tombstones-Quota	msDS-PerUserTrustTombstonesQuota	1.2.840.113556.1.4.1790	8b70a6c6-50f9-4fa3-a71e-1ce03040449b	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Phonetic-Company-Name	msDS-PhoneticCompanyName	1.2.840.113556.1.4.1945	5bd5208d-e5f4-46ae-a514-543bc9c47659	2.5.5.12	64	1		1	64	5	16	0	1	
+ms-DS-Phonetic-Department	msDS-PhoneticDepartment	1.2.840.113556.1.4.1944	6cd53daf-003e-49e7-a702-6fa896e7a6ef	2.5.5.12	64	1		1	64	5	16	0	1	
+ms-DS-Phonetic-Display-Name	msDS-PhoneticDisplayName	1.2.840.113556.1.4.1946	e21a94e4-2d66-4ce5-b30d-0ef87a776ff0	2.5.5.12	64	1		0	256	5	16	0	1	
+ms-DS-Phonetic-First-Name	msDS-PhoneticFirstName	1.2.840.113556.1.4.1942	4b1cba4e-302f-4134-ac7c-f01f6c797843	2.5.5.12	64	1		1	64	5	16	0	1	
+ms-DS-Phonetic-Last-Name	msDS-PhoneticLastName	1.2.840.113556.1.4.1943	f217e4ec-0836-4b90-88af-2f5d4bbda2bc	2.5.5.12	64	1		1	64	5	16	0	1	
+ms-DS-Port-LDAP	msDS-PortLDAP	1.2.840.113556.1.4.1859	977225c1-5bdf-42b7-b6db-c3af077f558f	2.5.5.9	10	1		0	65535	0	16	0	0	
+ms-DS-Port-SSL	msDS-PortSSL	1.2.840.113556.1.4.1860	2c85cfc2-2061-468c-a0ea-c8e0910f7374	2.5.5.9	10	1		0	65535	0	16	0	0	
+ms-DS-Preferred-GC-Site	msDS-Preferred-GC-Site	1.2.840.113556.1.4.1444	d921b50a-0ab2-42cd-87f6-09cf83a91854	2.5.5.1	127	1				0	16	0	0	
+ms-DS-Primary-Computer	msDS-PrimaryComputer	1.2.840.113556.1.4.2167	a13df4e2-dbb0-4ceb-828b-8b2e143e9e81	2.5.5.1	127	0	2186			1	16	0	1	
+ms-DS-Principal-Name	msDS-PrincipalName	1.2.840.113556.1.4.1865	564e9325-d057-c143-9e3b-4f9e5ef46f93	2.5.5.12	64	1				0	20	0	0	
+ms-DS-Promotion-Settings	msDS-PromotionSettings	1.2.840.113556.1.4.1962	c881b4e2-43c0-4ebe-b9bb-5250aa9b434c	2.5.5.12	64	1				0	16	1	0	
+ms-DS-PSO-Applied	msDS-PSOApplied	1.2.840.113556.1.4.2021	5e6cf031-bda8-43c8-aca4-8fee4127005b	2.5.5.1	127	0	2119			0	17	1	0	
+ms-DS-PSO-Applies-To	msDS-PSOAppliesTo	1.2.840.113556.1.4.2020	64c80f48-cdd2-4881-a86d-4e97b6f561fc	2.5.5.1	127	0	2118			0	16	0	0	
+ms-DS-Quota-Amount	msDS-QuotaAmount	1.2.840.113556.1.4.1845	fbb9a00d-3a8c-4233-9cf9-7189264903a1	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Quota-Effective	msDS-QuotaEffective	1.2.840.113556.1.4.1848	6655b152-101c-48b4-b347-e1fcebc60157	2.5.5.9	10	1				0	20	0	0	
+ms-DS-Quota-Trustee	msDS-QuotaTrustee	1.2.840.113556.1.4.1844	16378906-4ea5-49be-a8d1-bfd41dff4f65	2.5.5.17	4	1		0	28	0	16	0	0	
+ms-DS-Quota-Used	msDS-QuotaUsed	1.2.840.113556.1.4.1849	b5a84308-615d-4bb7-b05f-2f1746aa439f	2.5.5.9	10	1				0	20	0	0	
+ms-DS-Repl-Attribute-Meta-Data	msDS-ReplAttributeMetaData	1.2.840.113556.1.4.1707	d7c53242-724e-4c39-9d4c-2df8c9d66c7a	2.5.5.12	64	0				0	20	0	0	
+ms-DS-Repl-Authentication-Mode	msDS-ReplAuthenticationMode	1.2.840.113556.1.4.1861	6e124d4f-1a3f-4cc6-8e09-4a54c81b1d50	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Replication-Notify-First-DSA-Delay	msDS-Replication-Notify-First-DSA-Delay	1.2.840.113556.1.4.1663	85abd4f4-0a89-4e49-bdec-6f35bb2562ba	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Replication-Notify-Subsequent-DSA-Delay	msDS-Replication-Notify-Subsequent-DSA-Delay	1.2.840.113556.1.4.1664	d63db385-dd92-4b52-b1d8-0d3ecc0e86b6	2.5.5.9	10	1				0	16	0	0	
+ms-DS-ReplicationEpoch	msDS-ReplicationEpoch	1.2.840.113556.1.4.1720	08e3aa79-eb1c-45b5-af7b-8f94246c8e41	2.5.5.9	10	1				0	17	0	0	
+ms-DS-Repl-Value-Meta-Data	msDS-ReplValueMetaData	1.2.840.113556.1.4.1708	2f5c8145-e1bd-410b-8957-8bfa81d5acfd	2.5.5.12	64	0				0	20	0	0	
+ms-DS-Required-Domain-Behavior-Version	msDS-RequiredDomainBehaviorVersion	1.2.840.113556.1.4.2066	eadd3dfe-ae0e-4cc2-b9b9-5fe5b6ed2dd2	2.5.5.9	10	1				0	16	1	0	
+ms-DS-Required-Forest-Behavior-Version	msDS-RequiredForestBehaviorVersion	1.2.840.113556.1.4.2079	4beca2e8-a653-41b2-8fee-721575474bec	2.5.5.9	10	1				0	16	1	0	
+ms-DS-Resultant-PSO	msDS-ResultantPSO	1.2.840.113556.1.4.2022	b77ea093-88d0-4780-9a98-911f8e8b1dca	2.5.5.1	127	1				0	20	1	0	
+ms-DS-Retired-Repl-NC-Signatures	msDS-RetiredReplNCSignatures	1.2.840.113556.1.4.1826	d5b35506-19d6-4d26-9afb-11357ac99b5e	2.5.5.10	127	1				0	17	1	0	
+ms-DS-Revealed-DSAs	msDS-RevealedDSAs	1.2.840.113556.1.4.1930	94f6f2ac-c76d-4b5e-b71f-f332c3e93c22	2.5.5.1	127	0	2103			0	17	1	0	
+ms-DS-Revealed-List	msDS-RevealedList	1.2.840.113556.1.4.1940	cbdad11c-7fec-387b-6219-3a0627d9af81	2.5.5.14	127	0				0	20	1	0	
+ms-DS-Revealed-List-BL	msDS-RevealedListBL	1.2.840.113556.1.4.1975	aa1c88fd-b0f6-429f-b2ca-9d902266e808	2.5.5.1	127	0				0	20	1	0	
+ms-DS-Revealed-Users	msDS-RevealedUsers	1.2.840.113556.1.4.1924	185c7821-3749-443a-bd6a-288899071adb	2.5.5.7	127	0	2102			0	16	1	0	
+ms-DS-Reveal-OnDemand-Group	msDS-RevealOnDemandGroup	1.2.840.113556.1.4.1928	303d9f4a-1dd6-4b38-8fc5-33afe8c988ad	2.5.5.1	127	0	2110			0	16	0	0	
+ms-ds-Schema-Extensions	msDs-Schema-Extensions	1.2.840.113556.1.4.1440	b39a61be-ed07-4cab-9a4a-4963ed0141e1	2.5.5.10	127	0				0	16	1	0	
+ms-DS-SCP-Container	msDS-SCPContainer	1.2.840.113556.1.4.1872	454588e6-0b4e-b642-a6b8-ec03f6e1d9c5	2.5.5.12	64	1		0	4096	0	16	0	0	
+ms-DS-SD-Reference-Domain	msDS-SDReferenceDomain	1.2.840.113556.1.4.1711	4c51e316-f628-43a5-b06b-ffb695fcb4f3	2.5.5.1	127	1	2000			0	16	0	0	
+ms-DS-Secondary-KrbTgt-Number	msDS-SecondaryKrbTgtNumber	1.2.840.113556.1.4.1929	aa156612-2396-467e-ad6a-28d23fdb1865	2.5.5.9	10	1		65536	65536	1	16	1	0	
+ms-DS-Security-Group-Extra-Classes	msDS-Security-Group-Extra-Classes	1.2.840.113556.1.4.1688	4f146ae8-a4fe-4801-a731-f51848a4f4e4	2.5.5.12	64	0				0	16	0	0	
+ms-DS-Seniority-Index	msDS-SeniorityIndex	1.2.840.113556.1.4.1947	ce7ba5d4-f090-4741-acc3-15e2c95555da	2.5.5.9	10	1				1	16	0	1	
+ms-DS-Service-Account	msDS-ServiceAccount	1.2.840.113556.1.4.1866	a7f73651-688b-401e-b0cf-9345857bab23	2.5.5.1	127	0	2040			0	16	1	0	
+ms-DS-Service-Account-BL	msDS-ServiceAccountBL	1.2.840.113556.1.4.1867	1322c9ff-1334-3d4a-9396-4d9284d42636	2.5.5.1	127	0	2041			0	16	1	0	
+ms-DS-Service-Account-DNS-Domain	msDS-ServiceAccountDNSDomain	1.2.840.113556.1.4.1862	fba633d4-20d7-4773-8b2c-c7445f54360d	2.5.5.12	64	1		0	2048	0	16	1	0	
+ms-DS-Settings	msDS-Settings	1.2.840.113556.1.4.1697	0e1b47d7-40a3-4b48-8d1b-4cac0c1cdf21	2.5.5.12	64	0				0	0	0	0	
+ms-DS-Site-Affinity	msDS-Site-Affinity	1.2.840.113556.1.4.1443	c17c5602-bcb7-46f0-9656-6370ca884b72	2.5.5.10	127	0				1	16	0	0	
+ms-DS-SiteName	msDS-SiteName	1.2.840.113556.1.4.1961	98a7f36d-3595-448a-9e6f-6b8965baed9c	2.5.5.12	64	1				0	20	0	0	
+ms-DS-Source-Object-DN	msDS-SourceObjectDN	1.2.840.113556.1.4.1879	773e93af-d3b4-48d4-b3f9-06457602d3d0	2.5.5.12	64	1		0	10240	0	0	0	0	
+ms-DS-SPN-Suffixes	msDS-SPNSuffixes	1.2.840.113556.1.4.1715	789ee1eb-8c8e-4e4c-8cec-79b31b7617b5	2.5.5.12	64	0				0	16	0	0	
+ms-DS-Supported-Encryption-Types	msDS-SupportedEncryptionTypes	1.2.840.113556.1.4.1963	20119867-1d04-4ab7-9371-cfc3d5df0afd	2.5.5.9	10	1				0	16	0	0	
+ms-DS-Tasks-For-Az-Role	msDS-TasksForAzRole	1.2.840.113556.1.4.1814	35319082-8c4a-4646-9386-c2949d49894d	2.5.5.1	127	0	2024			0	16	0	0	
+ms-DS-Tasks-For-Az-Role-BL	msDS-TasksForAzRoleBL	1.2.840.113556.1.4.1815	a0dcd536-5158-42fe-8c40-c00a7ad37959	2.5.5.1	127	0	2025			0	16	1	0	
+ms-DS-Tasks-For-Az-Task	msDS-TasksForAzTask	1.2.840.113556.1.4.1810	b11c8ee2-5fcd-46a7-95f0-f38333f096cf	2.5.5.1	127	0	2020			0	16	0	0	
+ms-DS-Tasks-For-Az-Task-BL	msDS-TasksForAzTaskBL	1.2.840.113556.1.4.1811	df446e52-b5fa-4ca2-a42f-13f98a526c8f	2.5.5.1	127	0	2021			0	16	1	0	
+ms-DS-TDO-Egress-BL	msDS-TDOEgressBL	1.2.840.113556.1.4.2194	d5006229-9913-2242-8b17-83761d1e0e5b	2.5.5.1	127	0	2193			0	17	1	0	
+ms-DS-TDO-Ingress-BL	msDS-TDOIngressBL	1.2.840.113556.1.4.2193	5a5661a1-97c6-544b-8056-e430fe7bc554	2.5.5.1	127	0	2191			0	17	1	0	
+ms-DS-Tombstone-Quota-Factor	msDS-TombstoneQuotaFactor	1.2.840.113556.1.4.1847	461744d7-f3b6-45ba-8753-fb9552a5df32	2.5.5.9	10	1		0	100	0	16	0	0	
+ms-DS-Top-Quota-Usage	msDS-TopQuotaUsage	1.2.840.113556.1.4.1850	7b7cce4f-f1f5-4bb6-b7eb-23504af19e75	2.5.5.12	64	0				0	20	0	0	
+ms-DS-Transformation-Rules	msDS-TransformationRules	1.2.840.113556.1.4.2189	55872b71-c4b2-3b48-ae51-4095f91ec600	2.5.5.12	64	1				0	16	0	0	
+ms-DS-Transformation-Rules-Compiled	msDS-TransformationRulesCompiled	1.2.840.113556.1.4.2190	0bb49a10-536b-bc4d-a273-0bab0dd4bd10	2.5.5.10	127	1				128	17	1	0	
+ms-DS-Trust-Forest-Trust-Info	msDS-TrustForestTrustInfo	1.2.840.113556.1.4.1702	29cc866e-49d3-4969-942e-1dbc0925d183	2.5.5.10	127	1				0	16	0	1	
+ms-DS-UpdateScript	msDS-UpdateScript	1.2.840.113556.1.4.1721	146eb639-bb9f-4fc1-a825-e29e00c77920	2.5.5.12	64	1				0	16	0	0	
+ms-DS-User-Account-Control-Computed	msDS-User-Account-Control-Computed	1.2.840.113556.1.4.1460	2cc4b836-b63f-4940-8d23-ea7acf06af56	2.5.5.9	10	1				0	20	0	0	
+ms-DS-User-Account-Disabled	msDS-UserAccountDisabled	1.2.840.113556.1.4.1853	7c708658-7372-4211-b22b-13a45ffd1d61	2.5.5.8	1	1				0	16	0	0	
+ms-DS-User-Dont-Expire-Password	msDS-UserDontExpirePassword	1.2.840.113556.1.4.1855	8788193a-2925-43d9-a221-bb7fff397675	2.5.5.8	1	1				0	16	0	0	
+ms-DS-User-Password-Expired	msDS-UserPasswordExpired	1.2.840.113556.1.4.1858	565c7ab5-e13e-47f6-abb5-de741806f125	2.5.5.8	1	1				0	20	0	0	
+ms-DS-User-Password-Expiry-Time-Computed	msDS-UserPasswordExpiryTimeComputed	1.2.840.113556.1.4.1996	add5cf10-7b09-4449-9ae6-2534148f8a72	2.5.5.16	65	1				0	20	0	0	
+ms-DS-USN-Last-Sync-Success	msDS-USNLastSyncSuccess	1.2.840.113556.1.4.2055	31f7b8b6-c9f8-4f2d-a37b-58a823030331	2.5.5.16	65	1				0	25	0	0	
+ms-DS-Value-Type-Reference	msDS-ValueTypeReference	1.2.840.113556.1.4.2187	78fc5d84-c1dc-3148-8984-58f792d41d3e	2.5.5.1	127	1	2188			0	16	1	0	
+ms-DS-Value-Type-Reference-BL	msDS-ValueTypeReferenceBL	1.2.840.113556.1.4.2188	ab5543ad-23a1-3b45-b937-9b313d5474a8	2.5.5.1	127	0	2189			0	17	1	0	
+ms-Exch-Assistant-Name	msExchAssistantName	1.2.840.113556.1.2.444	a8df7394-c5ea-11d1-bbcb-0080c76670c0	2.5.5.12	64	1		1	256	0	0	0	0	
+ms-Exch-House-Identifier	msExchHouseIdentifier	1.2.840.113556.1.2.596	a8df7407-c5ea-11d1-bbcb-0080c76670c0	2.5.5.12	64	1		1	128	0	0	0	0	
+ms-Exch-LabeledURI	msExchLabeledURI	1.2.840.113556.1.2.593	16775820-47f3-11d1-a9c3-0000f80367c1	2.5.5.12	64	0		1	1024	0	0	0	0	
+ms-FRS-Hub-Member	msFRS-Hub-Member	1.2.840.113556.1.4.1693	5643ff81-35b6-4ca9-9512-baf0bd0a2772	2.5.5.1	127	1	1046			0	0	0	0	
+ms-FRS-Topology-Pref	msFRS-Topology-Pref	1.2.840.113556.1.4.1692	92aa27e0-5c50-402d-9ec1-ee847def9788	2.5.5.12	64	1				0	0	0	0	
+ms-FVE-KeyPackage	msFVE-KeyPackage	1.2.840.113556.1.4.1999	1fd55ea8-88a7-47dc-8129-0daa97186a54	2.5.5.10	127	1				664	16	0	0	
+ms-FVE-RecoveryGuid	msFVE-RecoveryGuid	1.2.840.113556.1.4.1965	f76909bc-e678-47a0-b0b3-f86a0044c06d	2.5.5.10	127	1				27	16	0	1	
+ms-FVE-RecoveryPassword	msFVE-RecoveryPassword	1.2.840.113556.1.4.1964	43061ac1-c8ad-4ccc-b785-2bfac20fc60a	2.5.5.12	64	1				664	16	0	0	
+ms-FVE-VolumeGuid	msFVE-VolumeGuid	1.2.840.113556.1.4.1998	85e5a5cf-dcee-4075-9cfd-ac9db6a2f245	2.5.5.10	127	1				27	16	0	1	
+ms-ieee-80211-Data	msieee80211-Data	1.2.840.113556.1.4.1821	0e0d0938-2658-4580-a9f6-7a0ac7b566cb	2.5.5.10	127	1				0	16	0	0	
+ms-ieee-80211-Data-Type	msieee80211-DataType	1.2.840.113556.1.4.1822	6558b180-35da-4efe-beed-521f8f48cafb	2.5.5.9	10	1				0	16	0	0	
+ms-ieee-80211-ID	msieee80211-ID	1.2.840.113556.1.4.1823	7f73ef75-14c9-4c23-81de-dd07a06f9e8b	2.5.5.12	64	1				0	16	0	0	
+Msi-File-List	msiFileList	1.2.840.113556.1.4.671	7bfdcb7d-4807-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+ms-IIS-FTP-Dir	msIIS-FTPDir	1.2.840.113556.1.4.1786	8a5c99e9-2230-46eb-b8e8-e59d712eb9ee	2.5.5.12	64	1		1	256	0	16	0	0	
+ms-IIS-FTP-Root	msIIS-FTPRoot	1.2.840.113556.1.4.1785	2a7827a4-1483-49a5-9d84-52e3812156b4	2.5.5.12	64	1		1	256	0	16	0	0	
+ms-Imaging-Hash-Algorithm	msImaging-HashAlgorithm	1.2.840.113556.1.4.2181	8ae70db5-6406-4196-92fe-f3bb557520a7	2.5.5.12	64	1				0	16	0	0	
+ms-Imaging-PSP-Identifier	msImaging-PSPIdentifier	1.2.840.113556.1.4.2053	51583ce9-94fa-4b12-b990-304c35b18595	2.5.5.10	127	1				0	16	0	0	
+ms-Imaging-PSP-String	msImaging-PSPString	1.2.840.113556.1.4.2054	7b6760ae-d6ed-44a6-b6be-9de62c09ec67	2.5.5.12	64	1				0	16	0	0	
+ms-Imaging-Thumbprint-Hash	msImaging-ThumbprintHash	1.2.840.113556.1.4.2180	9cdfdbc5-0304-4569-95f6-c4f663fe5ae6	2.5.5.10	127	1				0	16	0	0	
+Msi-Script	msiScript	1.2.840.113556.1.4.814	d9e18313-8939-11d1-aebc-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+Msi-Script-Name	msiScriptName	1.2.840.113556.1.4.845	96a7dd62-9118-11d1-aebc-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Msi-Script-Path	msiScriptPath	1.2.840.113556.1.4.15	bf967937-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				0	16	0	0	
+Msi-Script-Size	msiScriptSize	1.2.840.113556.1.4.846	96a7dd63-9118-11d1-aebc-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+ms-Kds-CreateTime	msKds-CreateTime	1.2.840.113556.1.4.2179	ae18119f-6390-0045-b32d-97dbc701aef7	2.5.5.16	65	1				640	16	0	0	
+ms-Kds-DomainID	msKds-DomainID	1.2.840.113556.1.4.2177	96400482-cf07-e94c-90e8-f2efc4f0495e	2.5.5.1	127	1				640	16	0	0	
+ms-Kds-KDF-AlgorithmID	msKds-KDFAlgorithmID	1.2.840.113556.1.4.2169	db2c48b2-d14d-ec4e-9f58-ad579d8b440e	2.5.5.12	64	1				640	16	0	0	
+ms-Kds-KDF-Param	msKds-KDFParam	1.2.840.113556.1.4.2170	8a800772-f4b8-154f-b41c-2e4271eff7a7	2.5.5.10	127	1				640	16	0	0	
+ms-Kds-PrivateKey-Length	msKds-PrivateKeyLength	1.2.840.113556.1.4.2174	615f42a1-37e7-1148-a0dd-3007e09cfc81	2.5.5.9	10	1				640	16	0	0	
+ms-Kds-PublicKey-Length	msKds-PublicKeyLength	1.2.840.113556.1.4.2173	e338f470-39cd-4549-ab5b-f69f9e583fe0	2.5.5.9	10	1				640	16	0	0	
+ms-Kds-RootKeyData	msKds-RootKeyData	1.2.840.113556.1.4.2175	26627c27-08a2-0a40-a1b1-8dce85b42993	2.5.5.10	127	1				640	16	0	0	
+ms-Kds-SecretAgreement-AlgorithmID	msKds-SecretAgreementAlgorithmID	1.2.840.113556.1.4.2171	1702975d-225e-cb4a-b15d-0daea8b5e990	2.5.5.12	64	1				640	16	0	0	
+ms-Kds-SecretAgreement-Param	msKds-SecretAgreementParam	1.2.840.113556.1.4.2172	30b099d9-edfe-7549-b807-eba444da79e9	2.5.5.10	127	1				640	16	0	0	
+ms-Kds-UseStartTime	msKds-UseStartTime	1.2.840.113556.1.4.2178	6cdc047f-f522-b74a-9a9c-d95ac8cdfda2	2.5.5.16	65	1				640	16	0	0	
+ms-Kds-Version	msKds-Version	1.2.840.113556.1.4.2176	d5f07340-e6b0-1e4a-97be-0d3318bd9db1	2.5.5.9	10	1				640	16	0	0	
+MSMQ-Multicast-Address	MSMQ-MulticastAddress	1.2.840.113556.1.4.1714	1d2f4412-f10d-4337-9b48-6e5b125cd265	2.5.5.12	64	1				0	16	0	1	
+MSMQ-Recipient-FormatName	msMQ-Recipient-FormatName	1.2.840.113556.1.4.1695	3bfe6748-b544-485a-b067-1b310c4334bf	2.5.5.12	64	1		1	255	0	16	0	0	
+MSMQ-Secured-Source	MSMQ-SecuredSource	1.2.840.113556.1.4.1713	8bf0221b-7a06-4d63-91f0-1499941813d3	2.5.5.8	1	1				0	16	0	1	
+MSMQ-Authenticate	mSMQAuthenticate	1.2.840.113556.1.4.923	9a0dc326-c100-11d1-bbc5-0080c76670c0	2.5.5.8	1	1				0	16	0	1	
+MSMQ-Base-Priority	mSMQBasePriority	1.2.840.113556.1.4.920	9a0dc323-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	1	
+MSMQ-Computer-Type	mSMQComputerType	1.2.840.113556.1.4.933	9a0dc32e-c100-11d1-bbc5-0080c76670c0	2.5.5.4	20	1				0	16	0	0	
+MSMQ-Computer-Type-Ex	mSMQComputerTypeEx	1.2.840.113556.1.4.1417	18120de8-f4c4-4341-bd95-32eb5bcf7c80	2.5.5.12	64	1				0	16	0	0	
+MSMQ-Cost	mSMQCost	1.2.840.113556.1.4.946	9a0dc33a-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	0	
+MSMQ-CSP-Name	mSMQCSPName	1.2.840.113556.1.4.940	9a0dc334-c100-11d1-bbc5-0080c76670c0	2.5.5.4	20	1				0	16	0	0	
+MSMQ-Dependent-Client-Service	mSMQDependentClientService	1.2.840.113556.1.4.1239	2df90d83-009f-11d2-aa4c-00c04fd7d83a	2.5.5.8	1	1				0	16	0	0	
+MSMQ-Dependent-Client-Services	mSMQDependentClientServices	1.2.840.113556.1.4.1226	2df90d76-009f-11d2-aa4c-00c04fd7d83a	2.5.5.8	1	1				0	16	0	1	
+MSMQ-Digests	mSMQDigests	1.2.840.113556.1.4.948	9a0dc33c-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	0		16	16	1	16	0	1	
+MSMQ-Digests-Mig	mSMQDigestsMig	1.2.840.113556.1.4.966	0f71d8e0-da3b-11d1-90a5-00c04fd91ab1	2.5.5.10	127	0				0	16	0	1	
+MSMQ-Ds-Service	mSMQDsService	1.2.840.113556.1.4.1238	2df90d82-009f-11d2-aa4c-00c04fd7d83a	2.5.5.8	1	1				0	16	0	0	
+MSMQ-Ds-Services	mSMQDsServices	1.2.840.113556.1.4.1228	2df90d78-009f-11d2-aa4c-00c04fd7d83a	2.5.5.8	1	1				0	16	0	1	
+MSMQ-Encrypt-Key	mSMQEncryptKey	1.2.840.113556.1.4.936	9a0dc331-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	1				0	16	0	1	
+MSMQ-Foreign	mSMQForeign	1.2.840.113556.1.4.934	9a0dc32f-c100-11d1-bbc5-0080c76670c0	2.5.5.8	1	1				0	16	0	1	
+MSMQ-In-Routing-Servers	mSMQInRoutingServers	1.2.840.113556.1.4.929	9a0dc32c-c100-11d1-bbc5-0080c76670c0	2.5.5.1	127	0				0	16	0	1	
+MSMQ-Interval1	mSMQInterval1	1.2.840.113556.1.4.1308	8ea825aa-3b7b-11d2-90cc-00c04fd91ab1	2.5.5.9	10	1				0	16	0	0	
+MSMQ-Interval2	mSMQInterval2	1.2.840.113556.1.4.1309	99b88f52-3b7b-11d2-90cc-00c04fd91ab1	2.5.5.9	10	1				0	16	0	0	
+MSMQ-Journal	mSMQJournal	1.2.840.113556.1.4.918	9a0dc321-c100-11d1-bbc5-0080c76670c0	2.5.5.8	1	1				0	16	0	1	
+MSMQ-Journal-Quota	mSMQJournalQuota	1.2.840.113556.1.4.921	9a0dc324-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	0	
+MSMQ-Label	mSMQLabel	1.2.840.113556.1.4.922	9a0dc325-c100-11d1-bbc5-0080c76670c0	2.5.5.4	20	1		0	124	1	16	0	1	
+MSMQ-Label-Ex	mSMQLabelEx	1.2.840.113556.1.4.1415	4580ad25-d407-48d2-ad24-43e6e56793d7	2.5.5.12	64	1		0	124	1	16	0	1	
+MSMQ-Long-Lived	mSMQLongLived	1.2.840.113556.1.4.941	9a0dc335-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	0	
+MSMQ-Migrated	mSMQMigrated	1.2.840.113556.1.4.952	9a0dc33f-c100-11d1-bbc5-0080c76670c0	2.5.5.8	1	1				0	16	0	0	
+MSMQ-Name-Style	mSMQNameStyle	1.2.840.113556.1.4.939	9a0dc333-c100-11d1-bbc5-0080c76670c0	2.5.5.8	1	1				0	16	0	0	
+MSMQ-Nt4-Flags	mSMQNt4Flags	1.2.840.113556.1.4.964	eb38a158-d57f-11d1-90a2-00c04fd91ab1	2.5.5.9	10	1				0	16	0	0	
+MSMQ-Nt4-Stub	mSMQNt4Stub	1.2.840.113556.1.4.960	6f914be6-d57e-11d1-90a2-00c04fd91ab1	2.5.5.9	10	0				0	16	0	0	
+MSMQ-OS-Type	mSMQOSType	1.2.840.113556.1.4.935	9a0dc330-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	1	
+MSMQ-Out-Routing-Servers	mSMQOutRoutingServers	1.2.840.113556.1.4.928	9a0dc32b-c100-11d1-bbc5-0080c76670c0	2.5.5.1	127	0				0	16	0	1	
+MSMQ-Owner-ID	mSMQOwnerID	1.2.840.113556.1.4.925	9a0dc328-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	1		16	16	9	16	0	1	
+MSMQ-Prev-Site-Gates	mSMQPrevSiteGates	1.2.840.113556.1.4.1225	2df90d75-009f-11d2-aa4c-00c04fd7d83a	2.5.5.1	127	0				0	16	0	0	
+MSMQ-Privacy-Level	mSMQPrivacyLevel	1.2.840.113556.1.4.924	9a0dc327-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1		0	2	0	16	0	1	
+MSMQ-QM-ID	mSMQQMID	1.2.840.113556.1.4.951	9a0dc33e-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	1		16	16	0	16	0	0	
+MSMQ-Queue-Journal-Quota	mSMQQueueJournalQuota	1.2.840.113556.1.4.963	8e441266-d57f-11d1-90a2-00c04fd91ab1	2.5.5.9	10	1				0	16	0	1	
+MSMQ-Queue-Name-Ext	mSMQQueueNameExt	1.2.840.113556.1.4.1243	2df90d87-009f-11d2-aa4c-00c04fd7d83a	2.5.5.12	64	1		0	92	0	16	0	1	
+MSMQ-Queue-Quota	mSMQQueueQuota	1.2.840.113556.1.4.962	3f6b8e12-d57f-11d1-90a2-00c04fd91ab1	2.5.5.9	10	1				0	16	0	1	
+MSMQ-Queue-Type	mSMQQueueType	1.2.840.113556.1.4.917	9a0dc320-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	1		16	16	1	16	0	1	
+MSMQ-Quota	mSMQQuota	1.2.840.113556.1.4.919	9a0dc322-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	0	
+MSMQ-Routing-Service	mSMQRoutingService	1.2.840.113556.1.4.1237	2df90d81-009f-11d2-aa4c-00c04fd7d83a	2.5.5.8	1	1				0	16	0	0	
+MSMQ-Routing-Services	mSMQRoutingServices	1.2.840.113556.1.4.1227	2df90d77-009f-11d2-aa4c-00c04fd7d83a	2.5.5.8	1	1				0	16	0	1	
+MSMQ-Services	mSMQServices	1.2.840.113556.1.4.950	9a0dc33d-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	0	
+MSMQ-Service-Type	mSMQServiceType	1.2.840.113556.1.4.930	9a0dc32d-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	1	
+MSMQ-Sign-Certificates	mSMQSignCertificates	1.2.840.113556.1.4.947	9a0dc33b-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	1				0	16	0	1	
+MSMQ-Sign-Certificates-Mig	mSMQSignCertificatesMig	1.2.840.113556.1.4.967	3881b8ea-da3b-11d1-90a5-00c04fd91ab1	2.5.5.10	127	1				0	16	0	1	
+MSMQ-Sign-Key	mSMQSignKey	1.2.840.113556.1.4.937	9a0dc332-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	1				0	16	0	1	
+MSMQ-Site-1	mSMQSite1	1.2.840.113556.1.4.943	9a0dc337-c100-11d1-bbc5-0080c76670c0	2.5.5.1	127	1				0	16	0	0	
+MSMQ-Site-2	mSMQSite2	1.2.840.113556.1.4.944	9a0dc338-c100-11d1-bbc5-0080c76670c0	2.5.5.1	127	1				0	16	0	0	
+MSMQ-Site-Foreign	mSMQSiteForeign	1.2.840.113556.1.4.961	fd129d8a-d57e-11d1-90a2-00c04fd91ab1	2.5.5.8	1	0				0	16	0	0	
+MSMQ-Site-Gates	mSMQSiteGates	1.2.840.113556.1.4.945	9a0dc339-c100-11d1-bbc5-0080c76670c0	2.5.5.1	127	0				0	16	0	0	
+MSMQ-Site-Gates-Mig	mSMQSiteGatesMig	1.2.840.113556.1.4.1310	e2704852-3b7b-11d2-90cc-00c04fd91ab1	2.5.5.1	127	0				0	16	0	0	
+MSMQ-Site-ID	mSMQSiteID	1.2.840.113556.1.4.953	9a0dc340-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	1				0	16	0	0	
+MSMQ-Site-Name	mSMQSiteName	1.2.840.113556.1.4.965	ffadb4b2-de39-11d1-90a5-00c04fd91ab1	2.5.5.4	20	1				0	16	0	0	
+MSMQ-Site-Name-Ex	mSMQSiteNameEx	1.2.840.113556.1.4.1416	422144fa-c17f-4649-94d6-9731ed2784ed	2.5.5.12	64	1				0	16	0	0	
+MSMQ-Sites	mSMQSites	1.2.840.113556.1.4.927	9a0dc32a-c100-11d1-bbc5-0080c76670c0	2.5.5.10	127	0		16	16	0	16	0	1	
+MSMQ-Transactional	mSMQTransactional	1.2.840.113556.1.4.926	9a0dc329-c100-11d1-bbc5-0080c76670c0	2.5.5.8	1	1				0	16	0	1	
+MSMQ-User-Sid	mSMQUserSid	1.2.840.113556.1.4.1337	c58aae32-56f9-11d2-90d0-00c04fd91ab1	2.5.5.10	127	1		0	128	0	18	1	1	
+MSMQ-Version	mSMQVersion	1.2.840.113556.1.4.942	9a0dc336-c100-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				0	16	0	0	
+msNPAllowDialin	msNPAllowDialin	1.2.840.113556.1.4.1119	db0c9085-c1f2-11d1-bbc5-0080c76670c0	2.5.5.8	1	1				16	16	0	0	
+msNPCalledStationID	msNPCalledStationID	1.2.840.113556.1.4.1123	db0c9089-c1f2-11d1-bbc5-0080c76670c0	2.5.5.5	22	0				0	16	0	0	
+msNPCallingStationID	msNPCallingStationID	1.2.840.113556.1.4.1124	db0c908a-c1f2-11d1-bbc5-0080c76670c0	2.5.5.5	22	0				16	16	0	0	
+msNPSavedCallingStationID	msNPSavedCallingStationID	1.2.840.113556.1.4.1130	db0c908e-c1f2-11d1-bbc5-0080c76670c0	2.5.5.5	22	0				16	16	0	0	
+ms-PKI-Cert-Template-OID	msPKI-Cert-Template-OID	1.2.840.113556.1.4.1436	3164c36a-ba26-468c-8bda-c1e5cc256728	2.5.5.12	64	1				1	16	0	0	
+ms-PKI-Certificate-Application-Policy	msPKI-Certificate-Application-Policy	1.2.840.113556.1.4.1674	dbd90548-aa37-4202-9966-8c537ba5ce32	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-Certificate-Name-Flag	msPKI-Certificate-Name-Flag	1.2.840.113556.1.4.1432	ea1dddc4-60ff-416e-8cc0-17cee534bce7	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-Certificate-Policy	msPKI-Certificate-Policy	1.2.840.113556.1.4.1439	38942346-cc5b-424b-a7d8-6ffd12029c5f	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-Credential-Roaming-Tokens	msPKI-CredentialRoamingTokens	1.2.840.113556.1.4.2050	b7ff5a38-0818-42b0-8110-d3d154c97f24	2.5.5.7	127	0	2162			128	16	0	0	
+ms-PKI-Enrollment-Flag	msPKI-Enrollment-Flag	1.2.840.113556.1.4.1430	d15ef7d8-f226-46db-ae79-b34e560bd12c	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-Enrollment-Servers	msPKI-Enrollment-Servers	1.2.840.113556.1.4.2076	f22bd38f-a1d0-4832-8b28-0331438886a6	2.5.5.12	64	0				0	16	0	1	
+ms-PKI-Minimal-Key-Size	msPKI-Minimal-Key-Size	1.2.840.113556.1.4.1433	e96a63f5-417f-46d3-be52-db7703c503df	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-OID-Attribute	msPKI-OID-Attribute	1.2.840.113556.1.4.1671	8c9e1288-5028-4f4f-a704-76d026f246ef	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-OID-CPS	msPKI-OID-CPS	1.2.840.113556.1.4.1672	5f49940e-a79f-4a51-bb6f-3d446a54dc6b	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-OID-User-Notice	msPKI-OID-User-Notice	1.2.840.113556.1.4.1673	04c4da7a-e114-4e69-88de-e293f2d3b395	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-OID-LocalizedName	msPKI-OIDLocalizedName	1.2.840.113556.1.4.1712	7d59a816-bb05-4a72-971f-5c1331f67559	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-Private-Key-Flag	msPKI-Private-Key-Flag	1.2.840.113556.1.4.1431	bab04ac2-0435-4709-9307-28380e7c7001	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-RA-Application-Policies	msPKI-RA-Application-Policies	1.2.840.113556.1.4.1675	3c91fbbf-4773-4ccd-a87b-85d53e7bcf6a	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-RA-Policies	msPKI-RA-Policies	1.2.840.113556.1.4.1438	d546ae22-0951-4d47-817e-1c9f96faad46	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-RA-Signature	msPKI-RA-Signature	1.2.840.113556.1.4.1429	fe17e04b-937d-4f7e-8e0e-9292c8d5683e	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-Site-Name	msPKI-Site-Name	1.2.840.113556.1.4.2077	0cd8711f-0afc-4926-a4b1-09b08d3d436c	2.5.5.12	64	1				0	16	0	1	
+ms-PKI-Supersede-Templates	msPKI-Supersede-Templates	1.2.840.113556.1.4.1437	9de8ae7d-7a5b-421d-b5e4-061f79dfd5d7	2.5.5.12	64	0				0	16	0	0	
+ms-PKI-Template-Minor-Revision	msPKI-Template-Minor-Revision	1.2.840.113556.1.4.1435	13f5236c-1884-46b1-b5d0-484e38990d58	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-Template-Schema-Version	msPKI-Template-Schema-Version	1.2.840.113556.1.4.1434	0c15e9f5-491d-4594-918f-32813a091da9	2.5.5.9	10	1				0	16	0	0	
+ms-PKI-AccountCredentials	msPKIAccountCredentials	1.2.840.113556.1.4.1894	b8dfa744-31dc-4ef1-ac7c-84baf7ef9da7	2.5.5.7	127	0	2048			640	16	0	0	
+ms-PKI-DPAPIMasterKeys	msPKIDPAPIMasterKeys	1.2.840.113556.1.4.1893	b3f93023-9239-4f7c-b99c-6745d87adbc2	2.5.5.7	127	0	2046			640	16	0	0	
+ms-PKI-RoamingTimeStamp	msPKIRoamingTimeStamp	1.2.840.113556.1.4.1892	6617e4ac-a2f1-43ab-b60c-11fbd1facf05	2.5.5.10	127	1				640	16	0	0	
+ms-RADIUS-FramedInterfaceId	msRADIUS-FramedInterfaceId	1.2.840.113556.1.4.1913	a6f24a23-d65c-4d65-a64f-35fb6873c2b9	2.5.5.5	22	1				16	16	0	0	
+ms-RADIUS-FramedIpv6Prefix	msRADIUS-FramedIpv6Prefix	1.2.840.113556.1.4.1915	f63ed610-d67c-494d-87be-cd1e24359a38	2.5.5.5	22	1				16	16	0	0	
+ms-RADIUS-FramedIpv6Route	msRADIUS-FramedIpv6Route	1.2.840.113556.1.4.1917	5a5aa804-3083-4863-94e5-018a79a22ec0	2.5.5.5	22	0				16	0	0	0	
+ms-RADIUS-SavedFramedInterfaceId	msRADIUS-SavedFramedInterfaceId	1.2.840.113556.1.4.1914	a4da7289-92a3-42e5-b6b6-dad16d280ac9	2.5.5.5	22	1				16	16	0	0	
+ms-RADIUS-SavedFramedIpv6Prefix	msRADIUS-SavedFramedIpv6Prefix	1.2.840.113556.1.4.1916	0965a062-b1e1-403b-b48d-5c0eb0e952cc	2.5.5.5	22	1				16	16	0	0	
+ms-RADIUS-SavedFramedIpv6Route	msRADIUS-SavedFramedIpv6Route	1.2.840.113556.1.4.1918	9666bb5c-df9d-4d41-b437-2eec7e27c9b3	2.5.5.5	22	0				16	0	0	0	
+msRADIUSCallbackNumber	msRADIUSCallbackNumber	1.2.840.113556.1.4.1145	db0c909c-c1f2-11d1-bbc5-0080c76670c0	2.5.5.5	22	1				16	16	0	0	
+msRADIUSFramedIPAddress	msRADIUSFramedIPAddress	1.2.840.113556.1.4.1153	db0c90a4-c1f2-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				16	16	0	0	
+msRADIUSFramedRoute	msRADIUSFramedRoute	1.2.840.113556.1.4.1158	db0c90a9-c1f2-11d1-bbc5-0080c76670c0	2.5.5.5	22	0				16	16	0	0	
+msRADIUSServiceType	msRADIUSServiceType	1.2.840.113556.1.4.1171	db0c90b6-c1f2-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				16	16	0	0	
+msRASSavedCallbackNumber	msRASSavedCallbackNumber	1.2.840.113556.1.4.1189	db0c90c5-c1f2-11d1-bbc5-0080c76670c0	2.5.5.5	22	1				16	16	0	0	
+msRASSavedFramedIPAddress	msRASSavedFramedIPAddress	1.2.840.113556.1.4.1190	db0c90c6-c1f2-11d1-bbc5-0080c76670c0	2.5.5.9	10	1				16	16	0	0	
+msRASSavedFramedRoute	msRASSavedFramedRoute	1.2.840.113556.1.4.1191	db0c90c7-c1f2-11d1-bbc5-0080c76670c0	2.5.5.5	22	0				16	16	0	0	
+ms-RRAS-Attribute	msRRASAttribute	1.2.840.113556.1.4.884	f39b98ad-938d-11d1-aebd-0000f80367c1	2.5.5.12	64	0				0	16	0	1	
+ms-RRAS-Vendor-Attribute-Entry	msRRASVendorAttributeEntry	1.2.840.113556.1.4.883	f39b98ac-938d-11d1-aebd-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+msSFU-30-Aliases	msSFU30Aliases	1.2.840.113556.1.6.18.1.323	20ebf171-c69a-4c31-b29d-dcb837d8912d	2.5.5.5	22	0				0	0	0	0	
+msSFU-30-Crypt-Method	msSFU30CryptMethod	1.2.840.113556.1.6.18.1.352	4503d2a3-3d70-41b8-b077-dff123c15865	2.5.5.5	22	1				0	0	0	0	
+msSFU-30-Domains	msSFU30Domains	1.2.840.113556.1.6.18.1.340	93095ed3-6f30-4bdd-b734-65d569f5f7c9	2.5.5.5	22	0				1	0	0	0	
+msSFU-30-Field-Separator	msSFU30FieldSeparator	1.2.840.113556.1.6.18.1.302	a2e11a42-e781-4ca1-a7fa-ec307f62b6a1	2.5.5.12	64	1				0	0	0	0	
+msSFU-30-Intra-Field-Separator	msSFU30IntraFieldSeparator	1.2.840.113556.1.6.18.1.303	95b2aef0-27e4-4cb9-880a-a2d9a9ea23b8	2.5.5.12	64	1				0	0	0	0	
+msSFU-30-Is-Valid-Container	msSFU30IsValidContainer	1.2.840.113556.1.6.18.1.350	0dea42f5-278d-4157-b4a7-49b59664915b	2.5.5.9	10	1				1	0	0	0	
+msSFU-30-Key-Attributes	msSFU30KeyAttributes	1.2.840.113556.1.6.18.1.301	32ecd698-ce9e-4894-a134-7ad76b082e83	2.5.5.12	64	0				0	0	0	0	
+msSFU-30-Key-Values	msSFU30KeyValues	1.2.840.113556.1.6.18.1.324	37830235-e5e9-46f2-922b-d8d44f03e7ae	2.5.5.5	22	0				0	0	0	0	
+msSFU-30-Map-Filter	msSFU30MapFilter	1.2.840.113556.1.6.18.1.306	b7b16e01-024f-4e23-ad0d-71f1a406b684	2.5.5.12	64	1				0	0	0	0	
+msSFU-30-Master-Server-Name	msSFU30MasterServerName	1.2.840.113556.1.6.18.1.307	4cc908a2-9e18-410e-8459-f17cc422020a	2.5.5.12	64	1				1	0	0	0	
+msSFU-30-Max-Gid-Number	msSFU30MaxGidNumber	1.2.840.113556.1.6.18.1.342	04ee6aa6-f83b-469a-bf5a-3c00d3634669	2.5.5.9	10	1				1	0	0	0	
+msSFU-30-Max-Uid-Number	msSFU30MaxUidNumber	1.2.840.113556.1.6.18.1.343	ec998437-d944-4a28-8500-217588adfc75	2.5.5.9	10	1				1	0	0	0	
+msSFU-30-Name	msSFU30Name	1.2.840.113556.1.6.18.1.309	16c5d1d3-35c2-4061-a870-a5cefda804f0	2.5.5.5	22	1				1	0	0	0	
+msSFU-30-Netgroup-Host-At-Domain	msSFU30NetgroupHostAtDomain	1.2.840.113556.1.6.18.1.348	97d2bf65-0466-4852-a25a-ec20f57ee36c	2.5.5.5	22	0				1	0	0	0	
+msSFU-30-Netgroup-User-At-Domain	msSFU30NetgroupUserAtDomain	1.2.840.113556.1.6.18.1.349	a9e84eed-e630-4b67-b4b3-cad2a82d345e	2.5.5.5	22	0				1	0	0	0	
+msSFU-30-Nis-Domain	msSFU30NisDomain	1.2.840.113556.1.6.18.1.339	9ee3b2e3-c7f3-45f8-8c9f-1382be4984d2	2.5.5.5	22	1				9	0	0	0	
+msSFU-30-NSMAP-Field-Position	msSFU30NSMAPFieldPosition	1.2.840.113556.1.6.18.1.345	585c9d5e-f599-4f07-9cf9-4373af4b89d3	2.5.5.5	22	1				0	0	0	0	
+msSFU-30-Order-Number	msSFU30OrderNumber	1.2.840.113556.1.6.18.1.308	02625f05-d1ee-4f9f-b366-55266becb95c	2.5.5.12	64	1				1	0	0	0	
+msSFU-30-Posix-Member	msSFU30PosixMember	1.2.840.113556.1.6.18.1.346	c875d82d-2848-4cec-bb50-3c5486d09d57	2.5.5.1	127	0	2030			0	0	0	0	
+msSFU-30-Posix-Member-Of	msSFU30PosixMemberOf	1.2.840.113556.1.6.18.1.347	7bd76b92-3244-438a-ada6-24f5ea34381e	2.5.5.1	127	0	2031			0	0	0	0	
+msSFU-30-Result-Attributes	msSFU30ResultAttributes	1.2.840.113556.1.6.18.1.305	e167b0b6-4045-4433-ac35-53f972d45cba	2.5.5.12	64	0				0	0	0	0	
+msSFU-30-Search-Attributes	msSFU30SearchAttributes	1.2.840.113556.1.6.18.1.304	ef9a2df0-2e57-48c8-8950-0cc674004733	2.5.5.12	64	0				0	0	0	0	
+msSFU-30-Search-Container	msSFU30SearchContainer	1.2.840.113556.1.6.18.1.300	27eebfa2-fbeb-4f8e-aad6-c50247994291	2.5.5.12	64	1				0	0	0	0	
+msSFU-30-Yp-Servers	msSFU30YpServers	1.2.840.113556.1.6.18.1.341	084a944b-e150-4bfe-9345-40e1aedaebba	2.5.5.5	22	0				1	0	0	0	
+ms-SPP-Config-License	msSPP-ConfigLicense	1.2.840.113556.1.4.2087	0353c4b5-d199-40b0-b3c5-deb32fd9ec06	2.5.5.10	127	1				0	16	0	0	
+ms-SPP-Confirmation-Id	msSPP-ConfirmationId	1.2.840.113556.1.4.2084	6e8797c4-acda-4a49-8740-b0bd05a9b831	2.5.5.12	64	1				0	16	0	0	
+ms-SPP-CSVLK-Partial-Product-Key	msSPP-CSVLKPartialProductKey	1.2.840.113556.1.4.2106	a601b091-8652-453a-b386-87ad239b7c08	2.5.5.12	64	1		5	5	0	16	0	0	
+ms-SPP-CSVLK-Pid	msSPP-CSVLKPid	1.2.840.113556.1.4.2105	b47f510d-6b50-47e1-b556-772c79e4ffc4	2.5.5.12	64	1				0	16	0	0	
+ms-SPP-CSVLK-Sku-Id	msSPP-CSVLKSkuId	1.2.840.113556.1.4.2081	9684f739-7b78-476d-8d74-31ad7692eef4	2.5.5.10	127	1		16	16	0	16	0	0	
+ms-SPP-Installation-Id	msSPP-InstallationId	1.2.840.113556.1.4.2083	69bfb114-407b-4739-a213-c663802b3e37	2.5.5.12	64	1				0	16	0	0	
+ms-SPP-Issuance-License	msSPP-IssuanceLicense	1.2.840.113556.1.4.2088	1075b3a1-bbaf-49d2-ae8d-c4f25c823303	2.5.5.10	127	1				0	16	0	0	
+ms-SPP-KMS-Ids	msSPP-KMSIds	1.2.840.113556.1.4.2082	9b663eda-3542-46d6-9df0-314025af2bac	2.5.5.10	127	0		16	16	1	16	0	0	
+ms-SPP-Online-License	msSPP-OnlineLicense	1.2.840.113556.1.4.2085	098f368e-4812-48cd-afb7-a136b96807ed	2.5.5.10	127	1				0	16	0	0	
+ms-SPP-Phone-License	msSPP-PhoneLicense	1.2.840.113556.1.4.2086	67e4d912-f362-4052-8c79-42f45ba7b221	2.5.5.10	127	1				0	16	0	0	
+ms-TAPI-Conference-Blob	msTAPI-ConferenceBlob	1.2.840.113556.1.4.1700	4cc4601e-7201-4141-abc8-3e529ae88863	2.5.5.10	127	1				0	16	0	0	
+ms-TAPI-Ip-Address	msTAPI-IpAddress	1.2.840.113556.1.4.1701	efd7d7f7-178e-4767-87fa-f8a16b840544	2.5.5.12	64	0				0	16	0	0	
+ms-TAPI-Protocol-Id	msTAPI-ProtocolId	1.2.840.113556.1.4.1699	89c1ebcf-7a5f-41fd-99ca-c900b32299ab	2.5.5.12	64	1				0	16	0	0	
+ms-TAPI-Unique-Identifier	msTAPI-uid	1.2.840.113556.1.4.1698	70a4e7ea-b3b9-4643-8918-e6dd2471bfd4	2.5.5.12	64	1				0	16	0	0	
+ms-TPM-OwnerInformation	msTPM-OwnerInformation	1.2.840.113556.1.4.1966	aa4e1a6d-550d-4e05-8c35-4afcb917a9fe	2.5.5.12	64	1				664	16	0	0	
+ms-TPM-Owner-Information-Temp	msTPM-OwnerInformationTemp	1.2.840.113556.1.4.2108	c894809d-b513-4ff8-8811-f4f43f5ac7bc	2.5.5.12	64	1				640	16	0	0	
+ms-TPM-Srk-Pub-Thumbprint	msTPM-SrkPubThumbprint	1.2.840.113556.1.4.2107	19d706eb-4d76-44a2-85d6-1c342be3be37	2.5.5.10	127	1				11	16	0	0	
+ms-TPM-Tpm-Information-For-Computer	msTPM-TpmInformationForComputer	1.2.840.113556.1.4.2109	ea1b7b93-5e48-46d5-bc6c-4df4fda78a35	2.5.5.1	127	1	2182			16	16	0	0	
+ms-TPM-Tpm-Information-For-Computer-BL	msTPM-TpmInformationForComputerBL	1.2.840.113556.1.4.2110	14fa84c9-8ecd-4348-bc91-6d3ced472ab7	2.5.5.1	127	0	2183			0	16	1	0	
+ms-TS-Allow-Logon	msTSAllowLogon	1.2.840.113556.1.4.1979	3a0cd464-bc54-40e7-93ae-a646a6ecc4b4	2.5.5.8	1	1				0	16	0	0	
+ms-TS-Broken-Connection-Action	msTSBrokenConnectionAction	1.2.840.113556.1.4.1985	1cf41bba-5604-463e-94d6-1a1287b72ca3	2.5.5.8	1	1				0	16	0	0	
+ms-TS-Connect-Client-Drives	msTSConnectClientDrives	1.2.840.113556.1.4.1986	23572aaf-29dd-44ea-b0fa-7e8438b9a4a3	2.5.5.8	1	1				0	16	0	0	
+ms-TS-Connect-Printer-Drives	msTSConnectPrinterDrives	1.2.840.113556.1.4.1987	8ce6a937-871b-4c92-b285-d99d4036681c	2.5.5.8	1	1				0	16	0	0	
+ms-TS-Default-To-Main-Printer	msTSDefaultToMainPrinter	1.2.840.113556.1.4.1988	c0ffe2bd-cacf-4dc7-88d5-61e9e95766f6	2.5.5.8	1	1				0	16	0	0	
+ms-TS-Endpoint-Data	msTSEndpointData	1.2.840.113556.1.4.2070	40e1c407-4344-40f3-ab43-3625a34a63a2	2.5.5.12	64	1		0	32767	0	16	0	0	
+ms-TS-Endpoint-Plugin	msTSEndpointPlugin	1.2.840.113556.1.4.2072	3c08b569-801f-4158-b17b-e363d6ae696a	2.5.5.12	64	1		0	32767	0	16	0	0	
+ms-TS-Endpoint-Type	msTSEndpointType	1.2.840.113556.1.4.2071	377ade80-e2d8-46c5-9bcd-6d9dec93b35e	2.5.5.9	10	1				0	16	0	0	
+MS-TS-ExpireDate	msTSExpireDate	1.2.840.113556.1.4.1993	70004ef5-25c3-446a-97c8-996ae8566776	2.5.5.11	24	1				1	16	0	0	
+MS-TS-ExpireDate2	msTSExpireDate2	1.2.840.113556.1.4.2000	54dfcf71-bc3f-4f0b-9d5a-4b2476bb8925	2.5.5.11	24	1				1	16	0	0	
+MS-TS-ExpireDate3	msTSExpireDate3	1.2.840.113556.1.4.2003	41bc7f04-be72-4930-bd10-1f3439412387	2.5.5.11	24	1				1	16	0	0	
+MS-TS-ExpireDate4	msTSExpireDate4	1.2.840.113556.1.4.2006	5e11dc43-204a-4faf-a008-6863621c6f5f	2.5.5.11	24	1				1	16	0	0	
+ms-TS-Home-Directory	msTSHomeDirectory	1.2.840.113556.1.4.1977	5d3510f0-c4e7-4122-b91f-a20add90e246	2.5.5.12	64	1		0	32767	0	16	0	0	
+ms-TS-Home-Drive	msTSHomeDrive	1.2.840.113556.1.4.1978	5f0a24d9-dffa-4cd9-acbf-a0680c03731e	2.5.5.12	64	1		0	32767	0	16	0	0	
+ms-TS-Initial-Program	msTSInitialProgram	1.2.840.113556.1.4.1990	9201ac6f-1d69-4dfb-802e-d95510109599	2.5.5.12	64	1		0	32767	0	16	0	0	
+MS-TS-LicenseVersion	msTSLicenseVersion	1.2.840.113556.1.4.1994	0ae94a89-372f-4df2-ae8a-c64a2bc47278	2.5.5.12	64	1				1	16	0	0	
+MS-TS-LicenseVersion2	msTSLicenseVersion2	1.2.840.113556.1.4.2001	4b0df103-8d97-45d9-ad69-85c3080ba4e7	2.5.5.12	64	1		0	255	1	16	0	0	
+MS-TS-LicenseVersion3	msTSLicenseVersion3	1.2.840.113556.1.4.2004	f8ba8f81-4cab-4973-a3c8-3a6da62a5e31	2.5.5.12	64	1		0	255	1	16	0	0	
+MS-TS-LicenseVersion4	msTSLicenseVersion4	1.2.840.113556.1.4.2007	70ca5d97-2304-490a-8a27-52678c8d2095	2.5.5.12	64	1		0	255	1	16	0	0	
+MS-TSLS-Property01	msTSLSProperty01	1.2.840.113556.1.4.2009	87e53590-971d-4a52-955b-4794d15a84ae	2.5.5.12	64	0		0	32767	1	16	0	0	
+MS-TSLS-Property02	msTSLSProperty02	1.2.840.113556.1.4.2010	47c77bb0-316e-4e2f-97f1-0d4c48fca9dd	2.5.5.12	64	0		0	32767	1	16	0	0	
+MS-TS-ManagingLS	msTSManagingLS	1.2.840.113556.1.4.1995	f3bcc547-85b0-432c-9ac0-304506bf2c83	2.5.5.12	64	1				1	16	0	0	
+MS-TS-ManagingLS2	msTSManagingLS2	1.2.840.113556.1.4.2002	349f0757-51bd-4fc8-9d66-3eceea8a25be	2.5.5.12	64	1		0	255	1	16	0	0	
+MS-TS-ManagingLS3	msTSManagingLS3	1.2.840.113556.1.4.2005	fad5dcc1-2130-4c87-a118-75322cd67050	2.5.5.12	64	1		0	255	1	16	0	0	
+MS-TS-ManagingLS4	msTSManagingLS4	1.2.840.113556.1.4.2008	f7a3b6a0-2107-4140-b306-75cb521731e5	2.5.5.12	64	1		0	255	1	16	0	0	
+ms-TS-Max-Connection-Time	msTSMaxConnectionTime	1.2.840.113556.1.4.1982	1d960ee2-6464-4e95-a781-e3b5cd5f9588	2.5.5.9	10	1				0	16	0	0	
+ms-TS-Max-Disconnection-Time	msTSMaxDisconnectionTime	1.2.840.113556.1.4.1981	326f7089-53d8-4784-b814-46d8535110d2	2.5.5.9	10	1				0	16	0	0	
+ms-TS-Max-Idle-Time	msTSMaxIdleTime	1.2.840.113556.1.4.1983	ff739e9c-6bb7-460e-b221-e250f3de0f95	2.5.5.9	10	1				0	16	0	0	
+ms-TS-Primary-Desktop	msTSPrimaryDesktop	1.2.840.113556.1.4.2073	29259694-09e4-4237-9f72-9306ebe63ab2	2.5.5.1	127	1	2170			0	16	0	0	
+ms-TS-Primary-Desktop-BL	msTSPrimaryDesktopBL	1.2.840.113556.1.4.2074	9daadc18-40d1-4ed1-a2bf-6b9bf47d3daa	2.5.5.1	127	0	2171			0	17	1	0	
+ms-TS-Profile-Path	msTSProfilePath	1.2.840.113556.1.4.1976	e65c30db-316c-4060-a3a0-387b083f09cd	2.5.5.12	64	1		0	32767	0	16	0	0	
+MS-TS-Property01	msTSProperty01	1.2.840.113556.1.4.1991	faaea977-9655-49d7-853d-f27bb7aaca0f	2.5.5.12	64	0		0	32767	1	16	0	0	
+MS-TS-Property02	msTSProperty02	1.2.840.113556.1.4.1992	3586f6ac-51b7-4978-ab42-f936463198e7	2.5.5.12	64	0		0	32767	1	16	0	0	
+ms-TS-Reconnection-Action	msTSReconnectionAction	1.2.840.113556.1.4.1984	366ed7ca-3e18-4c7f-abae-351a01e4b4f7	2.5.5.8	1	1				0	16	0	0	
+ms-TS-Remote-Control	msTSRemoteControl	1.2.840.113556.1.4.1980	15177226-8642-468b-8c48-03ddfd004982	2.5.5.9	10	1				0	16	0	0	
+ms-TS-Secondary-Desktop-BL	msTSSecondaryDesktopBL	1.2.840.113556.1.4.2078	34b107af-a00a-455a-b139-dd1a1b12d8af	2.5.5.1	127	0	2173			0	17	1	0	
+ms-TS-Secondary-Desktops	msTSSecondaryDesktops	1.2.840.113556.1.4.2075	f63aa29a-bb31-48e1-bfab-0a6c5a1d39c2	2.5.5.1	127	0	2172			0	16	0	0	
+ms-TS-Work-Directory	msTSWorkDirectory	1.2.840.113556.1.4.1989	a744f666-3d3c-4cc8-834b-9d4f6f687b8b	2.5.5.12	64	1		0	32767	0	16	0	0	
+ms-WMI-Author	msWMI-Author	1.2.840.113556.1.4.1623	6366c0c1-6972-4e66-b3a5-1d52ad0c0547	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-ChangeDate	msWMI-ChangeDate	1.2.840.113556.1.4.1624	f9cdf7a0-ec44-4937-a79b-cd91522b3aa8	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-Class	msWMI-Class	1.2.840.113556.1.4.1676	90c1925f-4a24-4b07-b202-be32eb3c8b74	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-ClassDefinition	msWMI-ClassDefinition	1.2.840.113556.1.4.1625	2b9c0ebc-c272-45cb-99d2-4d0e691632e0	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-CreationDate	msWMI-CreationDate	1.2.840.113556.1.4.1626	748b0a2e-3351-4b3f-b171-2f17414ea779	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-Genus	msWMI-Genus	1.2.840.113556.1.4.1677	50c8673a-8f56-4614-9308-9e1340fb9af3	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-ID	msWMI-ID	1.2.840.113556.1.4.1627	9339a803-94b8-47f7-9123-a853b9ff7e45	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-int8Default	msWMI-Int8Default	1.2.840.113556.1.4.1632	f4d8085a-8c5b-4785-959b-dc585566e445	2.5.5.16	65	1				0	16	0	0	
+ms-WMI-int8Max	msWMI-Int8Max	1.2.840.113556.1.4.1633	e3d8b547-003d-4946-a32b-dc7cedc96b74	2.5.5.16	65	1				0	16	0	0	
+ms-WMI-int8Min	msWMI-Int8Min	1.2.840.113556.1.4.1634	ed1489d1-54cc-4066-b368-a00daa2664f1	2.5.5.16	65	1				0	16	0	0	
+ms-WMI-int8ValidValues	msWMI-Int8ValidValues	1.2.840.113556.1.4.1635	103519a9-c002-441b-981a-b0b3e012c803	2.5.5.16	65	0				0	16	0	0	
+ms-WMI-intDefault	msWMI-IntDefault	1.2.840.113556.1.4.1628	1b0c07f8-76dd-4060-a1e1-70084619dc90	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-intFlags1	msWMI-intFlags1	1.2.840.113556.1.4.1678	18e006b9-6445-48e3-9dcf-b5ecfbc4df8e	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-intFlags2	msWMI-intFlags2	1.2.840.113556.1.4.1679	075a42c9-c55a-45b1-ac93-eb086b31f610	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-intFlags3	msWMI-intFlags3	1.2.840.113556.1.4.1680	f29fa736-de09-4be4-b23a-e734c124bacc	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-intFlags4	msWMI-intFlags4	1.2.840.113556.1.4.1681	bd74a7ac-c493-4c9c-bdfa-5c7b119ca6b2	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-intMax	msWMI-IntMax	1.2.840.113556.1.4.1629	fb920c2c-f294-4426-8ac1-d24b42aa2bce	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-intMin	msWMI-IntMin	1.2.840.113556.1.4.1630	68c2e3ba-9837-4c70-98e0-f0c33695d023	2.5.5.9	10	1				0	16	0	0	
+ms-WMI-intValidValues	msWMI-IntValidValues	1.2.840.113556.1.4.1631	6af565f6-a749-4b72-9634-3c5d47e6b4e0	2.5.5.9	10	0				0	16	0	0	
+ms-WMI-Mof	msWMI-Mof	1.2.840.113556.1.4.1638	6736809f-2064-443e-a145-81262b1f1366	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-Name	msWMI-Name	1.2.840.113556.1.4.1639	c6c8ace5-7e81-42af-ad72-77412c5941c4	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-NormalizedClass	msWMI-NormalizedClass	1.2.840.113556.1.4.1640	eaba628f-eb8e-4fe9-83fc-693be695559b	2.5.5.12	64	0				0	16	0	0	
+ms-WMI-Parm1	msWMI-Parm1	1.2.840.113556.1.4.1682	27e81485-b1b0-4a8b-bedd-ce19a837e26e	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-Parm2	msWMI-Parm2	1.2.840.113556.1.4.1683	0003508e-9c42-4a76-a8f4-38bf64bab0de	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-Parm3	msWMI-Parm3	1.2.840.113556.1.4.1684	45958fb6-52bd-48ce-9f9f-c2712d9f2bfc	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-Parm4	msWMI-Parm4	1.2.840.113556.1.4.1685	3800d5a3-f1ce-4b82-a59a-1528ea795f59	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-PropertyName	msWMI-PropertyName	1.2.840.113556.1.4.1641	ab920883-e7f8-4d72-b4a0-c0449897509d	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-Query	msWMI-Query	1.2.840.113556.1.4.1642	65fff93e-35e3-45a3-85ae-876c6718297f	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-QueryLanguage	msWMI-QueryLanguage	1.2.840.113556.1.4.1643	7d3cfa98-c17b-4254-8bd7-4de9b932a345	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-ScopeGuid	msWMI-ScopeGuid	1.2.840.113556.1.4.1686	87b78d51-405f-4b7f-80ed-2bd28786f48d	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-SourceOrganization	msWMI-SourceOrganization	1.2.840.113556.1.4.1644	34f7ed6c-615d-418d-aa00-549a7d7be03e	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-stringDefault	msWMI-StringDefault	1.2.840.113556.1.4.1636	152e42b6-37c5-4f55-ab48-1606384a9aea	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-stringValidValues	msWMI-StringValidValues	1.2.840.113556.1.4.1637	37609d31-a2bf-4b58-8f53-2b64e57a076d	2.5.5.12	64	0				0	16	0	0	
+ms-WMI-TargetClass	msWMI-TargetClass	1.2.840.113556.1.4.1645	95b6d8d6-c9e8-4661-a2bc-6a5cabc04c62	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-TargetNameSpace	msWMI-TargetNameSpace	1.2.840.113556.1.4.1646	1c4ab61f-3420-44e5-849d-8b5dbf60feb7	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-TargetObject	msWMI-TargetObject	1.2.840.113556.1.4.1647	c44f67a5-7de5-4a1f-92d9-662b57364b77	2.5.5.10	127	0				0	16	0	0	
+ms-WMI-TargetPath	msWMI-TargetPath	1.2.840.113556.1.4.1648	5006a79a-6bfe-4561-9f52-13cf4dd3e560	2.5.5.12	64	1				0	16	0	0	
+ms-WMI-TargetType	msWMI-TargetType	1.2.840.113556.1.4.1649	ca2a281e-262b-4ff7-b419-bc123352a4e9	2.5.5.12	64	1				0	16	0	0	
+Must-Contain	mustContain	1.2.840.113556.1.2.24	bf9679d3-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	16	0	0	
+RDN	name	1.2.840.113556.1.4.1	bf967a0e-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	255	13	18	1	1	
+Name-Service-Flags	nameServiceFlags	1.2.840.113556.1.4.753	80212840-4bdc-11d1-a9c4-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+NC-Name	nCName	1.2.840.113556.1.2.16	bf9679d6-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1				8	16	1	0	
+NETBIOS-Name	nETBIOSName	1.2.840.113556.1.4.87	bf9679d8-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	16	1	16	0	0	
+netboot-Allow-New-Clients	netbootAllowNewClients	1.2.840.113556.1.4.849	07383076-91df-11d1-aebc-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+netboot-Answer-Only-Valid-Clients	netbootAnswerOnlyValidClients	1.2.840.113556.1.4.854	0738307b-91df-11d1-aebc-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+netboot-Answer-Requests	netbootAnswerRequests	1.2.840.113556.1.4.853	0738307a-91df-11d1-aebc-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+netboot-Current-Client-Count	netbootCurrentClientCount	1.2.840.113556.1.4.852	07383079-91df-11d1-aebc-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Netboot-GUID	netbootGUID	1.2.840.113556.1.4.359	3e978921-8c01-11d0-afda-00c04fd930c9	2.5.5.10	127	1		16	16	1	16	0	1	
+Netboot-Initialization	netbootInitialization	1.2.840.113556.1.4.358	3e978920-8c01-11d0-afda-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+netboot-IntelliMirror-OSes	netbootIntelliMirrorOSes	1.2.840.113556.1.4.857	0738307e-91df-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+netboot-Limit-Clients	netbootLimitClients	1.2.840.113556.1.4.850	07383077-91df-11d1-aebc-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+netboot-Locally-Installed-OSes	netbootLocallyInstalledOSes	1.2.840.113556.1.4.859	07383080-91df-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Netboot-Machine-File-Path	netbootMachineFilePath	1.2.840.113556.1.4.361	3e978923-8c01-11d0-afda-00c04fd930c9	2.5.5.12	64	1				0	16	0	1	
+netboot-Max-Clients	netbootMaxClients	1.2.840.113556.1.4.851	07383078-91df-11d1-aebc-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Netboot-Mirror-Data-File	netbootMirrorDataFile	1.2.840.113556.1.4.1241	2df90d85-009f-11d2-aa4c-00c04fd7d83a	2.5.5.12	64	0				0	16	0	0	
+netboot-New-Machine-Naming-Policy	netbootNewMachineNamingPolicy	1.2.840.113556.1.4.855	0738307c-91df-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+netboot-New-Machine-OU	netbootNewMachineOU	1.2.840.113556.1.4.856	0738307d-91df-11d1-aebc-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+netboot-SCP-BL	netbootSCPBL	1.2.840.113556.1.4.864	07383082-91df-11d1-aebc-0000f80367c1	2.5.5.1	127	0	101			0	16	1	0	
+netboot-Server	netbootServer	1.2.840.113556.1.4.860	07383081-91df-11d1-aebc-0000f80367c1	2.5.5.1	127	1	100			0	16	0	0	
+Netboot-SIF-File	netbootSIFFile	1.2.840.113556.1.4.1240	2df90d84-009f-11d2-aa4c-00c04fd7d83a	2.5.5.12	64	0				0	16	0	0	
+netboot-Tools	netbootTools	1.2.840.113556.1.4.858	0738307f-91df-11d1-aebc-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Network-Address	networkAddress	1.2.840.113556.1.2.459	bf9679d9-0de6-11d0-a285-00aa003049e2	2.5.5.4	20	0		0	256	0	0	0	0	
+Next-Level-Store	nextLevelStore	1.2.840.113556.1.4.214	bf9679da-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1				0	16	0	0	
+Next-Rid	nextRid	1.2.840.113556.1.4.88	bf9679db-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+nisMapEntry	nisMapEntry	1.3.6.1.1.1.1.27	4a95216e-fcc0-402e-b57f-5971626148a9	2.5.5.5	22	1				0	0	0	0	
+nisMapName	nisMapName	1.3.6.1.1.1.1.26	969d3c79-0e9a-4d95-b0ac-bdde7ff8f3a1	2.5.5.5	22	1				0	0	0	0	
+nisNetgroupTriple	nisNetgroupTriple	1.3.6.1.1.1.1.14	a8032e74-30ef-4ff5-affc-0fc217783fec	2.5.5.5	22	0				0	0	0	0	
+Non-Security-Member	nonSecurityMember	1.2.840.113556.1.4.530	52458018-ca6a-11d0-afff-0000f80367c1	2.5.5.1	127	0	50			0	16	0	0	
+Non-Security-Member-BL	nonSecurityMemberBL	1.2.840.113556.1.4.531	52458019-ca6a-11d0-afff-0000f80367c1	2.5.5.1	127	0	51			0	16	1	0	
+Additional-Information	notes	1.2.840.113556.1.4.265	6d05fb41-246b-11d0-a9c8-00aa006c33ed	2.5.5.12	64	1				0	16	0	0	
+Notification-List	notificationList	1.2.840.113556.1.4.303	19195a56-6da0-11d0-afd3-00c04fd930c9	2.5.5.1	127	1				0	16	0	0	
+NT-Group-Members	nTGroupMembers	1.2.840.113556.1.4.89	bf9679df-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+NT-Mixed-Domain	nTMixedDomain	1.2.840.113556.1.4.357	3e97891f-8c01-11d0-afda-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Nt-Pwd-History	ntPwdHistory	1.2.840.113556.1.4.94	bf9679e2-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+NT-Security-Descriptor	nTSecurityDescriptor	1.2.840.113556.1.2.281	bf9679e3-0de6-11d0-a285-00aa003049e2	2.5.5.15	66	1		0	132096	8	26	0	1	
+Organization-Name	o	2.5.4.10	bf9679ef-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	64	0	18	0	1	
+Object-Category	objectCategory	1.2.840.113556.1.4.782	26d97369-6070-11d1-a9c6-0000f80367c1	2.5.5.1	127	1				1	18	0	1	
+Object-Class	objectClass	2.5.4.0	bf9679e5-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				9	18	1	1	
+Object-Class-Category	objectClassCategory	1.2.840.113556.1.2.370	bf9679e6-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1		0	3	0	16	1	0	
+Object-Classes	objectClasses	2.5.21.6	9a7ad94b-ca53-11d1-bbd0-0080c76670c0	2.5.5.12	64	0				0	134217748	1	0	
+Object-Count	objectCount	1.2.840.113556.1.4.506	34aaa216-b699-11d0-afee-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Object-Guid	objectGUID	1.2.840.113556.1.4.2	bf9679e7-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		16	16	9	19	1	1	
+Object-Sid	objectSid	1.2.840.113556.1.4.146	bf9679e8-0de6-11d0-a285-00aa003049e2	2.5.5.17	4	1		0	28	9	18	1	1	
+Object-Version	objectVersion	1.2.840.113556.1.2.76	16775848-47f3-11d1-a9c3-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+OEM-Information	oEMInformation	1.2.840.113556.1.4.151	bf9679ea-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	32767	0	16	0	0	
+OM-Object-Class	oMObjectClass	1.2.840.113556.1.2.218	bf9679ec-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	1	0	
+OM-Syntax	oMSyntax	1.2.840.113556.1.2.231	bf9679ed-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				8	16	1	0	
+OMT-Guid	oMTGuid	1.2.840.113556.1.4.505	ddac0cf3-af8f-11d0-afeb-00c04fd930c9	2.5.5.10	127	1		0	16	0	16	0	0	
+OMT-Indx-Guid	oMTIndxGuid	1.2.840.113556.1.4.333	1f0075fa-7e40-11d0-afd6-00c04fd930c9	2.5.5.10	127	1		0	16	1	16	0	0	
+oncRpcNumber	oncRpcNumber	1.3.6.1.1.1.1.18	966825f5-01d9-4a5c-a011-d15ae84efa55	2.5.5.9	10	1				0	0	0	0	
+Operating-System	operatingSystem	1.2.840.113556.1.4.363	3e978925-8c01-11d0-afda-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Operating-System-Hotfix	operatingSystemHotfix	1.2.840.113556.1.4.415	bd951b3c-9c96-11d0-afdd-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Operating-System-Service-Pack	operatingSystemServicePack	1.2.840.113556.1.4.365	3e978927-8c01-11d0-afda-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Operating-System-Version	operatingSystemVersion	1.2.840.113556.1.4.364	3e978926-8c01-11d0-afda-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Operator-Count	operatorCount	1.2.840.113556.1.4.144	bf9679ee-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Option-Description	optionDescription	1.2.840.113556.1.4.712	963d274d-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Options	options	1.2.840.113556.1.4.307	19195a53-6da0-11d0-afd3-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Options-Location	optionsLocation	1.2.840.113556.1.4.713	963d274e-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+organizationalStatus	organizationalStatus	0.9.2342.19200300.100.1.45	28596019-7349-4d2f-adff-5a629961f942	2.5.5.12	64	0		1	256	0	0	0	0	
+Original-Display-Table	originalDisplayTable	1.2.840.113556.1.2.445	5fd424ce-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	0	0	0	
+Original-Display-Table-MSDOS	originalDisplayTableMSDOS	1.2.840.113556.1.2.214	5fd424cf-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	0	0	0	
+Phone-Fax-Other	otherFacsimileTelephoneNumber	1.2.840.113556.1.4.646	0296c11d-40da-11d1-a9c0-0000f80367c1	2.5.5.12	64	0		1	64	0	16	0	0	
+Phone-Home-Other	otherHomePhone	1.2.840.113556.1.2.277	f0f8ffa2-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	0		1	64	0	16	0	0	
+Phone-Ip-Other	otherIpPhone	1.2.840.113556.1.4.722	4d146e4b-48d4-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	1	
+Other-Login-Workstations	otherLoginWorkstations	1.2.840.113556.1.4.91	bf9679f1-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		0	1024	16	16	0	0	
+Other-Mailbox	otherMailbox	1.2.840.113556.1.4.651	0296c123-40da-11d1-a9c0-0000f80367c1	2.5.5.12	64	0				0	0	0	0	
+Phone-Mobile-Other	otherMobile	1.2.840.113556.1.4.647	0296c11e-40da-11d1-a9c0-0000f80367c1	2.5.5.12	64	0		1	64	0	16	0	0	
+Phone-Pager-Other	otherPager	1.2.840.113556.1.2.118	f0f8ffa4-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	0		1	64	0	16	0	0	
+Phone-Office-Other	otherTelephone	1.2.840.113556.1.2.18	f0f8ffa5-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	0		1	64	0	16	0	0	
+Other-Well-Known-Objects	otherWellKnownObjects	1.2.840.113556.1.4.1359	1ea64e5d-ac0f-11d2-90df-00c04fd91ab1	2.5.5.7	127	0		16	16	0	16	0	0	
+Organizational-Unit-Name	ou	2.5.4.11	bf9679f0-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	64	1	18	0	1	
+Owner	owner	2.5.4.32	bf9679f3-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1	44			0	16	0	0	
+ms-Exch-Owner-BL	ownerBL	1.2.840.113556.1.2.104	bf9679f4-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0	45			0	17	1	0	
+Package-Flags	packageFlags	1.2.840.113556.1.4.327	7d6c0e99-7e20-11d0-afd6-00c04fd930c9	2.5.5.9	10	1				1	16	0	0	
+Package-Name	packageName	1.2.840.113556.1.4.326	7d6c0e98-7e20-11d0-afd6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Package-Type	packageType	1.2.840.113556.1.4.324	7d6c0e96-7e20-11d0-afd6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Phone-Pager-Primary	pager	0.9.2342.19200300.100.1.42	f0f8ffa6-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	64	0	16	0	0	
+Parent-CA	parentCA	1.2.840.113556.1.4.557	5245801b-ca6a-11d0-afff-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Parent-CA-Certificate-Chain	parentCACertificateChain	1.2.840.113556.1.4.685	963d2733-48be-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+Parent-GUID	parentGUID	1.2.840.113556.1.4.1224	2df90d74-009f-11d2-aa4c-00c04fd7d83a	2.5.5.10	127	1				0	134217748	1	0	
+Partial-Attribute-Deletion-List	partialAttributeDeletionList	1.2.840.113556.1.4.663	28630ec0-41d5-11d1-a9c1-0000f80367c1	2.5.5.10	127	1				0	19	1	1	
+Partial-Attribute-Set	partialAttributeSet	1.2.840.113556.1.4.640	19405b9e-3cfa-11d1-a9c0-0000f80367c1	2.5.5.10	127	1				0	19	1	1	
+Pek-Key-Change-Interval	pekKeyChangeInterval	1.2.840.113556.1.4.866	07383084-91df-11d1-aebc-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+Pek-List	pekList	1.2.840.113556.1.4.865	07383083-91df-11d1-aebc-0000f80367c1	2.5.5.10	127	1				0	17	0	0	
+Pending-CA-Certificates	pendingCACertificates	1.2.840.113556.1.4.693	963d273c-48be-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+Pending-Parent-CA	pendingParentCA	1.2.840.113556.1.4.695	963d273e-48be-11d1-a9c3-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+Per-Msg-Dialog-Display-Table	perMsgDialogDisplayTable	1.2.840.113556.1.2.325	5fd424d3-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	0	0	0	
+Per-Recip-Dialog-Display-Table	perRecipDialogDisplayTable	1.2.840.113556.1.2.326	5fd424d4-1262-11d0-a060-00aa006c33ed	2.5.5.10	127	1		1	32768	0	0	0	0	
+Personal-Title	personalTitle	1.2.840.113556.1.2.615	16775858-47f3-11d1-a9c3-0000f80367c1	2.5.5.12	64	1		1	64	0	16	0	0	
+photo	photo	0.9.2342.19200300.100.1.7	9c979768-ba1a-4c08-9632-c6a5c1ed649a	2.5.5.10	127	0				0	0	0	0	
+Physical-Delivery-Office-Name	physicalDeliveryOfficeName	2.5.4.19	bf9679f7-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	128	5	16	0	0	
+Physical-Location-Object	physicalLocationObject	1.2.840.113556.1.4.514	b7b13119-b82e-11d0-afee-0000f80367c1	2.5.5.1	127	1				1	16	0	0	
+PKI-Critical-Extensions	pKICriticalExtensions	1.2.840.113556.1.4.1330	fc5a9106-3b9d-11d2-90cc-00c04fd91ab1	2.5.5.12	64	0				0	16	0	1	
+PKI-Default-CSPs	pKIDefaultCSPs	1.2.840.113556.1.4.1334	1ef6336e-3b9e-11d2-90cc-00c04fd91ab1	2.5.5.12	64	0				0	16	0	1	
+PKI-Default-Key-Spec	pKIDefaultKeySpec	1.2.840.113556.1.4.1327	426cae6e-3b9d-11d2-90cc-00c04fd91ab1	2.5.5.9	10	1				0	16	0	1	
+PKI-Enrollment-Access	pKIEnrollmentAccess	1.2.840.113556.1.4.1335	926be278-56f9-11d2-90d0-00c04fd91ab1	2.5.5.15	66	0				0	16	0	1	
+PKI-Expiration-Period	pKIExpirationPeriod	1.2.840.113556.1.4.1331	041570d2-3b9e-11d2-90cc-00c04fd91ab1	2.5.5.10	127	1				0	16	0	1	
+PKI-Extended-Key-Usage	pKIExtendedKeyUsage	1.2.840.113556.1.4.1333	18976af6-3b9e-11d2-90cc-00c04fd91ab1	2.5.5.12	64	0				0	16	0	1	
+PKI-Key-Usage	pKIKeyUsage	1.2.840.113556.1.4.1328	e9b0a87e-3b9d-11d2-90cc-00c04fd91ab1	2.5.5.10	127	1				0	16	0	1	
+PKI-Max-Issuing-Depth	pKIMaxIssuingDepth	1.2.840.113556.1.4.1329	f0bfdefa-3b9d-11d2-90cc-00c04fd91ab1	2.5.5.9	10	1				0	16	0	1	
+PKI-Overlap-Period	pKIOverlapPeriod	1.2.840.113556.1.4.1332	1219a3ec-3b9e-11d2-90cc-00c04fd91ab1	2.5.5.10	127	1				0	16	0	1	
+PKT	pKT	1.2.840.113556.1.4.206	8447f9f1-1027-11d0-a05f-00aa006c33ed	2.5.5.10	127	1				0	16	0	0	
+PKT-Guid	pKTGuid	1.2.840.113556.1.4.205	8447f9f0-1027-11d0-a05f-00aa006c33ed	2.5.5.10	127	1		16	16	0	16	0	0	
+Policy-Replication-Flags	policyReplicationFlags	1.2.840.113556.1.4.633	19405b96-3cfa-11d1-a9c0-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Port-Name	portName	1.2.840.113556.1.4.228	281416c4-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+Possible-Inferiors	possibleInferiors	1.2.840.113556.1.4.915	9a7ad94c-ca53-11d1-bbd0-0080c76670c0	2.5.5.2	6	0				0	134217748	1	0	
+Poss-Superiors	possSuperiors	1.2.840.113556.1.2.8	bf9679fa-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	16	0	1	
+Postal-Address	postalAddress	2.5.4.16	bf9679fc-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	4096	16	16	0	0	
+Postal-Code	postalCode	2.5.4.17	bf9679fd-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	40	16	16	0	0	
+Post-Office-Box	postOfficeBox	2.5.4.18	bf9679fb-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	40	16	16	0	0	
+Preferred-Delivery-Method	preferredDeliveryMethod	2.5.4.28	bf9679fe-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	0				0	16	0	0	
+preferredLanguage	preferredLanguage	2.16.840.1.113730.3.1.39	856be0d0-18e7-46e1-8f5f-7ee4d9020e0d	2.5.5.12	64	1				0	0	0	0	
+Preferred-OU	preferredOU	1.2.840.113556.1.4.97	bf9679ff-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	1				16	16	0	0	
+Prefix-Map	prefixMap	1.2.840.113556.1.4.538	52458022-ca6a-11d0-afff-0000f80367c1	2.5.5.10	127	1				0	17	1	0	
+Presentation-Address	presentationAddress	2.5.4.29	a8df744b-c5ea-11d1-bbcb-0080c76670c0	2.5.5.13	127	1				0	16	0	0	
+Previous-CA-Certificates	previousCACertificates	1.2.840.113556.1.4.692	963d2739-48be-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	0	0	
+Previous-Parent-CA	previousParentCA	1.2.840.113556.1.4.694	963d273d-48be-11d1-a9c3-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+Primary-Group-ID	primaryGroupID	1.2.840.113556.1.4.98	bf967a00-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				17	18	0	1	
+Primary-Group-Token	primaryGroupToken	1.2.840.113556.1.4.1412	c0ed8738-7efd-4481-84d9-66d2db8be369	2.5.5.9	10	1				0	20	1	0	
+Phone-ISDN-Primary	primaryInternationalISDNNumber	1.2.840.113556.1.4.649	0296c11f-40da-11d1-a9c0-0000f80367c1	2.5.5.12	64	1		1	64	0	16	0	0	
+Telex-Primary	primaryTelexNumber	1.2.840.113556.1.4.648	0296c121-40da-11d1-a9c0-0000f80367c1	2.5.5.12	64	1		1	64	0	16	0	0	
+Print-Attributes	printAttributes	1.2.840.113556.1.4.247	281416d7-1968-11d0-a28f-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Print-Bin-Names	printBinNames	1.2.840.113556.1.4.237	281416cd-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+Print-Collate	printCollate	1.2.840.113556.1.4.242	281416d2-1968-11d0-a28f-00aa003049e2	2.5.5.8	1	1				0	16	0	0	
+Print-Color	printColor	1.2.840.113556.1.4.243	281416d3-1968-11d0-a28f-00aa003049e2	2.5.5.8	1	1				0	16	0	1	
+Print-Duplex-Supported	printDuplexSupported	1.2.840.113556.1.4.1311	281416cc-1968-11d0-a28f-00aa003049e2	2.5.5.8	1	1				0	16	0	1	
+Print-End-Time	printEndTime	1.2.840.113556.1.4.234	281416ca-1968-11d0-a28f-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Printer-Name	printerName	1.2.840.113556.1.4.300	244b296e-5abd-11d0-afd2-00c04fd930c9	2.5.5.12	64	1				0	16	0	1	
+Print-Form-Name	printFormName	1.2.840.113556.1.4.235	281416cb-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	1				0	16	0	0	
+Print-Keep-Printed-Jobs	printKeepPrintedJobs	1.2.840.113556.1.4.275	ba305f6d-47e3-11d0-a1a6-00c04fd930c9	2.5.5.8	1	1				0	16	0	0	
+Print-Language	printLanguage	1.2.840.113556.1.4.246	281416d6-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	0		1	256	0	16	0	0	
+Print-MAC-Address	printMACAddress	1.2.840.113556.1.4.288	ba305f7a-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Print-Max-Copies	printMaxCopies	1.2.840.113556.1.4.241	281416d1-1968-11d0-a28f-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Print-Max-Resolution-Supported	printMaxResolutionSupported	1.2.840.113556.1.4.238	281416cf-1968-11d0-a28f-00aa003049e2	2.5.5.9	10	1				0	16	0	1	
+Print-Max-X-Extent	printMaxXExtent	1.2.840.113556.1.4.277	ba305f6f-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Print-Max-Y-Extent	printMaxYExtent	1.2.840.113556.1.4.278	ba305f70-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Print-Media-Ready	printMediaReady	1.2.840.113556.1.4.289	3bcbfcf5-4d3d-11d0-a1a6-00c04fd930c9	2.5.5.12	64	0				0	16	0	1	
+Print-Media-Supported	printMediaSupported	1.2.840.113556.1.4.299	244b296f-5abd-11d0-afd2-00c04fd930c9	2.5.5.12	64	0				0	16	0	0	
+Print-Memory	printMemory	1.2.840.113556.1.4.282	ba305f74-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	1	
+Print-Min-X-Extent	printMinXExtent	1.2.840.113556.1.4.279	ba305f71-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Print-Min-Y-Extent	printMinYExtent	1.2.840.113556.1.4.280	ba305f72-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Print-Network-Address	printNetworkAddress	1.2.840.113556.1.4.287	ba305f79-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Print-Notify	printNotify	1.2.840.113556.1.4.272	ba305f6a-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Print-Number-Up	printNumberUp	1.2.840.113556.1.4.290	3bcbfcf4-4d3d-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Print-Orientations-Supported	printOrientationsSupported	1.2.840.113556.1.4.240	281416d0-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	0		1	256	0	16	0	0	
+Print-Owner	printOwner	1.2.840.113556.1.4.271	ba305f69-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Print-Pages-Per-Minute	printPagesPerMinute	1.2.840.113556.1.4.631	19405b97-3cfa-11d1-a9c0-0000f80367c1	2.5.5.9	10	1				0	16	0	1	
+Print-Rate	printRate	1.2.840.113556.1.4.285	ba305f77-47e3-11d0-a1a6-00c04fd930c9	2.5.5.9	10	1				0	16	0	1	
+Print-Rate-Unit	printRateUnit	1.2.840.113556.1.4.286	ba305f78-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	1	
+Print-Separator-File	printSeparatorFile	1.2.840.113556.1.4.230	281416c6-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	1				0	16	0	0	
+Print-Share-Name	printShareName	1.2.840.113556.1.4.270	ba305f68-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	0				0	16	0	1	
+Print-Spooling	printSpooling	1.2.840.113556.1.4.274	ba305f6c-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Print-Stapling-Supported	printStaplingSupported	1.2.840.113556.1.4.281	ba305f73-47e3-11d0-a1a6-00c04fd930c9	2.5.5.8	1	1				0	16	0	1	
+Print-Start-Time	printStartTime	1.2.840.113556.1.4.233	281416c9-1968-11d0-a28f-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Print-Status	printStatus	1.2.840.113556.1.4.273	ba305f6b-47e3-11d0-a1a6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+Priority	priority	1.2.840.113556.1.4.231	281416c7-1968-11d0-a28f-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Prior-Set-Time	priorSetTime	1.2.840.113556.1.4.99	bf967a01-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Prior-Value	priorValue	1.2.840.113556.1.4.100	bf967a02-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	0	0	
+Private-Key	privateKey	1.2.840.113556.1.4.101	bf967a03-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	0	0	
+Privilege-Attributes	privilegeAttributes	1.2.840.113556.1.4.636	19405b9a-3cfa-11d1-a9c0-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Privilege-Display-Name	privilegeDisplayName	1.2.840.113556.1.4.634	19405b98-3cfa-11d1-a9c0-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Privilege-Holder	privilegeHolder	1.2.840.113556.1.4.637	19405b9b-3cfa-11d1-a9c0-0000f80367c1	2.5.5.1	127	0	70			0	16	0	0	
+Privilege-Value	privilegeValue	1.2.840.113556.1.4.635	19405b99-3cfa-11d1-a9c0-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+Product-Code	productCode	1.2.840.113556.1.4.818	d9e18317-8939-11d1-aebc-0000f80367c1	2.5.5.10	127	1		0	16	0	16	0	0	
+Profile-Path	profilePath	1.2.840.113556.1.4.139	bf967a05-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				16	16	0	0	
+Proxied-Object-Name	proxiedObjectName	1.2.840.113556.1.4.1249	e1aea402-cd5b-11d0-afff-0000f80367c1	2.5.5.7	127	1				0	18	1	1	
+Proxy-Addresses	proxyAddresses	1.2.840.113556.1.2.210	bf967a06-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0		1	1123	5	16	0	0	
+Proxy-Generation-Enabled	proxyGenerationEnabled	1.2.840.113556.1.2.523	5fd424d6-1262-11d0-a060-00aa006c33ed	2.5.5.8	1	1				0	0	0	0	
+Proxy-Lifetime	proxyLifetime	1.2.840.113556.1.4.103	bf967a07-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Public-Key-Policy	publicKeyPolicy	1.2.840.113556.1.4.420	80a67e28-9f22-11d0-afdd-00c04fd930c9	2.5.5.10	127	1				0	16	0	0	
+Purported-Search	purportedSearch	1.2.840.113556.1.4.886	b4b54e50-943a-11d1-aebd-0000f80367c1	2.5.5.12	64	1		0	2048	0	16	0	0	
+Pwd-History-Length	pwdHistoryLength	1.2.840.113556.1.4.95	bf967a09-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1		0	65535	0	16	0	0	
+Pwd-Last-Set	pwdLastSet	1.2.840.113556.1.4.96	bf967a0a-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	0	0	
+Pwd-Properties	pwdProperties	1.2.840.113556.1.4.93	bf967a0b-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Quality-Of-Service	qualityOfService	1.2.840.113556.1.4.458	80a67e4e-9f22-11d0-afdd-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Query-Filter	queryFilter	1.2.840.113556.1.4.1355	cbf70a26-7e78-11d2-9921-0000f87a57d4	2.5.5.12	64	1				0	16	0	0	
+QueryPoint	queryPoint	1.2.840.113556.1.4.680	7bfdcb86-4807-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Query-Policy-BL	queryPolicyBL	1.2.840.113556.1.4.608	e1aea404-cd5b-11d0-afff-0000f80367c1	2.5.5.1	127	0	69			0	16	1	0	
+Query-Policy-Object	queryPolicyObject	1.2.840.113556.1.4.607	e1aea403-cd5b-11d0-afff-0000f80367c1	2.5.5.1	127	1	68			0	16	0	0	
+Range-Lower	rangeLower	1.2.840.113556.1.2.34	bf967a0c-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	1	
+Range-Upper	rangeUpper	1.2.840.113556.1.2.35	bf967a0d-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	1	
+RDN-Att-ID	rDNAttID	1.2.840.113556.1.2.26	bf967a0f-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	1				0	16	1	0	
+Registered-Address	registeredAddress	2.5.4.26	bf967a10-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0		1	4096	0	0	0	0	
+Remote-Server-Name	remoteServerName	1.2.840.113556.1.4.105	bf967a12-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+Remote-Source	remoteSource	1.2.840.113556.1.4.107	bf967a14-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	1024	0	16	0	0	
+Remote-Source-Type	remoteSourceType	1.2.840.113556.1.4.108	bf967a15-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Remote-Storage-GUID	remoteStorageGUID	1.2.840.113556.1.4.809	2a39c5b0-8960-11d1-aebc-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Replica-Source	replicaSource	1.2.840.113556.1.4.109	bf967a18-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				0	16	1	0	
+Repl-Interval	replInterval	1.2.840.113556.1.4.1336	45ba9d1a-56fa-11d2-90d0-00c04fd91ab1	2.5.5.9	10	1				0	16	0	0	
+Repl-Property-Meta-Data	replPropertyMetaData	1.2.840.113556.1.4.3	281416c0-1968-11d0-a28f-00aa003049e2	2.5.5.10	127	1				8	27	1	1	
+Repl-Topology-Stay-Of-Execution	replTopologyStayOfExecution	1.2.840.113556.1.4.677	7bfdcb83-4807-11d1-a9c3-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Repl-UpToDate-Vector	replUpToDateVector	1.2.840.113556.1.4.4	bf967a16-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	19	1	1	
+Reps-From	repsFrom	1.2.840.113556.1.2.91	bf967a1d-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	19	1	1	
+Reps-To	repsTo	1.2.840.113556.1.2.83	bf967a1e-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	19	1	1	
+Required-Categories	requiredCategories	1.2.840.113556.1.4.321	7d6c0e93-7e20-11d0-afd6-00c04fd930c9	2.5.5.10	127	0		16	16	1	16	0	0	
+Retired-Repl-DSA-Signatures	retiredReplDSASignatures	1.2.840.113556.1.4.673	7bfdcb7f-4807-11d1-a9c3-0000f80367c1	2.5.5.10	127	1				0	16	1	0	
+Revision	revision	1.2.840.113556.1.4.145	bf967a21-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Rid	rid	1.2.840.113556.1.4.153	bf967a22-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+RID-Allocation-Pool	rIDAllocationPool	1.2.840.113556.1.4.371	66171889-8f3c-11d0-afda-00c04fd930c9	2.5.5.16	65	1				0	16	1	0	
+RID-Available-Pool	rIDAvailablePool	1.2.840.113556.1.4.370	66171888-8f3c-11d0-afda-00c04fd930c9	2.5.5.16	65	1				0	16	0	0	
+RID-Manager-Reference	rIDManagerReference	1.2.840.113556.1.4.368	66171886-8f3c-11d0-afda-00c04fd930c9	2.5.5.1	127	1				0	16	1	0	
+RID-Next-RID	rIDNextRID	1.2.840.113556.1.4.374	6617188c-8f3c-11d0-afda-00c04fd930c9	2.5.5.9	10	1				0	17	1	0	
+RID-Previous-Allocation-Pool	rIDPreviousAllocationPool	1.2.840.113556.1.4.372	6617188a-8f3c-11d0-afda-00c04fd930c9	2.5.5.16	65	1				0	17	1	0	
+RID-Set-References	rIDSetReferences	1.2.840.113556.1.4.669	7bfdcb7b-4807-11d1-a9c3-0000f80367c1	2.5.5.1	127	0				0	16	1	0	
+RID-Used-Pool	rIDUsedPool	1.2.840.113556.1.4.373	6617188b-8f3c-11d0-afda-00c04fd930c9	2.5.5.16	65	1				0	16	1	0	
+Rights-Guid	rightsGuid	1.2.840.113556.1.4.340	8297931c-86d3-11d0-afda-00c04fd930c9	2.5.5.12	64	1		36	36	0	16	0	0	
+Role-Occupant	roleOccupant	2.5.4.33	a8df7465-c5ea-11d1-bbcb-0080c76670c0	2.5.5.1	127	0				0	16	0	0	
+roomNumber	roomNumber	0.9.2342.19200300.100.1.6	81d7f8c2-e327-4a0d-91c6-b42d4009115f	2.5.5.12	64	0				0	0	0	0	
+Root-Trust	rootTrust	1.2.840.113556.1.4.674	7bfdcb80-4807-11d1-a9c3-0000f80367c1	2.5.5.1	127	0				0	16	0	0	
+rpc-Ns-Annotation	rpcNsAnnotation	1.2.840.113556.1.4.366	88611bde-8cf4-11d0-afda-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+rpc-Ns-Bindings	rpcNsBindings	1.2.840.113556.1.4.113	bf967a23-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+rpc-Ns-Codeset	rpcNsCodeset	1.2.840.113556.1.4.367	7a0ba0e0-8e98-11d0-afda-00c04fd930c9	2.5.5.12	64	0				0	16	0	0	
+rpc-Ns-Entry-Flags	rpcNsEntryFlags	1.2.840.113556.1.4.754	80212841-4bdc-11d1-a9c4-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+rpc-Ns-Group	rpcNsGroup	1.2.840.113556.1.4.114	bf967a24-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	0				0	16	0	0	
+rpc-Ns-Interface-ID	rpcNsInterfaceID	1.2.840.113556.1.4.115	bf967a25-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				1	16	0	0	
+rpc-Ns-Object-ID	rpcNsObjectID	1.2.840.113556.1.4.312	29401c48-7a27-11d0-afd6-00c04fd930c9	2.5.5.12	64	0				1	16	0	0	
+rpc-Ns-Priority	rpcNsPriority	1.2.840.113556.1.4.117	bf967a27-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	0				0	16	0	0	
+rpc-Ns-Profile-Entry	rpcNsProfileEntry	1.2.840.113556.1.4.118	bf967a28-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				0	16	0	0	
+rpc-Ns-Transfer-Syntax	rpcNsTransferSyntax	1.2.840.113556.1.4.314	29401c4a-7a27-11d0-afd6-00c04fd930c9	2.5.5.12	64	1				1	16	0	0	
+SAM-Account-Name	sAMAccountName	1.2.840.113556.1.4.221	3e0abfd0-126a-11d0-a060-00aa006c33ed	2.5.5.12	64	1		0	256	13	18	0	1	
+SAM-Account-Type	sAMAccountType	1.2.840.113556.1.4.302	6e7b626c-64f2-11d0-afd2-00c04fd930c9	2.5.5.9	10	1				1	18	0	1	
+SAM-Domain-Updates	samDomainUpdates	1.2.840.113556.1.4.1969	04d2d114-f799-4e9b-bcdc-90e8f5ba7ebe	2.5.5.10	127	1				0	16	0	0	
+Schedule	schedule	1.2.840.113556.1.4.211	dd712224-10e4-11d0-a05f-00aa006c33ed	2.5.5.10	127	1				0	16	0	0	
+Schema-Flags-Ex	schemaFlagsEx	1.2.840.113556.1.4.120	bf967a2b-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	1	0	
+Schema-ID-GUID	schemaIDGUID	1.2.840.113556.1.4.148	bf967923-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		16	16	0	16	1	0	
+Schema-Info	schemaInfo	1.2.840.113556.1.4.1358	f9fb64ae-93b4-11d2-9945-0000f87a57d4	2.5.5.10	127	0				0	16	1	0	
+Schema-Update	schemaUpdate	1.2.840.113556.1.4.481	1e2d06b4-ac8f-11d0-afe3-00c04fd930c9	2.5.5.11	24	1				0	17	0	0	
+Schema-Version	schemaVersion	1.2.840.113556.1.2.471	bf967a2c-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	0				0	16	0	0	
+Scope-Flags	scopeFlags	1.2.840.113556.1.4.1354	16f3a4c2-7e79-11d2-9921-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+Script-Path	scriptPath	1.2.840.113556.1.4.62	bf9679a8-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				16	16	0	0	
+SD-Rights-Effective	sDRightsEffective	1.2.840.113556.1.4.1304	c3dbafa6-33df-11d2-98b2-0000f87a57d4	2.5.5.9	10	1				0	134217748	0	0	
+Search-Flags	searchFlags	1.2.840.113556.1.2.334	bf967a2d-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Search-Guide	searchGuide	2.5.4.14	bf967a2e-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+secretary	secretary	0.9.2342.19200300.100.1.21	01072d9a-98ad-4a53-9744-e83e287278fb	2.5.5.1	127	0				0	0	0	0	
+Security-Identifier	securityIdentifier	1.2.840.113556.1.4.121	bf967a2f-0de6-11d0-a285-00aa003049e2	2.5.5.17	4	1				0	16	0	1	
+See-Also	seeAlso	2.5.4.34	bf967a31-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0				0	16	0	0	
+Seq-Notification	seqNotification	1.2.840.113556.1.4.504	ddac0cf2-af8f-11d0-afeb-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Serial-Number	serialNumber	2.5.4.5	bf967a32-0de6-11d0-a285-00aa003049e2	2.5.5.5	22	0		1	64	0	16	0	0	
+Server-Name	serverName	1.2.840.113556.1.4.223	09dcb7a0-165f-11d0-a064-00aa006c33ed	2.5.5.12	64	1		0	1024	0	16	0	1	
+Server-Reference	serverReference	1.2.840.113556.1.4.515	26d9736d-6070-11d1-a9c6-0000f80367c1	2.5.5.1	127	1	94			0	16	0	0	
+Server-Reference-BL	serverReferenceBL	1.2.840.113556.1.4.516	26d9736e-6070-11d1-a9c6-0000f80367c1	2.5.5.1	127	0	95			0	16	1	0	
+Server-Role	serverRole	1.2.840.113556.1.4.157	bf967a33-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Server-State	serverState	1.2.840.113556.1.4.154	bf967a34-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	17	0	0	
+Service-Binding-Information	serviceBindingInformation	1.2.840.113556.1.4.510	b7b1311c-b82e-11d0-afee-0000f80367c1	2.5.5.12	64	0				0	16	0	1	
+Service-Class-ID	serviceClassID	1.2.840.113556.1.4.122	bf967a35-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	0	1	
+Service-Class-Info	serviceClassInfo	1.2.840.113556.1.4.123	bf967a36-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	1	
+Service-Class-Name	serviceClassName	1.2.840.113556.1.4.509	b7b1311d-b82e-11d0-afee-0000f80367c1	2.5.5.12	64	1				1	16	0	0	
+Service-DNS-Name	serviceDNSName	1.2.840.113556.1.4.657	28630eb8-41d5-11d1-a9c1-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Service-DNS-Name-Type	serviceDNSNameType	1.2.840.113556.1.4.659	28630eba-41d5-11d1-a9c1-0000f80367c1	2.5.5.12	64	1		1	256	0	16	0	0	
+Service-Instance-Version	serviceInstanceVersion	1.2.840.113556.1.4.199	bf967a37-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		0	8	0	16	0	1	
+Service-Principal-Name	servicePrincipalName	1.2.840.113556.1.4.771	f3a64788-5306-11d1-a9c5-0000f80367c1	2.5.5.12	64	0				1	18	0	1	
+Setup-Command	setupCommand	1.2.840.113556.1.4.325	7d6c0e97-7e20-11d0-afd6-00c04fd930c9	2.5.5.12	64	1				0	16	0	0	
+shadowExpire	shadowExpire	1.3.6.1.1.1.1.10	75159a00-1fff-4cf4-8bff-4ef2695cf643	2.5.5.9	10	1				0	0	0	0	
+shadowFlag	shadowFlag	1.3.6.1.1.1.1.11	8dfeb70d-c5db-46b6-b15e-a4389e6cee9b	2.5.5.9	10	1				0	0	0	0	
+shadowInactive	shadowInactive	1.3.6.1.1.1.1.9	86871d1f-3310-4312-8efd-af49dcfb2671	2.5.5.9	10	1				0	0	0	0	
+shadowLastChange	shadowLastChange	1.3.6.1.1.1.1.5	f8f2689c-29e8-4843-8177-e8b98e15eeac	2.5.5.9	10	1				0	0	0	0	
+shadowMax	shadowMax	1.3.6.1.1.1.1.7	f285c952-50dd-449e-9160-3b880d99988d	2.5.5.9	10	1				0	0	0	0	
+shadowMin	shadowMin	1.3.6.1.1.1.1.6	a76b8737-e5a1-4568-b057-dc12e04be4b2	2.5.5.9	10	1				0	0	0	0	
+shadowWarning	shadowWarning	1.3.6.1.1.1.1.8	7ae89c9c-2976-4a46-bb8a-340f88560117	2.5.5.9	10	1				0	0	0	0	
+Shell-Context-Menu	shellContextMenu	1.2.840.113556.1.4.615	553fd039-f32e-11d0-b0bc-00c04fd8dca6	2.5.5.12	64	0				0	16	0	0	
+Shell-Property-Pages	shellPropertyPages	1.2.840.113556.1.4.563	52458039-ca6a-11d0-afff-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Short-Server-Name	shortServerName	1.2.840.113556.1.4.1209	45b01501-c419-11d1-bbc9-0080c76670c0	2.5.5.12	64	1				0	16	0	1	
+Show-In-Address-Book	showInAddressBook	1.2.840.113556.1.4.644	3e74f60e-3e73-11d1-a9c0-0000f80367c1	2.5.5.1	127	0				16	16	0	0	
+Show-In-Advanced-View-Only	showInAdvancedViewOnly	1.2.840.113556.1.2.169	bf967984-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				17	16	0	0	
+SID-History	sIDHistory	1.2.840.113556.1.4.609	17eb4278-d167-11d0-b002-0000f80367c1	2.5.5.17	4	0				1	18	0	1	
+Signature-Algorithms	signatureAlgorithms	1.2.840.113556.1.4.824	2a39c5b2-8960-11d1-aebc-0000f80367c1	2.5.5.12	64	1				0	16	0	1	
+Site-GUID	siteGUID	1.2.840.113556.1.4.362	3e978924-8c01-11d0-afda-00c04fd930c9	2.5.5.10	127	1		16	16	0	16	0	0	
+Site-Link-List	siteLinkList	1.2.840.113556.1.4.822	d50c2cdd-8951-11d1-aebc-0000f80367c1	2.5.5.1	127	0	142			0	16	0	0	
+Site-List	siteList	1.2.840.113556.1.4.821	d50c2cdc-8951-11d1-aebc-0000f80367c1	2.5.5.1	127	0	144			0	16	0	0	
+Site-Object	siteObject	1.2.840.113556.1.4.512	3e10944c-c354-11d0-aff8-0000f80367c1	2.5.5.1	127	1	46			0	16	0	0	
+Site-Object-BL	siteObjectBL	1.2.840.113556.1.4.513	3e10944d-c354-11d0-aff8-0000f80367c1	2.5.5.1	127	0	47			0	16	1	0	
+Site-Server	siteServer	1.2.840.113556.1.4.494	1be8f17c-a9ff-11d0-afe2-00c04fd930c9	2.5.5.1	127	0				0	16	0	0	
+Surname	sn	2.5.4.4	bf967a41-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	64	5	16	0	1	
+SPN-Mappings	sPNMappings	1.2.840.113556.1.4.1347	2ab0e76c-7041-11d2-9905-0000f87a57d4	2.5.5.12	64	0				0	16	0	0	
+State-Or-Province-Name	st	2.5.4.8	bf967a39-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	128	16	18	0	1	
+Street-Address	street	2.5.4.9	bf967a3a-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	1024	16	18	0	1	
+Address	streetAddress	1.2.840.113556.1.2.256	f0f8ff84-1191-11d0-a060-00aa006c33ed	2.5.5.12	64	1		1	1024	0	16	0	0	
+Structural-Object-Class	structuralObjectClass	2.5.21.9	3860949f-f6a8-4b38-9950-81ecb6bc2982	2.5.5.2	6	0				0	20	0	0	
+Sub-Class-Of	subClassOf	1.2.840.113556.1.2.21	bf967a3b-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	1				8	16	1	0	
+Sub-Refs	subRefs	1.2.840.113556.1.2.7	bf967a3c-0de6-11d0-a285-00aa003049e2	2.5.5.1	127	0				0	19	1	1	
+SubSchemaSubEntry	subSchemaSubEntry	2.5.18.10	9a7ad94d-ca53-11d1-bbd0-0080c76670c0	2.5.5.1	127	0				0	134217748	1	0	
+Superior-DNS-Root	superiorDNSRoot	1.2.840.113556.1.4.532	5245801d-ca6a-11d0-afff-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+Super-Scope-Description	superScopeDescription	1.2.840.113556.1.4.711	963d274c-48be-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+Super-Scopes	superScopes	1.2.840.113556.1.4.710	963d274b-48be-11d1-a9c3-0000f80367c1	2.5.5.5	22	0				0	16	0	0	
+Supplemental-Credentials	supplementalCredentials	1.2.840.113556.1.4.125	bf967a3f-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+Supported-Application-Context	supportedApplicationContext	2.5.4.30	1677588f-47f3-11d1-a9c3-0000f80367c1	2.5.5.10	127	0				0	0	0	0	
+Sync-Attributes	syncAttributes	1.2.840.113556.1.4.666	037651e4-441d-11d1-a9c3-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Sync-Membership	syncMembership	1.2.840.113556.1.4.665	037651e3-441d-11d1-a9c3-0000f80367c1	2.5.5.1	127	0	78			0	16	0	0	
+Sync-With-Object	syncWithObject	1.2.840.113556.1.4.664	037651e2-441d-11d1-a9c3-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Sync-With-SID	syncWithSID	1.2.840.113556.1.4.667	037651e5-441d-11d1-a9c3-0000f80367c1	2.5.5.17	4	1				0	16	0	0	
+System-Auxiliary-Class	systemAuxiliaryClass	1.2.840.113556.1.4.198	bf967a43-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	16	1	0	
+System-Flags	systemFlags	1.2.840.113556.1.4.375	e0fa1e62-9b45-11d0-afdd-00c04fd930c9	2.5.5.9	10	1				8	16	1	0	
+System-May-Contain	systemMayContain	1.2.840.113556.1.4.196	bf967a44-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	16	1	0	
+System-Must-Contain	systemMustContain	1.2.840.113556.1.4.197	bf967a45-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	16	1	0	
+System-Only	systemOnly	1.2.840.113556.1.4.170	bf967a46-0de6-11d0-a285-00aa003049e2	2.5.5.8	1	1				0	16	1	0	
+System-Poss-Superiors	systemPossSuperiors	1.2.840.113556.1.4.195	bf967a47-0de6-11d0-a285-00aa003049e2	2.5.5.2	6	0				0	18	1	1	
+Telephone-Number	telephoneNumber	2.5.4.20	bf967a49-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	64	0	16	0	1	
+Teletex-Terminal-Identifier	teletexTerminalIdentifier	2.5.4.22	bf967a4a-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	0	
+Telex-Number	telexNumber	2.5.4.21	bf967a4b-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0		1	32	0	16	0	0	
+Template-Roots	templateRoots	1.2.840.113556.1.4.1346	ed9de9a0-7041-11d2-9905-0000f87a57d4	2.5.5.1	127	0				0	16	0	0	
+Template-Roots2	templateRoots2	1.2.840.113556.1.4.2048	b1cba91a-0682-4362-a659-153e201ef069	2.5.5.1	127	0	2126			0	16	0	0	
+Terminal-Server	terminalServer	1.2.840.113556.1.4.885	6db69a1c-9422-11d1-aebd-0000f80367c1	2.5.5.10	127	1				1	16	0	0	
+Text-Encoded-OR-Address	textEncodedORAddress	0.9.2342.19200300.100.1.2	a8df7489-c5ea-11d1-bbcb-0080c76670c0	2.5.5.12	64	1		1	1024	0	0	0	0	
+Logo	thumbnailLogo	2.16.840.1.113730.3.1.36	bf9679a9-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		1	32767	0	16	0	0	
+Picture	thumbnailPhoto	2.16.840.1.113730.3.1.35	8d3bca50-1d7e-11d0-a081-00aa006c33ed	2.5.5.10	127	1		0	102400	0	16	0	0	
+Time-Refresh	timeRefresh	1.2.840.113556.1.4.503	ddac0cf1-af8f-11d0-afeb-00c04fd930c9	2.5.5.16	65	1				0	16	0	0	
+Time-Vol-Change	timeVolChange	1.2.840.113556.1.4.502	ddac0cf0-af8f-11d0-afeb-00c04fd930c9	2.5.5.16	65	1				1	16	0	0	
+Title	title	2.5.4.12	bf967a55-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	128	0	16	0	0	
+Token-Groups	tokenGroups	1.2.840.113556.1.4.1301	b7c69e6d-2cc7-11d2-854e-00a0c983f608	2.5.5.17	4	0				0	134217748	0	0	
+Token-Groups-Global-And-Universal	tokenGroupsGlobalAndUniversal	1.2.840.113556.1.4.1418	46a9b11d-60ae-405a-b7e8-ff8a58d456d2	2.5.5.17	4	0				0	134217748	0	0	
+Token-Groups-No-GC-Acceptable	tokenGroupsNoGCAcceptable	1.2.840.113556.1.4.1303	040fc392-33df-11d2-98b2-0000f87a57d4	2.5.5.17	4	0				0	134217748	0	0	
+Tombstone-Lifetime	tombstoneLifetime	1.2.840.113556.1.2.54	16c3a860-1273-11d0-a060-00aa006c33ed	2.5.5.9	10	1				0	16	0	0	
+Transport-Address-Attribute	transportAddressAttribute	1.2.840.113556.1.4.895	c1dc867c-a261-11d1-b606-0000f80367c1	2.5.5.2	6	1				0	16	0	0	
+Transport-DLL-Name	transportDLLName	1.2.840.113556.1.4.789	26d97372-6070-11d1-a9c6-0000f80367c1	2.5.5.12	64	1		0	1024	0	16	0	0	
+Transport-Type	transportType	1.2.840.113556.1.4.791	26d97374-6070-11d1-a9c6-0000f80367c1	2.5.5.1	127	1				0	16	0	0	
+Treat-As-Leaf	treatAsLeaf	1.2.840.113556.1.4.806	8fd044e3-771f-11d1-aeae-0000f80367c1	2.5.5.8	1	1				0	16	0	0	
+Tree-Name	treeName	1.2.840.113556.1.4.660	28630ebd-41d5-11d1-a9c1-0000f80367c1	2.5.5.12	64	1				0	16	1	0	
+Trust-Attributes	trustAttributes	1.2.840.113556.1.4.470	80a67e5a-9f22-11d0-afdd-00c04fd930c9	2.5.5.9	10	1				0	16	0	1	
+Trust-Auth-Incoming	trustAuthIncoming	1.2.840.113556.1.4.129	bf967a59-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		0	32767	0	16	0	0	
+Trust-Auth-Outgoing	trustAuthOutgoing	1.2.840.113556.1.4.135	bf967a5f-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		0	32767	0	16	0	0	
+Trust-Direction	trustDirection	1.2.840.113556.1.4.132	bf967a5c-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	1	
+Trust-Parent	trustParent	1.2.840.113556.1.4.471	b000ea7a-a086-11d0-afdd-00c04fd930c9	2.5.5.1	127	1				0	16	0	0	
+Trust-Partner	trustPartner	1.2.840.113556.1.4.133	bf967a5d-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	1024	1	16	0	1	
+Trust-Posix-Offset	trustPosixOffset	1.2.840.113556.1.4.134	bf967a5e-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+Trust-Type	trustType	1.2.840.113556.1.4.136	bf967a60-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	1	
+UAS-Compat	uASCompat	1.2.840.113556.1.4.155	bf967a61-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	0	
+uid	uid	0.9.2342.19200300.100.1.1	0bb0fca0-1e89-429f-901a-1413894d9f59	2.5.5.12	64	0				8	0	0	0	
+uidNumber	uidNumber	1.3.6.1.1.1.1.0	850fcc8f-9c6b-47e1-b671-7c654be4d5b3	2.5.5.9	10	1				1	0	0	0	
+UNC-Name	uNCName	1.2.840.113556.1.4.137	bf967a64-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1				1	16	0	1	
+Unicode-Pwd	unicodePwd	1.2.840.113556.1.4.90	bf9679e1-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1				0	16	0	0	
+uniqueIdentifier	uniqueIdentifier	0.9.2342.19200300.100.1.44	ba0184c7-38c5-4bed-a526-75421470580c	2.5.5.12	64	0		1	256	0	0	0	0	
+uniqueMember	uniqueMember	2.5.4.50	8f888726-f80a-44d7-b1ee-cb9df21392c8	2.5.5.1	127	0				0	0	0	0	
+unixHomeDirectory	unixHomeDirectory	1.3.6.1.1.1.1.3	bc2dba12-000f-464d-bf1d-0808465d8843	2.5.5.5	22	1				0	0	0	0	
+unixUserPassword	unixUserPassword	1.2.840.113556.1.4.1910	612cb747-c0e8-4f92-9221-fdd5f15b550d	2.5.5.10	127	0		1	128	128	0	0	0	
+unstructuredAddress	unstructuredAddress	1.2.840.113549.1.9.8	50950839-cc4c-4491-863a-fcf942d684b7	2.5.5.12	64	0				0	0	0	0	
+unstructuredName	unstructuredName	1.2.840.113549.1.9.2	9c8ef177-41cf-45c9-9673-7716c0c8901b	2.5.5.5	22	0				0	0	0	0	
+Upgrade-Product-Code	upgradeProductCode	1.2.840.113556.1.4.813	d9e18312-8939-11d1-aebc-0000f80367c1	2.5.5.10	127	0		0	16	0	16	0	0	
+UPN-Suffixes	uPNSuffixes	1.2.840.113556.1.4.890	032160bf-9824-11d1-aec0-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+WWW-Page-Other	url	1.2.840.113556.1.4.749	9a9a0221-4a5b-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+User-Account-Control	userAccountControl	1.2.840.113556.1.4.8	bf967a68-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				25	18	0	1	
+User-Cert	userCert	1.2.840.113556.1.4.645	bf967a69-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	1		0	32767	0	16	0	1	
+X509-Cert	userCertificate	2.5.4.36	bf967a7f-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	1	
+userClass	userClass	0.9.2342.19200300.100.1.8	11732a8a-e14d-4cc5-b92f-d93f51c6d8e4	2.5.5.12	64	0		1	256	0	0	0	0	
+User-Parameters	userParameters	1.2.840.113556.1.4.138	bf967a6d-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	32767	0	16	0	0	
+User-Password	userPassword	2.5.4.35	bf967a6e-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0		1	128	0	16	0	0	
+userPKCS12	userPKCS12	2.16.840.1.113730.3.1.216	23998ab5-70f8-4007-a4c1-a84a38311f9a	2.5.5.10	127	0				0	0	0	0	
+User-Principal-Name	userPrincipalName	1.2.840.113556.1.4.656	28630ebb-41d5-11d1-a9c1-0000f80367c1	2.5.5.12	64	1				1	18	0	1	
+User-Shared-Folder	userSharedFolder	1.2.840.113556.1.4.751	9a9a021f-4a5b-11d1-a9c3-0000f80367c1	2.5.5.12	64	1				0	16	0	0	
+User-Shared-Folder-Other	userSharedFolderOther	1.2.840.113556.1.4.752	9a9a0220-4a5b-11d1-a9c3-0000f80367c1	2.5.5.12	64	0				0	16	0	0	
+User-SMIME-Certificate	userSMIMECertificate	2.16.840.1.113730.3.140	e16a9db2-403c-11d1-a9c0-0000f80367c1	2.5.5.10	127	0				0	0	0	1	
+User-Workstations	userWorkstations	1.2.840.113556.1.4.86	bf9679d7-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		0	1024	16	16	0	0	
+USN-Changed	uSNChanged	1.2.840.113556.1.2.120	bf967a6f-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				9	19	1	1	
+USN-Created	uSNCreated	1.2.840.113556.1.2.19	bf967a70-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				9	19	1	1	
+USN-DSA-Last-Obj-Removed	uSNDSALastObjRemoved	1.2.840.113556.1.2.267	bf967a71-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	16	1	0	
+USN-Intersite	USNIntersite	1.2.840.113556.1.2.469	a8df7498-c5ea-11d1-bbcb-0080c76670c0	2.5.5.9	10	1				1	16	0	0	
+USN-Last-Obj-Rem	uSNLastObjRem	1.2.840.113556.1.2.121	bf967a73-0de6-11d0-a285-00aa003049e2	2.5.5.16	65	1				0	19	1	1	
+USN-Source	uSNSource	1.2.840.113556.1.4.896	167758ad-47f3-11d1-a9c3-0000f80367c1	2.5.5.16	65	1				0	16	0	0	
+Valid-Accesses	validAccesses	1.2.840.113556.1.4.1356	4d2fa380-7f54-11d2-992a-0000f87a57d4	2.5.5.9	10	1				0	16	0	0	
+Vendor	vendor	1.2.840.113556.1.4.255	281416df-1968-11d0-a28f-00aa003049e2	2.5.5.12	64	1		0	512	0	16	0	0	
+Version-Number	versionNumber	1.2.840.113556.1.4.141	bf967a76-0de6-11d0-a285-00aa003049e2	2.5.5.9	10	1				0	16	0	1	
+Version-Number-Hi	versionNumberHi	1.2.840.113556.1.4.328	7d6c0e9a-7e20-11d0-afd6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Version-Number-Lo	versionNumberLo	1.2.840.113556.1.4.329	7d6c0e9b-7e20-11d0-afd6-00c04fd930c9	2.5.5.9	10	1				0	16	0	0	
+Vol-Table-GUID	volTableGUID	1.2.840.113556.1.4.336	1f0075fd-7e40-11d0-afd6-00c04fd930c9	2.5.5.10	127	1		0	16	0	16	0	0	
+Vol-Table-Idx-GUID	volTableIdxGUID	1.2.840.113556.1.4.334	1f0075fb-7e40-11d0-afd6-00c04fd930c9	2.5.5.10	127	1		0	16	1	16	0	0	
+Volume-Count	volumeCount	1.2.840.113556.1.4.507	34aaa217-b699-11d0-afee-0000f80367c1	2.5.5.9	10	1				0	16	0	0	
+Wbem-Path	wbemPath	1.2.840.113556.1.4.301	244b2970-5abd-11d0-afd2-00c04fd930c9	2.5.5.12	64	0				0	16	0	0	
+Well-Known-Objects	wellKnownObjects	1.2.840.113556.1.4.618	05308983-7688-11d1-aded-00c04fd8d5cd	2.5.5.7	127	0		16	16	0	18	1	1	
+When-Changed	whenChanged	1.2.840.113556.1.2.3	bf967a77-0de6-11d0-a285-00aa003049e2	2.5.5.11	24	1				0	19	1	1	
+When-Created	whenCreated	1.2.840.113556.1.2.2	bf967a78-0de6-11d0-a285-00aa003049e2	2.5.5.11	24	1				0	18	1	1	
+Winsock-Addresses	winsockAddresses	1.2.840.113556.1.4.142	bf967a79-0de6-11d0-a285-00aa003049e2	2.5.5.10	127	0				0	16	0	1	
+WWW-Home-Page	wWWHomePage	1.2.840.113556.1.2.464	bf967a7a-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	2048	0	16	0	0	
+X121-Address	x121Address	2.5.4.24	bf967a7b-0de6-11d0-a285-00aa003049e2	2.5.5.6	18	0		1	15	0	16	0	0	
+x500uniqueIdentifier	x500uniqueIdentifier	2.5.4.45	d07da11f-8a3d-42b6-b0aa-76c962be719a	2.5.5.10	127	0				0	0	0	0	

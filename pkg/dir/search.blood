@@ -1,0 +1,364 @@
+/// Search, and turning stored objects into what a client sees.
+namespace dir
+
+@derive(Copy, Eq)
+pub enum Scope { Base, One, Subtree }
+
+/// Settings that controls change (MS-ADTS section 3.1.1.3.4.1).
+pub struct View {
+    pub show_deleted: bool = false
+    pub show_recycled: bool = false
+    /// `Some(true)` writes GUID and SID as text, `Some(false)` as hex.
+    pub extended_dn: Option<bool> = .None
+    /// Parts of the security descriptor to return: owner 1, group 2, DACL 4, SACL 8.
+    pub sd_flags: Option<u32> = .None
+    pub types_only: bool = false
+    /// Do not return references to other naming contexts.
+    pub no_referrals: bool = false
+    /// Search every naming context, as the global catalog does.
+    pub global: bool = false
+    /// Values to return at once from one attribute (MaxValRange).
+    pub max_values: u64 = 1500
+}
+
+pub struct SortKey {
+    pub attr: str
+    pub reverse: bool
+}
+
+pub struct Query {
+    pub base: str
+    pub scope: Scope
+    pub filter: Filter
+    pub attrs: Vec<str> = []
+    pub view: View = View {}
+    pub sort: Vec<SortKey> = []
+    /// Stop after this many entries.
+    pub limit: u64 = 1000
+    /// Continue after a position that an earlier page returned.
+    pub after: u64 = 0
+}
+
+pub struct Entry {
+    pub id: u64
+    pub dn: str
+    pub attrs: Vec<(str, Vec<Vec<u8>>)>
+}
+
+pub struct Found {
+    pub entries: Vec<Entry>
+    /// Naming contexts below the base, which the client can search next.
+    pub referrals: Vec<str>
+    /// Where the next page starts, or 0 when this was the last.
+    pub next: u64
+}
+
+pub fn Dit.search(d: Dit, mut v: Viewer, q: Query) -> Found fails { Fault } {
+    let base: u64 = 0
+    if !(q.view.global && q.base.trim().is_empty()) {
+        base = d.resolve(q.base)?
+        let .Some(o) = d.get(base) else { fail no_object("") }
+        if o.is_deleted() && !q.view.show_deleted && !q.view.show_recycled { fail no_object("") }
+        if !d.path_visible(mut v, base) { fail no_object("") }
+    }
+    let node = d.compile(q.filter)
+    let ids: Vec<u64> = []
+    match q.scope {
+        .Base => ids.push(base)
+        .One | .Subtree => {
+            if d.candidates(node) is .Some(c) {
+                ids = c.clone()
+            } else if q.scope is .One {
+                ids = d.child_ids(base)
+            } else {
+                d.collect(base, q.view.global, mut ids)
+            }
+        }
+    }
+    ids.sort()
+    let nc = if base == 0 { 0 } else { d.nc_of(base) }
+    let hits: Vec<u64> = []
+    let last: u64 = 0
+    let next: u64 = 0
+    let sorted = q.sort.len() > 0
+    for id in ids {
+        if id == last { continue }
+        last = id
+        if !sorted && id <= q.after { continue }
+        let .Some(o) = d.get(id) else { continue }
+        match q.scope {
+            .Base => {}
+            .One => if o.parent != base { continue }
+            .Subtree => {
+                if base != 0 {
+                    if q.view.global {
+                        if !d.in_name_tree(id, base) { continue }
+                    } else if !d.is_under(id, base) {
+                        continue
+                    }
+                }
+            }
+        }
+        if o.is_deleted() {
+            let recycled = o.flag(A_IS_RECYCLED)
+            if !(q.view.show_recycled || (q.view.show_deleted && !recycled)) { continue }
+        }
+        if !v.can_see(d, o) { continue }
+        if !(d.matches(mut v, o, node) is .True) { continue }
+        if !sorted && hits.len() >= q.limit {
+            next = hits[hits.len() - 1]
+            break
+        }
+        hits.push(id)
+    }
+    if sorted {
+        d.sort_hits(mut v, mut hits, q.sort)?
+        let from: u64 = std.num.min(q.after, hits.len())
+        let to = std.num.min(from + q.limit, hits.len())
+        if to < hits.len() { next = to }
+        hits = hits.slice(from, to)
+    }
+    let entries: Vec<Entry> = []
+    let wanted = d.pick_attrs(q.attrs)
+    for id in hits { if d.get(id) is .Some(o) { entries.push(d.show(mut v, o, wanted, q.view)?) } }
+    let referrals: Vec<str> = []
+    if q.scope is .Subtree && !q.view.no_referrals && !q.view.global && q.after == 0 && base != 0 {
+        let my_dn = fold(d.dn(base))
+        for head in d.contexts() {
+            if head != nc && fold(d.dn(head)).ends_with(",$my_dn") { referrals.push(d.dn(head)) }
+        }
+    }
+    Found { entries, referrals, next }
+}
+
+/// Whether the caller may know that an object exists: it and each parent must be listable.
+priv fn Dit.path_visible(d: Dit, mut v: Viewer, id: u64) -> bool {
+    let .Some(o) = d.get(id) else { return false }
+    v.can_see(d, o)
+}
+
+/// Like [[Dit.is_under]], but also crossing into naming contexts named below the base.
+priv fn Dit.in_name_tree(d: Dit, id: u64, base: u64) -> bool {
+    if d.is_under(id, base) { return true }
+    let nc = d.nc_of(id)
+    if nc == d.nc_of(base) { return false }
+    fold(d.dn(nc)).ends_with(",${fold(d.dn(base))}")
+}
+
+priv fn Dit.collect(d: Dit, base: u64, global: bool, mut out: Vec<u64>) {
+    if base == 0 || global {
+        out.append_move(d.all_ids())
+        return
+    }
+    let todo: Vec<u64> = [base]
+    while (try todo.pop()).ok() is .Some(id) {
+        out.push(id)
+        todo.append_move(d.child_ids(id))
+    }
+}
+
+priv fn Dit.sort_hits(d: Dit, mut v: Viewer, mut hits: Vec<u64>, keys: Vec<SortKey>) fails { Fault } {
+    if keys.len() == 0 { return }
+    let key = keys.get_cloned(0) ?? SortKey { attr: "", reverse: false }
+    let .Some(attr) = d.schema.attr_id(key.attr) else {
+        fail fault(NO_SUCH_ATTRIBUTE, 0x2089, "Cannot sort by unknown attribute '${key.attr}'")
+    }
+    let rows: Vec<(Vec<u8>, u64)> = []
+    for id in hits {
+        let k: Vec<u8> = []
+        let have = false
+        if d.get(id) is .Some(o) {
+            if v.can_read(d, o, attr) {
+                let syntax = d.schema.attr(attr).syntax
+                let all = d.read_values(mut v, o, attr, View {})
+                if all.len() > 0 {
+                    k = match_key(syntax, all[0])
+                    have = true
+                }
+            }
+        }
+        // Entries without a value come last.
+        k.insert(0, if have { 0 } else { 1 }) catch { _ => {} }
+        rows.push((move k, id))
+    }
+    rows.sort_by { a, b => {
+        let c = std.slice.cmp(a.0.view_of(), b.0.view_of())
+        if key.reverse { c.reverse() } else { c }
+    } }
+    hits.clear()
+    for r in rows { hits.push(r.1) }
+}
+
+/// One requested attribute.
+pub struct Pick {
+    pub id: u32
+    /// The name to answer with, which is the way the client wrote it.
+    pub label: str
+    pub range: Option<(u64, Option<u64>)>
+}
+
+pub struct Picks {
+    pub all: bool
+    pub list: Vec<Pick>
+}
+
+/// Read the attribute list of a search (RFC 4511 section 4.5.1.8), with `;range=` options.
+pub fn Dit.pick_attrs(d: Dit, names: Vec<str>) -> Picks {
+    let out = Picks { all: names.len() == 0, list: [] }
+    for n in names {
+        if n == "*" {
+            out.all = true
+            continue
+        }
+        if n == "1.1" || n == "+" { continue }
+        let parts = n.split(";")
+        let name: str = parts[0].clone()
+        let .Some(id) = d.schema.attr_id(name) else { continue }
+        let range: Option<(u64, Option<u64>)> = .None
+        for i in 1..parts.len() {
+            let opt = fold(parts[i])
+            if !opt.starts_with("range=") { continue }
+            let span: str = opt[6..].clone()
+            let dash = span.find("-") ?? span.len()
+            let from = std.num.parse_u64(span[..dash]) ?? 0
+            let to: Option<u64> = .None
+            if dash + 1 < span.len() && !span.ends_with("*") { to = parse_u64(span[dash + 1..].clone()) }
+            range = .Some((from, to))
+        }
+        out.list.push(Pick { id, label: name, range })
+    }
+    out
+}
+
+/// Everything the caller may read from an object, in client form.
+pub fn Dit.show(d: Dit, mut v: Viewer, o: Obj, p: Picks, view: View) -> Entry fails { Fault } {
+    let attrs: Vec<(str, Vec<Vec<u8>>)> = []
+    let done: Set<u32> = Set.new()
+    for pick in p.list {
+        if !done.insert(pick.id) { continue }
+        d.show_attr(mut v, o, pick, view, mut attrs)
+    }
+    if p.all {
+        let ids: Vec<u32> = [A_OBJECT_CLASS, o.rdn_attr, A_DISTINGUISHED_NAME, A_NAME, A_OBJECT_GUID]
+        for a in o.attrs { ids.push(a.id) }
+        // Back links such as memberOf are shown by default. Other computed attributes are not.
+        for b in d.backs(o.id) { if d.schema.back_of(b.attr) is .Some(back) { ids.push(back) } }
+        if view.sd_flags.is_some() { ids.push(A_NT_SECURITY_DESCRIPTOR) }
+        for id in ids {
+            if !done.insert(id) { continue }
+            let label: str = d.schema.attr(id).name.clone()
+            d.show_attr(mut v, o, Pick { id, label, range: .None }, view, mut attrs)
+        }
+    }
+    Entry { id: o.id, dn: d.show_name(o.id, view.extended_dn), attrs }
+}
+
+priv fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut out: Vec<(str, Vec<Vec<u8>>)>) {
+    if !v.can_read(d, o, pick.id) { return }
+    let values = d.read_values(mut v, o, pick.id, view)
+    if values.len() == 0 { return }
+    let n = values.len()
+    let label: str = pick.label.clone()
+    let span = pick.range
+    if span.is_none() && n > view.max_values { span = .Some((0, .None)) }
+    if span is .Some(r) {
+        if r.0 >= n { return }
+        let to = n
+        if r.1 is .Some(last) { to = std.num.min(n, last + 1) }
+        to = std.num.min(to, r.0 + view.max_values)
+        if to < r.0 { return }
+        label.push(";range=${r.0}-")
+        if to >= n { label.push("*") } else { label.push("${to - 1}") }
+        values = values.slice(r.0, to)
+    }
+    if view.types_only { values = [] }
+    out.push((label, move values))
+}
+
+/// The values of an attribute in client form, stored or computed.
+pub fn Dit.read_values(d: Dit, mut v: Viewer, o: Obj, attr: u32, view: View) -> Vec<Vec<u8>> {
+    let def = d.schema.attr(attr)
+    if attr == A_NT_SECURITY_DESCRIPTOR { return d.show_descriptor(v, o, view) }
+    if o.find(attr) is .Some(a) {
+        if def.syntax.is_name() {
+            let out: Vec<Vec<u8>> = []
+            for x in a.values { if d.show_value(def.syntax, x, view) is .Some(s) { out.push(s) } }
+            return out
+        }
+        return a.values.clone()
+    }
+    d.construct(mut v, o, attr, view)
+}
+
+/// A name, plain or extended (MS-ADTS section 3.1.1.3.4.1.5).
+pub fn Dit.show_name(d: Dit, id: u64, extended: Option<bool>) -> str {
+    let dn = d.dn(id)
+    let .Some(text) = extended else { return dn }
+    let .Some(o) = d.get(id) else { return dn }
+    let out: str = "<GUID="
+    out.push(if text { o.guid.text() } else { std.enc.hex_str(o.guid.b) })
+    out.push(">;")
+    if o.sid() is .Some(s) {
+        out.push("<SID=")
+        out.push(if text { s.text() } else { std.enc.hex_str(s.b) })
+        out.push(">;")
+    }
+    out.push(dn)
+    out
+}
+
+/// A stored name value in client form. Links to deleted objects are hidden.
+priv fn Dit.show_value(d: Dit, s: Syntax, value: [u8], view: View) -> Option<Vec<u8>> {
+    let id = value_id(value)
+    if d.get(id).is_none() { return .None }
+    let dn = d.show_name(id, view.extended_dn)
+    let data = value[8..]
+    match s {
+        .DnBinary | .OrName => .Some(text_bytes("B:${data.len() * 2}:${std.enc.hex_str_in(data, .Upper)}:$dn"))
+        .DnString | .AccessPoint => .Some(text_bytes("S:${data.len()}:${bytes_text(data)}:$dn"))
+        _ => .Some(text_bytes(dn))
+    }
+}
+
+/// A name value from a client in stored form: the target's id, then any data.
+pub fn Dit.name_value(d: Dit, s: Syntax, value: [u8]) -> Option<Vec<u8>> {
+    let text = bytes_text(value)
+    if s is .Dn {
+        let id = d.resolve(text) catch { _ => return .None }
+        return .Some(id_bytes(id))
+    }
+    // B:<count>:<data>:<dn> or S:<count>:<data>:<dn>
+    let first = text.find(":") catch { _ => return .None }
+    let second = text.find_from(":", first + 1) catch { _ => return .None }
+    let count = std.num.parse_u64(text[first + 1..second]) catch { _ => return .None }
+    if second + 1 + count >= text.len() || text.byte(second + 1 + count) != ':' { return .None }
+    let data: str = text[second + 1..second + 1 + count].clone()
+    let id = d.resolve(text[second + 2 + count..].clone()) catch { _ => return .None }
+    let out = id_bytes(id)
+    if s is .DnBinary | .OrName {
+        let _ = out.push_hex_decoded(data) catch { _ => return .None }
+    } else {
+        out.push_str(data)
+    }
+    .Some(out)
+}
+
+/// The descriptor, cut down to the parts asked for and allowed.
+priv fn Dit.show_descriptor(d: Dit, v: Viewer, o: Obj, view: View) -> Vec<Vec<u8>> {
+    let flags = view.sd_flags ?? 15
+    if flags & 15 == 0 { flags = 15 }
+    let full = d.descriptor(o)
+    let out = sec.Descriptor { control: full.control }
+    if flags & 1 != 0 { out.owner = full.owner.clone() }
+    if flags & 2 != 0 { out.group = full.group.clone() }
+    if flags & 4 != 0 { out.dacl = full.dacl.clone() }
+    if flags & 8 != 0 {
+        if v.is_admin() {
+            out.sacl = full.sacl.clone()
+        } else if view.sd_flags.is_none() {
+            // Without the control, a caller who may not read the SACL gets nothing.
+            return []
+        }
+    }
+    [out.to_bytes()]
+}

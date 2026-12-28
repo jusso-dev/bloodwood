@@ -1,0 +1,173 @@
+/// The schema in memory: attribute and class definitions with their inheritance worked out.
+namespace dir
+
+// searchFlags bits (MS-ADTS section 2.2.10).
+pub const SF_INDEX: i64 = 0x1
+pub const SF_ANR: i64 = 0x4
+pub const SF_PRESERVE: i64 = 0x8
+pub const SF_CONFIDENTIAL: i64 = 0x80
+
+// systemFlags bits on schema objects (MS-ADTS section 2.2.10).
+pub const FLAG_NOT_REPLICATED: i64 = 0x1
+pub const FLAG_CONSTRUCTED: i64 = 0x4
+
+pub struct AttrDef {
+    pub cn: str
+    pub name: str
+    pub oid: str
+    pub guid: sec.Guid
+    pub syntax: Syntax
+    pub single: bool = false
+    pub link_id: i64 = 0
+    pub range_lower: Option<i64> = .None
+    pub range_upper: Option<i64> = .None
+    pub search_flags: i64 = 0
+    pub system_flags: i64 = 0
+    pub system_only: bool = false
+    pub in_gc: bool = false
+    pub property_set: Option<sec.Guid> = .None
+    /// Set by [[Schema.build]] for the attributes that [[is_secret]] names.
+    pub secret: bool = false
+}
+
+pub fn AttrDef.is_constructed(a: AttrDef) -> bool { a.system_flags & FLAG_CONSTRUCTED != 0 }
+
+pub fn AttrDef.is_forward_link(a: AttrDef) -> bool { a.link_id > 0 && a.link_id % 2 == 0 }
+
+pub fn AttrDef.is_back_link(a: AttrDef) -> bool { a.link_id > 0 && a.link_id % 2 == 1 }
+
+@derive(Copy, Eq)
+pub enum ClassKind { Type88, Structural, Abstract, Auxiliary }
+
+pub struct ClassDef {
+    pub cn: str
+    pub name: str
+    pub oid: str
+    pub guid: sec.Guid
+    pub kind: ClassKind
+    pub parent: str
+    pub aux: Vec<str> = []
+    pub must: Vec<str> = []
+    pub may: Vec<str> = []
+    pub superiors: Vec<str> = []
+    pub rdn_attr: str = "cn"
+    pub default_sd: str = ""
+    /// The class whose name goes in objectCategory.
+    pub category: str = ""
+    pub system_only: bool = false
+    /// Worked out by [[Schema.build]]: this class first, then each superclass up to top.
+    pub chain: Vec<u32> = []
+    pub all_must: Vec<u32> = []
+    pub all_may: Vec<u32> = []
+    pub all_superiors: Vec<u32> = []
+}
+
+pub struct Schema {
+    pub attrs: Vec<AttrDef>
+    pub classes: Vec<ClassDef>
+    priv attr_names: Map<str, u32>
+    priv class_names: Map<str, u32>
+    /// Backlink attribute for each forward link id.
+    priv links: Map<i64, u32>
+}
+
+/// Put the attributes this code names in [[KNOWN]] first, so that they have fixed numbers,
+/// then resolve every name in the class definitions.
+pub fn Schema.build(move attrs: Vec<AttrDef>, move classes: Vec<ClassDef>) -> Schema fails { Fault } {
+    let place: Map<str, u64> = Map.new()
+    for i in 0..attrs.len() { place.insert(fold(attrs[i].name), i) }
+    let ordered: Vec<AttrDef> = Vec.with_capacity(attrs.len())
+    let used: Vec<bool> = Vec.filled(attrs.len(), false)
+    for name in KNOWN {
+        let .Some(i) = place.get_cloned(fold(name)) else {
+            fail fault(OTHER, 0x20e7, "The schema has no attribute '$name'")
+        }
+        used[i] = true
+        ordered.push(attrs[i].clone())
+    }
+    for i in 0..attrs.len() { if !used[i] { ordered.push(attrs[i].clone()) } }
+    let s = Schema {
+        attrs: move ordered, classes: move classes,
+        attr_names: Map.new(), class_names: Map.new(), links: Map.new(),
+    }
+    for i in 0..s.attrs.len() {
+        let n = i.to_u32()
+        s.attrs[i].secret = is_secret(s.attrs[i].name)
+        s.attr_names.insert(fold(s.attrs[i].name), n)
+        s.attr_names.insert(s.attrs[i].oid.clone(), n)
+        if s.attrs[i].link_id > 0 { s.links.insert(s.attrs[i].link_id, n) }
+    }
+    for i in 0..s.classes.len() {
+        s.class_names.insert(fold(s.classes[i].name), i.to_u32())
+        s.class_names.insert(s.classes[i].oid.clone(), i.to_u32())
+    }
+    for i in 0..s.classes.len() { s.resolve(i)? }
+    s
+}
+
+priv fn Schema.resolve(mut s: Schema, i: u64) fails { Fault } {
+    // Walk the superclasses.
+    let chain: Vec<u32> = []
+    let at = i.to_u32()
+    loop {
+        chain.push(at)
+        let parent: str = s.classes[at.to_u64()].parent.clone()
+        if fold(parent) == fold(s.classes[at.to_u64()].name) { break }
+        let .Some(up) = s.class_id(parent) else {
+            fail fault(OTHER, 0x20e8, "Class '${s.classes[at.to_u64()].name}' has unknown superclass '$parent'")
+        }
+        if chain.len() > 32 { fail fault(OTHER, 0x20e8, "The superclasses of '${s.classes[i].name}' form a loop") }
+        at = up
+    }
+    // Gather attributes from the chain and every auxiliary class it names.
+    let todo: Vec<u32> = chain.clone()
+    let seen: Set<u32> = Set.new()
+    let must: Set<u32> = Set.new()
+    let may: Set<u32> = Set.new()
+    let superiors: Set<u32> = Set.new()
+    let n: u64 = 0
+    while n < todo.len() {
+        let c = todo[n]
+        n += 1
+        if !seen.insert(c) { continue }
+        let def: ClassDef = s.classes[c.to_u64()].clone()
+        for name in def.must { if s.attr_id(name) is .Some(a) { let _ = must.insert(a) } }
+        for name in def.may { if s.attr_id(name) is .Some(a) { let _ = may.insert(a) } }
+        if chain.contains(c) {
+            for name in def.superiors { if s.class_id(name) is .Some(p) { let _ = superiors.insert(p) } }
+        }
+        for name in def.aux { if s.class_id(name) is .Some(a) { todo.push(a) } }
+        if fold(def.parent) != fold(def.name) {
+            if s.class_id(def.parent) is .Some(p) { todo.push(p) }
+        }
+    }
+    s.classes[i].chain = move chain
+    s.classes[i].all_must = must.items_view().to_vec()
+    s.classes[i].all_may = may.items_view().to_vec()
+    s.classes[i].all_superiors = superiors.items_view().to_vec()
+}
+
+/// Find an attribute by name or OID.
+pub fn Schema.attr_id(s: Schema, name: str) -> Option<u32> {
+    let key = fold(name)
+    if key.starts_with("oid.") { key = key[4..].clone() }
+    s.attr_names.get_cloned(key)
+}
+
+pub fn Schema.class_id(s: Schema, name: str) -> Option<u32> { s.class_names.get_cloned(fold(name)) }
+
+pub fn Schema.attr(s: Schema, id: u32) -> view AttrDef from { s } { s.attrs[id.to_u64()] }
+
+pub fn Schema.class(s: Schema, id: u32) -> view ClassDef from { s } { s.classes[id.to_u64()] }
+
+/// The attribute that shows the other end of a forward link.
+pub fn Schema.back_of(s: Schema, attr: u32) -> Option<u32> { s.links.get_cloned(s.attr(attr).link_id + 1) }
+
+/// The forward link that a back link attribute shows.
+pub fn Schema.forward_of(s: Schema, attr: u32) -> Option<u32> { s.links.get_cloned(s.attr(attr).link_id - 1) }
+
+/// Whether class `c` is `name` or inherits from it.
+pub fn Schema.is_a(s: Schema, c: u32, name: str) -> bool {
+    let .Some(want) = s.class_id(name) else { return false }
+    s.class(c).chain.contains(want)
+}
