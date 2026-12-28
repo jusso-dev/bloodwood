@@ -24,6 +24,7 @@ pub struct Settings {
     pub renew_days: i64 = 7
     pub clock_skew_minutes: i64 = 5
     pub replicate_seconds: i64 = 15
+    pub replication_address: str = ""
 }
 
 /// What a new server's settings file says. Weak protocols are listed so they are easy to find.
@@ -57,6 +58,9 @@ clock_skew_minutes = 5
 
 # How often to pull changes from other servers.
 replicate_seconds = 15
+# The address and LDAPS port that other servers use for this one, such as 192.0.2.7:636.
+# Without it they use the ones above, which is right unless something forwards the port.
+# replication_address = 192.0.2.7:636
 
 # Compatibility switches. Each one weakens security, so all of them start off.
 # Accept passwords over connections that are not encrypted.
@@ -114,6 +118,10 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "ticket_hours" => s.ticket_hours = number(name, value, 1, 99999)?
             "renew_days" => s.renew_days = number(name, value, 0, 99999)?
             "clock_skew_minutes" => s.clock_skew_minutes = number(name, value, 1, 99999)?
+            "replication_address" => {
+                let _ = std.sys.SocketAddr.parse(value) catch { _ => fail failure("replication_address needs an address and a port") }
+                s.replication_address = value
+            }
             "replicate_seconds" => s.replicate_seconds = number(name, value, 1, 86400)?
             _ => fail failure("Unknown setting '$name' on line $n")
         }
@@ -133,6 +141,15 @@ priv fn yes(name: str, value: str) -> bool fails { Failure } {
     if value == "true" { return true }
     if value == "false" { return false }
     fail failure("$name must be true or false")
+}
+
+/// Where other servers find this one's LDAPS service, if that can be told.
+pub fn Settings.reach(s: Settings) -> Option<str> {
+    if !s.replication_address.is_empty() { return .Some(s.replication_address.clone()) }
+    if s.listen != "0.0.0.0" { return .Some("${s.listen}:${s.ldaps_port}") }
+    // Listening everywhere says nothing about where to connect to, but DNS may.
+    for a in s.addresses { if a[0] != 127 { return .Some("${a[0]}.${a[1]}.${a[2]}.${a[3]}:${s.ldaps_port}") } }
+    .None
 }
 
 pub fn Settings.config(s: Settings) -> dc.Config {

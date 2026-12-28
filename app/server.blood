@@ -37,7 +37,7 @@ pub struct Conn {
 }
 
 @derive(Copy, Eq)
-pub enum Step { Connecting, SigningIn, AskingRids, Pulling, Copying, TakingRole, Done }
+pub enum Step { Connecting, SigningIn, Telling, AskingRids, Pulling, Copying, TakingRole, Done }
 
 /// A partner and when to pull from it next.
 pub struct Pull {
@@ -45,6 +45,16 @@ pub struct Pull {
     next: i64 = 0
     busy: bool = false
     last: str = "not contacted yet"
+    /// The server has left the domain.
+    retired: bool = false
+    /// What this server was set up with, and whether to use that rather than the directory.
+    file: Option<dc.Partner> = .None
+    by_file: bool = false
+    /// It knows where this server is.
+    told: bool = false
+    /// Since the start: whether a connection was tried, and whether its changes arrived.
+    tried: bool = false
+    heard: bool = false
 }
 
 pub struct Listener {
@@ -70,6 +80,8 @@ pub struct Loop {
     pulls: Vec<Pull>
     home: str
     machine_password: str
+    /// How other servers reach this one.
+    me: Option<dc.Partner> = .None
     interval: i64
     /// The change number when policy folders were last checked.
     policies_at: u64 = 0
@@ -88,7 +100,7 @@ priv const MAX_CONNS: u64 = 4000
 priv const MAX_UNSENT: u64 = 268435456
 /// Idle seconds allowed (MaxConnIdleTime).
 priv const IDLE_NS: u64 = 900_000_000_000
-priv const SHAKE_NS: u64 = 15_000_000_000
+pub const SHAKE_NS: u64 = 15_000_000_000
 
 // Token layout: listeners, signals, datagram sockets, then connections with their slot's age.
 priv const T_SIGNAL: u64 = 900
@@ -144,7 +156,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     let local_path = "$home/ldapi"
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
     let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), data: std.bytes.Bytes.with_capacity(65536),
-        pulls: partners.map({ p => Pull { partner: p.clone() } }), home: home.clone(), machine_password: machine_password.clone(), interval: s.replicate_seconds }
+        pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), interval: s.replicate_seconds }
     if (try l.open(mut poller, s, local_path)) is .Err(why) {
         l.close(mut poller)
         fail why
@@ -155,6 +167,12 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port}, SMB ${s.smb_port}, RPC ${s.rpc_port})")
 
     if l.core.dit.settling && dir.ROLES.any({ r => l.core.dit.has_role(r) }) { l.core.log("holding back in this server's roles until another server has been heard from") }
+    if s.reach() is .Some(address) {
+        if (try std.sys.Fs.read("$home/tls/ca.pem")).ok() is .Some(ca) {
+            l.core.keep_contact(l.core.dit.heads.dsa, address, ca)
+            l.me = .Some(dc.Partner { host: l.core.host_name(), address, ca_pem: ca })
+        }
+    }
     let events: Vec<std.sys.PollEvent> = []
     let next_chore: i64 = 0
     while !((try std.sys.Signals.try_recv(signals)).ok() is .Some(.Some(_))) {
@@ -185,7 +203,8 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
             l.drive(mut poller, server, a.0)
         }
         for a in std.mem.replace(mut l.wanted, []) { l.fetch_role(mut poller, a.0, a.1, a.2) }
-        l.tend_errands(mut poller)
+        l.tend_partners(mut poller)
+        l.settle()
         for a in std.mem.replace(mut l.settled, []) {
             if a.0 >= l.conns.len() || l.ages[a.0] != a.1 { continue }
             let .Some(c) = std.mem.replace(mut l.conns[a.0], .None) else { continue }
@@ -204,6 +223,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
             l.policies_at = l.core.dit.usn
             make_policy_folders(home, l.core)
             l.core.keep_pdc_record()
+            l.follow_directory()
         }
         l.adopt_partners()
         l.start_pulls(mut poller)

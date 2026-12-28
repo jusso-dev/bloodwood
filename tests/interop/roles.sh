@@ -20,7 +20,7 @@ serve() {
     for _ in $(seq 1 30); do [ -S "$1/ldapi" ] && break; sleep 0.2; done
 }
 halt() { [ -f "$1.pid" ] && kill "$(cat "$1.pid")" 2> /dev/null; rm -f "$1.pid"; sleep 1.2; }
-trap 'halt "$B"' EXIT
+trap 'halt "$B"; halt "$A-c"' EXIT
 holds() { [ "$($bw roles --home "$1" | grep -c "CN=$2,")" = "$3" ]; }
 
 export bw; export -f holds soon no
@@ -29,7 +29,14 @@ if [ -e "$B" ]; then [ -f "$B/.interop-lab" ] || { echo "$B exists and is not a 
 echo Red-Gum-Sap-2027 | $bw join --server dc1.corp.example.test --address "127.0.0.1:$((10636 + OA))" --ca "$A/tls/ca.pem" --host dc2 --port-offset "$OB" --home "$B" > /dev/null || exit 1
 touch "$B/.interop-lab"
 sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$B/bloodwood.conf"
+# A third server that also joins through the first one, and so starts out knowing nothing of the second.
+C=$A-c
+rm -rf "$C"
+echo Red-Gum-Sap-2027 | $bw join --server dc1.corp.example.test --address "127.0.0.1:$((10636 + OA))" --ca "$A/tls/ca.pem" --host dc3 --port-offset "$((OA + 250))" --home "$C" > /dev/null || exit 1
+touch "$C/.interop-lab"
+sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$C/bloodwood.conf"
 serve "$B"
+serve "$C"
 # In the container the second server is at 127.0.0.2, so that is what DNS should say.
 $bw dns add corp.example.test dc2 A 127.0.0.2 --home "$A" > /dev/null && $bw dns remove corp.example.test dc2 A 127.0.0.1 --home "$A" > /dev/null
 expect "the first server holds every role" holds "$A" DC1 5
@@ -43,11 +50,27 @@ expect "the files moved with it" grep -q late "$B/sysvol/corp.example.test/scrip
 expect "the other server follows" soon holds "$A" DC2 1
 echo newer > "$B/sysvol/corp.example.test/scripts/late.cmd"
 expect "files now travel the other way" soon grep -q newer "$S/late.cmd"
+expect "a server that joined elsewhere copies from the new holder" soon grep -q newer "$C/sysvol/corp.example.test/scripts/late.cmd"
+expect "and replicates with it directly" sh -c "$bw repl --home '$C' | grep -q 'pulls from  dc2.*in step'"
 expect "taking it again changes nothing" $bw roles take pdc --home "$B"
 stage move
 expect "both servers agree in the end" soon holds "$A" DC2 5
 expect "the second server agrees" holds "$B" DC2 5
 
+expect "that server takes a role straight from the holder" $bw roles take rid --home "$C"
+expect "and gives it back" $bw roles take rid --home "$B"
+# A holder that takes the connection and then says nothing is slow, not gone.
+kill -STOP "$(cat "$B.pid")"
+expect "a role is not seized from a holder that is only slow" sh -c "! $bw roles take rid --seize --home '$C' 2> '$C/why' && grep -q 'did not answer' '$C/why'"
+kill -CONT "$(cat "$B.pid")"
+expect "the slow holder still has it" holds "$B" DC2 5
+# The others know only the old port, so the server has to tell them.
+halt "$B"
+sed -i.bak "s/^ldaps_port = .*/ldaps_port = $((10700 + OB))/" "$B/bloodwood.conf"
+serve "$B"
+echo Tall-Tree-Moss-41 | $bw user add mover --home "$B" > /dev/null || bad=1
+expect "a server that moved to another port is found again" soon sh -c "$bw user show mover --home '$A' && $bw user show mover --home '$C'"
+halt "$C"
 halt "$B"
 expect "a role cannot be moved from a server that is down" no $bw roles take rid --home "$A"
 expect "the client is told why" sh -c "$bw roles take rid --home '$A' 2>&1 | grep -q 'Cannot connect\|did not answer'"

@@ -79,8 +79,10 @@ changes that replicate in turn:
 order and checks that all three end up equal. It runs the real directory code,
 not a model of it.
 
-New servers join with an administrator's password over TLS. After that each one
-signs in to its partners with its own machine account. The RID master hands out
+New servers join with an administrator's password over TLS. Each server's address and
+certificate authority then stand in the directory (`pkg/dc/contact.blood`), so every
+server pulls from every other, signed in with its own machine account. A server whose
+address changed tells the others when it next pulls from them. The RID master hands out
 blocks of RIDs, so servers never give two accounts the same SID.
 
 ### Operations master roles (`pkg/dir/roles.blood`, `pkg/dc/roles.blood`)
@@ -92,10 +94,12 @@ asked waits, and so do its later requests on that connection. Nobody else waits.
 - **The PDC emulator owns SYSVOL**, and the others copy from it. So its role only moves
   once both servers have the same files. Files opened before the move turn read-only.
 - **Seizing** takes a role without asking, for a holder that cannot be reached. A holder
-  that answers is alive and would go on acting, so then the seizure is refused. A seized
+  that takes the connection is alive and would go on acting, so then `roles take` and
+  the web services refuse. Writing `fSMORoleOwner` over LDAP, which `samba-tool` does,
+  always works, as it does in Active Directory. A seized
   RID master role skips 10,000 RIDs, and the count of RIDs handed out never goes back.
-- **After a restart** a holder waits until it has heard from another server, because its
-  roles may have been seized. An administrator can tell it to go ahead by seizing them.
+- **After a restart** a holder waits until it has heard from another server and has tried
+  them all, because its roles may have been seized. An administrator can tell it to go ahead by seizing them.
 - Schema changes are referred to the schema master, and changes to the list of
   partitions to the domain naming master.
 

@@ -10,6 +10,7 @@ pub const OP_RIDS: str = "2.25.226789364328980999206227386426424181753.3"
 pub const OP_FILES: str = "2.25.226789364328980999206227386426424181753.5"
 pub const OP_TRUST: str = "2.25.226789364328980999206227386426424181753.6"
 pub const OP_ROLE: str = "2.25.226789364328980999206227386426424181753.7"
+pub const OP_CONTACT: str = "2.25.226789364328980999206227386426424181753.8"
 pub const OP_STATUS: str = "2.25.226789364328980999206227386426424181753.4"
 
 /// Replicating Directory Changes, and the right that adds secrets.
@@ -23,6 +24,22 @@ pub struct Partner {
     pub address: str
     /// The certificate authority that its certificate must come from.
     pub ca_pem: Vec<u8>
+}
+
+/// How to reach a server, as it says so itself. The receiver knows the name from the sign-in.
+pub fn Partner.encode(p: Partner) -> Vec<u8> {
+    let out: Vec<u8> = []
+    block(mut out, dir.text_bytes(p.address))
+    block(mut out, p.ca_pem)
+    out
+}
+
+pub fn Partner.decode(b: [u8]) -> Partner fails { dir.Corrupt } {
+    let c = dir.Cursor { d: b, at: 0 }
+    let address = c.text()?
+    let ca_pem = c.block()?.to_vec()
+    if address.is_empty() || address.len() > 200 || ca_pem.is_empty() || ca_pem.len() > 65536 { fail dir.Corrupt { at: 0 } }
+    Partner { host: "", address, ca_pem }
 }
 
 /// What a new server sends when it joins.
@@ -94,7 +111,12 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             if !v.token.has(c.dit.sid_realm().domain.child(512)) { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain administrator may add a server") }
             let j = JoinRequest.decode(value) catch { _ => fail bad }
             c.dit.begin()
-            let made = try c.dit.add_controller(j.host, j.invocation, j.password)
+            let made: Result<(sec.Guid, sec.Guid), dir.Fault> = try {
+                let ids = c.dit.add_controller(j.host, j.invocation, j.password)?
+                // The others hear how to reach it before it has started.
+                c.write_contact(c.dit.by_guid(ids.0) ?? 0, j.address, j.ca_pem)?
+                .Ok(ids)
+            } catch { dir.Fault { code, win, text, matched } => .Err(dir.Fault { code, win, text, matched }) }
             match made {
                 .Err(f) => {
                     c.finish(false)?
@@ -121,6 +143,14 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             c.finish(done.is_ok())?
             if done is .Err(f) { fail f.clone() }
             c.log("gave ${c.dit.dn(v.account)} another block of RIDs")
+            []
+        }
+        _ if oid == OP_CONTACT => {
+            // A server says where it is now. It may speak only for itself.
+            let dsa = c.dsa_of(v.account)
+            if dsa == 0 { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may say where it is") }
+            let p = Partner.decode(value) catch { _ => fail bad }
+            c.keep_contact(dsa, p.address, p.ca_pem)
             []
         }
         _ if oid == OP_TRUST => {
@@ -162,7 +192,6 @@ pub fn Core.take_changes(mut c: Core, message: [u8]) -> u64 needs { Store, std.s
     match r {
         .Ok(n) => {
             c.finish(true)?
-            c.dit.settling = false
             n
         }
         .Err(f) => {

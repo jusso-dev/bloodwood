@@ -112,7 +112,7 @@ pub fn Core.hand_over(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs 
 }
 
 /// The NTDS Settings object of the domain controller with this account, or 0.
-priv fn Core.dsa_of(c: Core, account: u64) -> u64 {
+pub fn Core.dsa_of(c: Core, account: u64) -> u64 {
     let .Some(o) = c.dit.get(account) else { return 0 }
     if (o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & dir.UAC_SERVER == 0 { return 0 }
     for x in c.all_dsas() { if c.controller_of(x) is .Some(k) { if k.computer == account { return x } } }
@@ -131,6 +131,8 @@ pub fn Core.take_role(mut c: Core, r: dir.Role, answer: [u8]) -> bool needs { St
     if answer[0] != ROLE_GIVEN { fail bad }
     let _ = c.take_changes(answer[1..])?
     if !c.dit.has_role(r) { fail role_kept("The ${r.name()} role did not arrive") }
+    // It came from a holder that was acting in it, so there is nothing left to wait for.
+    if !c.dit.confirmed.contains(r) { c.dit.confirmed.push(r) }
     c.log("took the ${r.name()} role")
     true
 }

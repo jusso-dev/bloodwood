@@ -9,8 +9,10 @@ Set up and run:
        Create a forest. The administrator password comes from standard input.
   serve                          Run the server until it is interrupted.
   join --server HOST --address IP:PORT --ca FILE --host dc2 [--port-offset 1000] [--user NAME]
+       [--own-address 127.0.0.1]
        Add another server to a running domain. FILE is the first server's tls/ca.pem. The
-       administrator password comes from standard input.
+       administrator password comes from standard input. The other servers connect to the address
+       in --own-address, so on another machine it cannot stay at its default.
 
 Administer a running server:
   user      list | show NAME | add NAME [--name FULL] [--ou DN] [--upn X] [--mail X] [--disabled]
@@ -105,7 +107,7 @@ priv fn join(a: Args, home: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clo
     let partner = dc.Partner { host: dir.fold(server), address, ca_pem: ca }
     let password = read_password()?
     make_home(home)?
-    let settings = template_with(offset)
+    let settings = at_address(template_with(offset), a.option("own-address") ?? "127.0.0.1")
     let s = read_settings(settings)?
     let key = record_key(home)?
     let machine = new_machine_password(home)?
@@ -113,7 +115,7 @@ priv fn join(a: Args, home: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clo
     make_certificates(home, "${dir.fold(host)}.$domain", now)?
     let id = sec.Guid.from_bytes(dir.random(16) catch { _ => fail failure("The system has no random bytes") }) ?? sec.Guid { b: [0; 16] }
     let my_ca = std.sys.Fs.read("$home/tls/ca.pem") catch { _ => fail failure("Cannot read $home/tls/ca.pem") }
-    let ask = dc.JoinRequest { host: dir.fold(host), invocation: id, password: machine, address: "${s.listen}:${s.ldaps_port}", ca_pem: my_ca }
+    let ask = dc.JoinRequest { host: dir.fold(host), invocation: id, password: machine, address: s.reach() ?? "127.0.0.1:${s.ldaps_port}", ca_pem: my_ca }
     let user = "${a.option("user") ?? "administrator"}@$domain"
     let answer = ask_partner(partner, user, password, .Extended { oid: dc.OP_JOIN, value: ask.encode() })?
     let core = try {
@@ -197,7 +199,7 @@ priv fn run(home: str)
         .Ok(d) => try {
             let core = dc.Core.new(d.clone(), s.config())
             core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
-            core.dit.settling = partners.len() > 0
+            core.dit.settling = core.other_servers().0.len() > 0
             let server = load_tls(home, core.host_name())?
             defer server.close()
             let watcher = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }

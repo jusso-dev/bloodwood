@@ -29,10 +29,48 @@ pub fn client_config(p: dc.Partner) -> tls.ClientConfig fails { Failure } {
 }
 
 /// Start pulling from servers that have just joined.
+/// Which way to reach a partner: what the directory says, or what this server was set up with. The
+/// second helps when the first cannot work from here, behind a forwarded address for example.
+pub fn Pull.route(p: Pull) -> dc.Partner { if p.by_file { p.file.clone() ?? p.partner.clone() } else { p.partner.clone() } }
+
+/// A partner could not be reached this way, so try the other one next time.
+priv fn Pull.missed(mut p: Pull) {
+    p.tried = true
+    if p.file is .Some(f) { p.by_file = !p.by_file && (f.address != p.partner.address || f.ca_pem != p.partner.ca_pem) }
+}
+
+/// Pull from every other server that the directory knows how to reach, and no longer from any that
+/// has been removed.
+pub fn Loop.follow_directory(mut l: Loop) {
+    let (hosts, known) = l.core.other_servers()
+    for i in 0..l.pulls.len() { l.pulls[i].retired = !hosts.contains(dir.fold(l.pulls[i].partner.host)) }
+    for p in known {
+        let at: Option<u64> = .None
+        for i in 0..l.pulls.len() { if dir.fold(l.pulls[i].partner.host) == dir.fold(p.host) { at = .Some(i) } }
+        let .Some(i) = at else {
+            l.pulls.push(Pull { partner: p.clone(), next: l.core.dit.now })
+            continue
+        }
+        if l.pulls[i].partner.address == p.address && l.pulls[i].partner.ca_pem == p.ca_pem { continue }
+        l.pulls[i].partner = p.clone()
+        l.pulls[i].by_file = false
+        l.pulls[i].next = l.core.dit.now
+    }
+}
+
+/// After a start, a role holder waits until it has heard from another server and has tried them
+/// all, so that one which knows of a new holder gets its say.
+pub fn Loop.settle(mut l: Loop) {
+    if !l.core.dit.settling { return }
+    if l.pulls.any({ p => !p.retired && !p.tried }) || !l.pulls.any({ p => !p.retired && p.heard }) { return }
+    l.core.dit.settling = false
+}
+
 pub fn Loop.adopt_partners(mut l: Loop) needs { std.sys.Fs } {
     for p in l.core.joined {
         if (try save_partner(l.home, p)).is_err() { l.core.events.push("could not save the partner ${p.host}") }
-        l.pulls.push(Pull { partner: p.clone(), next: l.core.dit.now + 5 })
+        if l.pulls.any({ x => dir.fold(x.partner.host) == dir.fold(p.host) }) { continue }
+        l.pulls.push(Pull { partner: p.clone(), file: .Some(p.clone()), next: l.core.dit.now + 5 })
     }
     l.core.joined.clear()
 }
@@ -53,7 +91,7 @@ priv const MAX_ROUNDS: u64 = 64
 
 /// Start connecting to partner number `i`. Returns false when that fails at once.
 priv fn Loop.dial(mut l: Loop, mut poller: std.sys.Poller, i: u64, errand: Option<Errand>) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let addr = std.sys.SocketAddr.parse(l.pulls[i].partner.address) catch { _ => return false }
+    let addr = std.sys.SocketAddr.parse(l.pulls[i].route().address) catch { _ => return false }
     let started = std.sys.Net.connect_start(addr) catch { _ => return false }
     let fd: std.os.Fd = match move started { .Connected { fd } => fd, .InProgress { fd } => fd }
     let slot = l.free_slot()
@@ -72,18 +110,21 @@ pub fn Loop.fetch_role(mut l: Loop, mut poller: std.sys.Poller, slot: u64, age: 
     for i in 0..l.pulls.len() {
         if dir.fold(l.pulls[i].partner.host) != dir.fold(host) { continue }
         if !l.dial(mut poller, i, .Some(Errand { role, slot, age, until_ns: std.sys.Clock.now() + ERRAND_NS })) {
-            l.settled.push((slot, age, .Some(dc.role_lost("Cannot connect to $host, which holds the ${role.name()} role"))))
+            let why = "Cannot connect to $host, which holds the ${role.name()} role"
+            let sound = (try std.sys.SocketAddr.parse(l.pulls[i].route().address)).is_ok()
+            l.settled.push((slot, age, .Some(if sound { dc.role_lost(why) } else { dc.role_kept(why) })))
         }
         return
     }
-    l.settled.push((slot, age, .Some(dc.role_lost("$host holds the ${role.name()} role, and this server does not replicate with it"))))
+    // It may well be alive, so this is no reason to seize the role.
+    l.settled.push((slot, age, .Some(dc.role_kept("$host holds the ${role.name()} role, and this server does not know how to reach it. Seize the role on a server that does"))))
 }
 
-/// Give up on errands that have taken too long.
-pub fn Loop.tend_errands(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// Give up on partners that have taken too long.
+pub fn Loop.tend_partners(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = std.sys.Clock.now()
     for i in 0..l.conns.len() {
-        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { false } } else { false }
+        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { c.kind is .Partner && now - c.last_ns > SHAKE_NS } } else { false }
         if !late { continue }
         if std.mem.replace(mut l.conns[i], .None) is .Some(c) {
             l.pull_ended(c)
@@ -95,24 +136,30 @@ pub fn Loop.tend_errands(mut l: Loop, mut poller: std.sys.Poller) needs { std.sy
 pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = l.core.dit.now
     for i in 0..l.pulls.len() {
-        if l.pulls[i].busy || l.pulls[i].next > now { continue }
+        if l.pulls[i].busy || l.pulls[i].retired || l.pulls[i].next > now { continue }
         l.pulls[i].next = now + l.interval
-        if l.dial(mut poller, i, .None) { l.pulls[i].busy = true } else { l.pulls[i].last = "cannot connect" }
+        if l.dial(mut poller, i, .None) {
+            l.pulls[i].busy = true
+        } else {
+            l.pulls[i].last = "cannot connect"
+            l.pulls[i].missed()
+        }
     }
-    l.core.pulls = l.pulls.map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}" })
+    l.core.pulls = l.pulls.filter({ p => !p.retired }).map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}" })
 }
 
 /// The TCP connection is up: start TLS.
 pub fn Loop.partner_connected(mut l: Loop, mut c: Conn) -> bool needs { std.sys.Net, std.sys.Random, std.sys.Clock } {
     let up = if c.wire.fd is .Some(fd) { (try std.sys.Net.connect_finish(fd)).is_ok() } else { false }
     if !up { return false }
-    let config = client_config(l.pulls[c.partner].partner) catch { _ => return false }
+    // It took the connection. From here on a failure does not mean that nobody is there.
+    c.step = .SigningIn
+    let config = client_config(l.pulls[c.partner].route()) catch { _ => return false }
     let r = std.sys.Random.bytes(32) catch { _ => return false }
     let seed: [u8; 32] = [0; 32]
     for i in 0u64..32 { seed[i] = r[i] }
     let .Some(fd) = std.mem.replace(mut c.wire.fd, .None) else { return false }
     put_shake(mut c.wire.shake, tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall()))
-    c.step = .SigningIn
     true
 }
 
@@ -147,7 +194,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             if c.closing { return }
             continue
         }
-        if outcome.code != 0 && !(c.step is .AskingRids) {
+        if outcome.code != 0 && !(c.step is .Telling | .AskingRids) {
             l.pulls[c.partner].last = "refused: ${outcome.text}"
             l.core.log("replication from $host refused: ${outcome.text}")
             c.closing = true
@@ -155,17 +202,26 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
         }
         match c.step {
             .SigningIn => {
-                if l.core.dit.wants_rids() {
-                    c.step = .AskingRids
-                    queue(mut c, 2, .Extended { oid: dc.OP_RIDS, value: [] })
-                } else {
-                    l.ask_changes(mut c)
+                if l.me is .Some(me) {
+                    if !l.pulls[c.partner].told {
+                        // Its copy of where this server is may be out of date, and it cannot ask.
+                        c.step = .Telling
+                        queue(mut c, 5, .Extended { oid: dc.OP_CONTACT, value: me.encode() })
+                        continue
+                    }
                 }
+                l.ask_rids(mut c)
+            }
+            .Telling => {
+                l.pulls[c.partner].told = true
+                l.ask_rids(mut c)
             }
             .AskingRids => l.ask_changes(mut c)
             .Pulling => {
                 match (try l.core.take_changes(value)) {
                     .Ok(count) => {
+                        l.pulls[c.partner].tried = true
+                        l.pulls[c.partner].heard = true
                         l.pulls[c.partner].last = "in step at ${dir.format_time(l.core.dit.now)}"
                         if count > 0 { l.core.log("replicated $count objects from $host") }
                     }
@@ -205,6 +261,12 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             _ => return
         }
     }
+}
+
+priv fn Loop.ask_rids(l: Loop, mut c: Conn) {
+    if !l.core.dit.wants_rids() { return l.ask_changes(mut c) }
+    c.step = .AskingRids
+    queue(mut c, 2, .Extended { oid: dc.OP_RIDS, value: [] })
 }
 
 pub fn Loop.ask_changes(l: Loop, mut c: Conn) {
@@ -256,13 +318,16 @@ pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
     if c.errand is .Some(e) {
         let host = l.pulls[c.partner].partner.host.clone()
         let why = "$host, which holds the ${e.role.name()} role, did not answer"
-        // Once it has signed this server in, the holder is known to be alive.
-        l.settled.push((e.slot, e.age, .Some(if c.step is .Connecting | .SigningIn { dc.role_lost(why) } else { dc.role_kept(why) })))
+        // A holder that takes the connection is alive, however slow it is.
+        l.settled.push((e.slot, e.age, .Some(if c.step is .Connecting { dc.role_lost(why) } else { dc.role_kept(why) })))
         return
     }
     // An errand that is done has nothing to do with the regular pulls.
     if c.fetched { return }
     l.pulls[c.partner].busy = false
+    l.pulls[c.partner].tried = true
+    // Not even a sign-in: the address or the certificate may be wrong.
+    if c.step is .Connecting | .SigningIn { l.pulls[c.partner].missed() }
     if !(c.step is .Done) && l.pulls[c.partner].last.starts_with("in step") { l.pulls[c.partner].last = "lost the connection" }
     if c.step is .Connecting { l.pulls[c.partner].last = "cannot connect" }
 }
