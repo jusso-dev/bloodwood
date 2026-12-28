@@ -1,0 +1,131 @@
+/// What kind of machine this is: its role in the domain (MS-DSSP), and the few registry values that
+/// administration tools read from a server before they talk to it (MS-RRP). There is no registry
+/// here. The keys below are made up for each question and cannot be changed.
+namespace dc
+
+/// Keys that can be opened, in lower case, with their numbers.
+priv const KEYS: [(str, u64); 4] = [
+    ("software\\microsoft\\windows nt\\currentversion", 2),
+    ("system\\currentcontrolset\\control\\productoptions", 3),
+    ("system\\currentcontrolset\\services\\netlogon\\parameters", 4),
+    ("system\\currentcontrolset\\services\\ntds\\parameters", 5),
+]
+
+/// A value as text, or nothing when there is none.
+priv fn registry_value(c: Core, key: u64, name: str) -> Option<str> {
+    match "$key ${dir.fold(name)}" {
+        "2 currentversion" => .Some("6.3")
+        "2 productname" => .Some("Bloodwood")
+        "3 producttype" => .Some("LanmanNT")
+        "4 sysvol" => .Some("\\\\${c.host_name()}\\SYSVOL")
+        _ => .None
+    }
+}
+
+/// DsRolerGetPrimaryDomainInformation
+pub fn RpcSession.setup(s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 fails { ndr.Bad, Stop, Status } {
+    let _ = s
+    if op != 0 { fail Stop { code: rpc.F_OP_RANGE } }
+    let level = r.u16()?
+    if level < 1 || level > 3 { fail Status { code: 87 } }
+    w.pointer(true)
+    w.u16(level)
+    w.align(4)
+    match level {
+        1 => {
+            // 5 is the primary domain controller and 4 any other one.
+            w.u16(if c.is_pdc() { 5 } else { 4 })
+            // The directory is running, and the GUID below is set.
+            w.u32(0x100_0001)
+            w.pointer(true)
+            w.pointer(true)
+            w.pointer(true)
+            if c.dit.get(c.dit.heads.domain) is .Some(o) { w.guid(o.guid) }
+            w.wide_string(c.dit.netbios_name())
+            w.wide_string(c.dit.dns_domain())
+            w.wide_string(c.dit.dns_domain())
+        }
+        // No upgrade and no other operation is under way.
+        2 => {
+            w.u32(0)
+            w.u16(0)
+        }
+        _ => w.u16(0)
+    }
+    0
+}
+
+pub fn RpcSession.registry(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    match op {
+        // OpenLocalMachine
+        2 => {
+            s.open(mut w, .Key, 1)?
+            0
+        }
+        // BaseRegCloseKey
+        5 => {
+            s.close_handle(mut r, mut w)?
+            0
+        }
+        // BaseRegOpenKey
+        15 => {
+            let h = s.handle_of(mut r, .Key)?
+            let name = r.unicode_string()?
+            let path = dir.fold(name.replace("\0", ""))
+            if h.object == 1 {
+                for k in KEYS {
+                    if k.0 != path { continue }
+                    s.open(mut w, .Key, k.1)?
+                    return 0
+                }
+            }
+            c.log("a client asked for the registry key '$path', which is not here")
+            fail Status { code: 2 }
+        }
+        // BaseRegQueryValue
+        17 => {
+            let h = s.handle_of(mut r, .Key)?
+            let name = r.unicode_string()?.replace("\0", "")
+            if r.pointer()? { let _ = r.u32()? }
+            let wants_data = r.pointer()?
+            if wants_data {
+                // Room for the data, and how much of it is sent, which is nothing.
+                let _ = r.u32()?
+                let _ = r.u32()?
+                let sent = r.u32()?.to_u64()
+                let _ = r.take(sent)?
+            }
+            let room: u64 = if r.pointer()? { r.u32()?.to_u64() } else { 0 }
+            let .Some(text) = registry_value(c, h.object, name) else {
+                c.log("a client asked for the registry value '$name' of key ${h.object}, which is not here")
+                fail Status { code: 2 }
+            }
+            let data = crypt.utf16le(text)
+            data.push_bytes([0, 0])
+            let fits = wants_data && data.len() <= room
+            // REG_SZ
+            w.pointer(true)
+            w.u32(1)
+            w.pointer(wants_data)
+            if wants_data {
+                w.u32(room.to_u32())
+                w.u32(0)
+                w.u32(if fits { data.len().to_u32() } else { 0 })
+                if fits { w.b.push_bytes(data) }
+            }
+            w.pointer(true)
+            w.u32(data.len().to_u32())
+            w.pointer(true)
+            w.u32(if fits { data.len().to_u32() } else { 0 })
+            // 234: there is more than fits.
+            if wants_data && !fits { 234 } else { 0 }
+        }
+        // BaseRegGetVersion
+        26 => {
+            let _ = s.handle_of(mut r, .Key)?
+            w.u32(6)
+            0
+        }
+        _ => fail Stop { code: rpc.F_OP_RANGE }
+    }
+}

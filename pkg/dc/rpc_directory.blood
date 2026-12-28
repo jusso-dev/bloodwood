@@ -92,7 +92,7 @@ pub fn RpcSession.crack_name(mut s: RpcSession, c: Core, offered: u32, desired: 
     if out.is_empty() { (N_NO_MAPPING, c.dit.dns_domain(), "") } else { (N_OK, c.dit.dns_domain(), out) }
 }
 
-pub fn RpcSession.directory(mut s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { std.sys.Random } fails { ndr.Bad, Stop, Status } {
+pub fn RpcSession.directory(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { Store, std.sys.Random } fails { ndr.Bad, Stop, Status } {
     match op {
         // IDL_DRSBind
         0 => {
@@ -149,6 +149,40 @@ pub fn RpcSession.directory(mut s: RpcSession, c: Core, op: u16, mut r: ndr.Read
                 if !x.1.is_empty() { w.wide_string(x.1) }
                 if !x.2.is_empty() { w.wide_string(x.2) }
             }
+            0
+        }
+        // IDL_DRSWriteSPN: a computer or an administrator registers service names.
+        13 => {
+            let _ = s.handle_of(mut r, .Directory)?
+            if r.u32()? != 1 || r.u32()? != 1 { fail Status { code: 87 } }
+            let what = r.u32()?
+            let _ = r.u32()?
+            let has_account = r.pointer()?
+            let n = r.u32()?.to_u64()
+            let has_names = r.pointer()?
+            if !has_account || what > 2 || n > 10000 { fail Status { code: 87 } }
+            let account = r.wide_string()?
+            let spns: Vec<Vec<u8>> = []
+            if has_names {
+                if r.count(4)? != n { fail Status { code: 87 } }
+                let has: Vec<bool> = []
+                for _i in 0..n { has.push(r.pointer()?) }
+                for h in has { if h { spns.push(dir.text_bytes(r.wide_string()?)) } }
+            }
+            let kind: dir.ModKind = match what { 0 => .Add, 1 => .Replace, _ => .Delete }
+            let result: u32 = 0
+            match (try c.dit.resolve(account)) {
+                .Err(_) => result = 0x2030
+                .Ok(id) => {
+                    c.dit.begin()
+                    let done = try c.dit.modify(s.viewer, id, [dir.Mod { kind, attr: "servicePrincipalName", values: spns }], dir.How { permissive: true })
+                    if done is .Err(f) { result = if f.code == dir.INSUFFICIENT_ACCESS { 5 } else { 0x2077 } }
+                    c.finish(done.is_ok()) catch { dir.Fault { .. } => result = 0x1f }
+                }
+            }
+            w.u32(1)
+            w.u32(1)
+            w.u32(result)
             0
         }
         _ => fail Stop { code: rpc.F_OP_RANGE }

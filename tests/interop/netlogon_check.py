@@ -140,6 +140,18 @@ check("a sealed call works, and the server proves itself", bytes(r["ReturnAuthen
 check("the same authenticator does not work twice", refused(lambda: nrpc.hNetrLogonGetCapabilities(s, dc + "\x00", computer + "\x00", a)))
 
 a, stored = authenticator(stored, key)
+try:
+    # This Impacket knows only the first form of the answer, so ask, and look at the bytes.
+    q = nrpc.NetrLogonGetCapabilities()
+    q["ServerName"], q["ComputerName"], q["Authenticator"], q["QueryLevel"] = dc + "\x00", computer + "\x00", a, 2
+    q["ReturnAuthenticator"]["Credential"], q["ReturnAuthenticator"]["Timestamp"] = b"\0" * 8, 0
+    s.call(q.opnum, q)
+    raw = s.recv()
+    asked = struct.unpack("<II", raw[12:20])
+except Exception as e:
+    asked = repr(e)
+check("the server repeats what the client first asked for", asked == (2, AES_FLAGS), asked)
+a, stored = authenticator(stored, key)
 q = nrpc.NetrLogonGetDomainInfo()
 q["ServerName"] = dc + "\x00"
 q["ComputerName"] = computer + "\x00"

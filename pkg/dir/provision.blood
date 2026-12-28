@@ -183,8 +183,7 @@ pub fn Dit.provision(mut d: Dit, f: NewForest) needs { std.sys.Random } fails { 
     for a in attrs { let _ = m.object(mut d, "CN=${escape_rdn(a.cn)},$schema", "attributeSchema", attribute_mods(a))? }
     let _ = m.object(mut d, "CN=Aggregate,$schema", "subSchema", [])?
     for c in classes {
-        // Classes whose objects are filed under another class, such as user under person.
-        if c.category.is_empty() { continue }
+        // Most classes file their objects under themselves. A few use another, as user does person.
         let .Some(id) = d.child_named(d.heads.schema, c.cn) else { continue }
         let .Some(cid) = d.schema.class_id(c.name) else { continue }
         if d.category_of(cid) is .Some(t) { d.fix(id, [(A_DEFAULT_OBJECT_CATEGORY, id_bytes(t))])? }
@@ -249,6 +248,13 @@ priv fn Dit.provision_config(mut d: Dit, m: Maker, f: NewForest, config: str, ba
     let _ = m.object(mut d, "CN=ForestUpdates,$config", "container", [])?
     let _ = m.object(mut d, "CN=DisplaySpecifiers,$config", "container", [])?
 
+    // Names that tools show for each class, in US English (code 409).
+    let shown = "CN=409,CN=DisplaySpecifiers,$config"
+    let _ = m.object(mut d, shown, "container", [])?
+    for x in OFFERED { let _ = m.object(mut d, "CN=${x.0}-Display,$shown", "displaySpecifier", [put("classDisplayName", x.1)])? }
+    for x in [("container", "Container"), ("domainDNS", "Domain"), ("builtinDomain", "Builtin"), ("groupPolicyContainer", "Group Policy Container"), ("foreignSecurityPrincipal", "Foreign Security Principal")] {
+        let _ = m.object(mut d, "CN=${x.0}-Display,$shown", "displaySpecifier", [put("classDisplayName", x.1)])?
+    }
     let rights = "CN=Extended-Rights,$config"
     let _ = m.object(mut d, rights, "container", [])?
     for line in f.rights.lines() {

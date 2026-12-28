@@ -688,6 +688,37 @@ priv fn Dit.change_classes(d: Dit, mut o: Obj, m: Mod) fails { Fault } {
 }
 
 /// Consequences of particular changes.
+/// Keep a computer's service names in step with its DNS name. Windows sets only the DNS name and
+/// expects its HOST names to be there afterwards.
+priv fn Dit.follow_host_name(d: Dit, before: Obj, mut o: Obj) {
+    let new = o.text(A_DNS_HOST_NAME)
+    let old = fold(before.text(A_DNS_HOST_NAME))
+    if new.is_empty() { return }
+    let short = o.text(A_SAM_ACCOUNT_NAME).replace("$$", "")
+    let names: Vec<str> = []
+    for v in o.values(A_SERVICE_PRINCIPAL_NAME) {
+        let parts = bytes_text(v).split("/")
+        // HTTP/old.name:8080 becomes HTTP/new.name:8080.
+        if parts.len() >= 2 && !old.is_empty() {
+            let host = parts[1].split(":")
+            if fold(host[0]) == old {
+                host[0] = new.clone()
+                parts[1] = std.text.join(host, ":")
+            }
+        }
+        names.push(std.text.join(parts, "/"))
+    }
+    for x in ["HOST/$short", "HOST/$new", "RestrictedKrbHost/$short", "RestrictedKrbHost/$new"] { names.push(x.clone()) }
+    let values: Vec<Vec<u8>> = []
+    let seen: Set<str> = Set.new()
+    for n in names {
+        // A name that another account holds stays with that account.
+        let taken = if d.lookup_one(A_SERVICE_PRINCIPAL_NAME, text_bytes(n)) is .Some(id) { id != o.id } else { false }
+        if !taken && seen.insert(fold(n)) { values.push(text_bytes(n)) }
+    }
+    d.set(mut o, A_SERVICE_PRINCIPAL_NAME, values)
+}
+
 priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fault } {
     let set_at = o.int(A_PWD_LAST_SET)
     if set_at != before.int(A_PWD_LAST_SET) && set_at is .Some(t) {
@@ -700,6 +731,7 @@ priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fau
         if (locked ?? 0) != 0 { fail fault(UNWILLING, 0x57, "lockoutTime can only be set to 0") }
         d.set_int(mut o, A_BAD_PWD_COUNT, 0)
     }
+    if d.is_a(o, "computer") && fold(o.text(A_DNS_HOST_NAME)) != fold(before.text(A_DNS_HOST_NAME)) { d.follow_host_name(before, mut o) }
     if o.text(A_SAM_ACCOUNT_NAME) != before.text(A_SAM_ACCOUNT_NAME) { check_sam_name(o.text(A_SAM_ACCOUNT_NAME))? }
     if d.is_a(o, "group") {
         let t = o.int(A_GROUP_TYPE) ?? 0

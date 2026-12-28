@@ -163,13 +163,19 @@ priv fn attribute_mods(a: AttrDef) -> Vec<Mod> {
     out
 }
 
+/// Classes that administration tools offer to create, with the names they show for them.
+pub const OFFERED: [(str, str); 9] = [
+    ("user", "User"), ("inetOrgPerson", "InetOrgPerson"), ("group", "Group"), ("computer", "Computer"), ("contact", "Contact"),
+    ("organizationalUnit", "Organizational Unit"), ("printQueue", "Printer"), ("volume", "Shared Folder"), ("msMQ-Custom-Recipient", "MSMQ Queue Alias"),
+]
+
 priv fn class_mods(c: ClassDef) -> Vec<Mod> {
     let out: Vec<Mod> = [
         put("lDAPDisplayName", c.name), put("adminDisplayName", c.cn),
         put("governsID", c.oid), put_bytes("schemaIDGUID", c.guid.b), put("subClassOf", c.parent),
         put("objectClassCategory", "${kind_number(c.kind)}"), put("rDNAttID", c.rdn_attr),
         put("systemOnly", if c.system_only { "TRUE" } else { "FALSE" }), put("systemFlags", "16"),
-        put("showInAdvancedViewOnly", "TRUE"), put("defaultHidingValue", "TRUE"),
+        put("showInAdvancedViewOnly", "TRUE"), put("defaultHidingValue", if OFFERED.any({ x => x.0 == c.name }) { "FALSE" } else { "TRUE" }),
     ]
     if c.default_sd.len() > 0 { out.push(put("defaultSecurityDescriptor", c.default_sd)) }
     if c.aux.len() > 0 { out.push(put_all("systemAuxiliaryClass", c.aux)) }

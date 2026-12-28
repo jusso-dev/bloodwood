@@ -447,7 +447,7 @@ priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, shar
     let doomed = false
     if share is .Pipes {
         let name = dir.fold(text.replace("\\", ""))
-        if !(name is "srvsvc" | "wkssvc" | "lsarpc" | "samr" | "netlogon" | "lsass") { return failed(smb.NAME_NOT_FOUND) }
+        if !(name is "srvsvc" | "wkssvc" | "lsarpc" | "samr" | "netlogon" | "lsass" | "winreg") { return failed(smb.NAME_NOT_FOUND) }
         pipe = .Some(RpcSession.new(name, l.viewer.clone(), l.keys.application.clone()))
     } else {
         let .Some(p) = clean_path(c, share, text) else { return failed(smb.NAME_NOT_FOUND) }

@@ -55,6 +55,9 @@ check "SAMR gives one user's password rules" bash -c "R=\$(rpc 'lookupnames ann'
 check "net rpc changes group members" bash -c "net rpc group addmem staff bob -S $S $K < /dev/null && net rpc group members staff -S $S $K < /dev/null | grep -q bob && net rpc group delmem staff bob -S $S $K < /dev/null && ! net rpc group members staff -S $S $K < /dev/null | grep -q bob"
 check "net rpc deletes groups" bash -c "net rpc group delete tempg -S $S $K < /dev/null && net rpc group addmem templ ann -S $S $K < /dev/null && net rpc group members templ -S $S $K < /dev/null | grep -q ann && net rpc group delmem templ ann -S $S $K < /dev/null && net rpc group delete templ -S $S $K < /dev/null; ! rpc enumdomgroups | grep -q tempg && ! rpc 'enumalsgroups domain' | grep -q templ"
 
+check "the server says what role it has" bash -c "rpc dsroledominfo | grep -qi 'primary domain controller\\|Machine Role = \\[5\\]'"
+check "Impacket reads what Windows needs to join and to edit policies" bash -c "kvno -q cifs/$S > /dev/null; KRB5CCNAME=/tmp/krb5cc_0 python3 $(dirname "$0")/windows_check.py $DOMAIN"
+
 check "the Netlogon secure channel is off by default" bash -c "net ads join -U 'administrator%$PASSWORD' --use-kerberos=required --option='security=ads' --option='realm=$REALM' --option='workgroup=CORP' --option='netbios name=CLIENT2' 2>&1 | grep -q 'NT_STATUS_NOT_SUPPORTED'"
 
 as ann New-Gum-Leaf-99

@@ -137,12 +137,15 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
         29 => {
             let _ = r.wide_string()?
             let computer = r.optional_string()?
-            let _ = s.authenticate(mut c, computer, mut r, mut w)?
+            let h = s.authenticate(mut c, computer, mut r, mut w)?
             r.align(4)
             let _ = r.take(12)?
             let level = r.u32()?
             if level != 1 { fail Status { code: smb.INVALID_INFO_CLASS } }
-            domain_info(c, computer, mut w)
+            // The name from before this call: a difference tells the computer to register its services.
+            let before = if c.dit.get(h.account) is .Some(o) { o.text(dir.A_DNS_HOST_NAME) } else { "" }
+            let flags = c.note_workstation(h, computer, mut r)?
+            domain_info(c, before, flags, mut w)
             0
         }
         // NetrServerPasswordSet2
@@ -221,6 +224,53 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
     }
 }
 
+/// The computer registers its own service names, rather than leaving that to this server.
+priv const CLIENT_HANDLES_SPN: u32 = 2
+
+/// Store what a computer says about itself: its DNS name and its system. Returns its flags.
+priv fn Core.note_workstation(mut c: Core, h: SecureChannel, computer: str, mut r: ndr.Reader) -> u32 needs { Store, std.sys.Random } fails { ndr.Bad, Status } {
+    let _ = r.u32()?
+    if !r.pointer()? { return CLIENT_HANDLES_SPN }
+    let policy_len = r.u32()?.to_u64()
+    let has_policy = r.pointer()?
+    // DNS name, site, and four that nothing uses.
+    let has: Vec<bool> = []
+    for _i in 0u64..6 { has.push(r.pointer()?) }
+    // System version, system name, and two more.
+    let texts: Vec<bool> = []
+    for _i in 0u64..4 { texts.push(r.string_head()?) }
+    let flags = r.u32()?
+    let _ = r.u32()?
+    let _ = r.take(8)?
+    if has_policy {
+        if r.count(1)? != policy_len { fail ndr.Bad { at: r.at } }
+        let _ = r.take(policy_len)?
+    }
+    let words: Vec<str> = []
+    for x in has { words.push(if x { r.wide_string()? } else { "" }) }
+    // The version is a binary record that happens to be sent as text.
+    let version = if texts[0] { crypt.utf16le(r.wide_string()?) } else { [] }
+    let system = if texts[1] { r.wide_string()? } else { "" }
+    let host = dir.fold(words[0])
+    let mods: Vec<dir.Mod> = []
+    // A computer may only claim its own name in this domain.
+    let own = host == "$computer.${c.dit.dns_domain()}"
+    if own { mods.push(dir.Mod { kind: .Replace, attr: "dNSHostName", values: [dir.text_bytes(host)] }) }
+    if !system.is_empty() { mods.push(dir.Mod { kind: .Replace, attr: "operatingSystem", values: [dir.text_bytes(system)] }) }
+    // OSVERSIONINFOEX: size, major, minor, build.
+    if version.len() >= 16 { mods.push(dir.Mod { kind: .Replace, attr: "operatingSystemVersion", values: [dir.text_bytes("${sec.le32(version, 4)}.${sec.le32(version, 8)} (${sec.le32(version, 12)})")] }) }
+    if own && flags & CLIENT_HANDLES_SPN == 0 {
+        for spn in ["HOST/$host", "HOST/${std.text.upper(computer)}"] { mods.push(dir.Mod { kind: .Add, attr: "servicePrincipalName", values: [dir.text_bytes(spn)] }) }
+    }
+    if mods.len() > 0 {
+        c.dit.begin()
+        let done = try c.dit.modify(dir.Viewer.system(), h.account, mods, dir.How { permissive: true })
+        if done is .Err(f) { c.log("could not update $computer: ${f.text}") }
+        c.finish(done.is_ok()) catch { dir.Fault { .. } => {} }
+    }
+    flags & CLIENT_HANDLES_SPN
+}
+
 /// A member passes on a sign-in that its user made with NTLM. This server does not do NTLM, so the
 /// answer is always a refusal, but one that says which: an unknown user, or a blocked protocol.
 priv fn RpcSession.pass_through(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { std.sys.Random } fails { ndr.Bad, Stop, Status } {
@@ -276,11 +326,9 @@ priv fn RpcSession.pass_through(mut s: RpcSession, mut c: Core, op: u16, mut r: 
 }
 
 /// NETLOGON_DOMAIN_INFO: the domain a computer belongs to and the domains it trusts.
-priv fn domain_info(c: Core, computer: str, mut w: ndr.Writer) {
+priv fn domain_info(c: Core, host: str, flags: u32, mut w: ndr.Writer) {
     let sid = c.dit.sid_realm().domain
     let names: Vec<str> = [c.dit.netbios_name(), "${c.dit.dns_domain()}.", "${c.dit.dns_domain()}."]
-    let host: str = ""
-    if c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("$computer$$")) is .Some(id) { if c.dit.get(id) is .Some(o) { host = o.text(dir.A_DNS_HOST_NAME) } }
     // Fixed part of one domain. The extension says: primary, tree root, in the forest, native.
     let extension: Vec<u8> = [0x1d, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]
     w.u32(1)
@@ -292,7 +340,8 @@ priv fn domain_info(c: Core, computer: str, mut w: ndr.Writer) {
     w.pointer(false)
     w.string_head(host)
     for _i in 0u64..3 { put_no_string(mut w) }
-    w.u32(1)
+    // Bit 1: trusts of both directions are listed. Bit 2 gives the client's own answer back.
+    w.u32(1 | flags)
     // AES128 and AES256.
     w.u32(0x18)
     w.u32(0)

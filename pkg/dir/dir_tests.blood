@@ -284,3 +284,34 @@ test "records survive a save and load, and secrets are sealed" {
         assert (try wrong.load(raw)).is_err()
     }
 }
+
+test "service names follow a computer's DNS name" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let sys = Viewer.system()
+        d.begin()
+        let id = d.add(sys, "CN=PC1,CN=Computers,DC=corp,DC=example,DC=test", [put("objectClass", "computer"), put("sAMAccountName", "PC1$$"), put("userAccountControl", "4096")], How {})?
+        d.modify(sys, id, [Mod { kind: .Replace, attr: "dNSHostName", values: [text_bytes("pc1.corp.example.test")] }], How {})?
+        d.modify(sys, id, [put("servicePrincipalName", "HTTP/pc1.corp.example.test:8080")], How {})?
+        let .Some(o) = d.get(id) else { assert false; return }
+        assert o.values(A_SERVICE_PRINCIPAL_NAME).len() == 5
+        d.modify(sys, id, [Mod { kind: .Replace, attr: "dNSHostName", values: [text_bytes("desk.corp.example.test")] }], How {})?
+        let .Some(p) = d.get(id) else { assert false; return }
+        let all: Vec<str> = p.values(A_SERVICE_PRINCIPAL_NAME).map({ v => bytes_text(v) })
+        assert all.contains("HOST/desk.corp.example.test") && all.contains("HTTP/desk.corp.example.test:8080") && all.contains("HOST/PC1") && !all.contains("HOST/pc1.corp.example.test")
+    }
+}
+
+test "every class has a default category, and tools find the classes to offer" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let offered: u64 = 0
+        for id in d.child_ids(d.heads.schema) {
+            let .Some(o) = d.get(id) else { continue }
+            if !d.is_a(o, "classSchema") { continue }
+            assert o.target(A_DEFAULT_OBJECT_CATEGORY).is_some()
+            if o.text(A_DEFAULT_HIDING_VALUE) == "FALSE" { offered += 1 }
+        }
+        assert offered == OFFERED.len()
+    }
+}
