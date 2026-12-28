@@ -45,7 +45,14 @@ check "a list view starts at an offset" t 'view 1/2/4/0 > $work/o; [ "$(names < 
 check "it starts at a value" t '[ "$(view 0/1:f | names)" = "fir gum" ] && [ "$(view 2/0:zzz | names)" = "iris jarrah" ]'
 check "it scales an offset by the count that the client believes" t 'view 0/0/50/100 | grep -q "pos=5 count=10" && view 0/0/100/100 | names | grep -qx jarrah'
 check "it runs backwards" t 'a=$(view 0/2/1/0 -sAMAccountName | names) b=$(view 0/1:f -sAMAccountName | names); echo "$a, $b"; [ "$a, $b" = "jarrah iris hazel, elm doug" ]'
-check "entries without the sort attribute are left out" t '! view 0/99/1/0 | grep -q CN=none'
+check "entries without the sort attribute are left out" t 'view 0/99/1/0 > $work/o; grep -q CN=jarrah $work/o && ! grep -q CN=none $work/o'
+check "offset 0 of 0 is the last entry" t '[ "$(view 1/5/0/0 | names)" = "iris jarrah" ]'
+# Four entries fit the window, and the client takes two.
+check "a window that is cut short says so" t 'find_all -z 2 -b "$T" -s one -E "!sss=sAMAccountName" -E "!2.16.840.1.113730.3.4.9=::$(b64 "0\\016\\002\\001\\001\\002\\001\\002\\240\\006\\002\\001\\003\\002\\001\\000")" "(objectClass=*)" sAMAccountName > $work/o 2>&1; grep -qi "size limit exceeded" $work/o && [ "$(names < $work/o)" = "birch cedar" ]'
+SOFT=$(python3 -c 'import base64
+def t(k, *v): b = b"".join(v); return bytes([k, len(b)]) + b
+print(base64.b64encode(t(48, t(48, t(4, b"1.2.840.113556.1.4.2210"), t(4, t(48, t(2, b"\3")))))).decode())'); export SOFT
+check "a soft limit ends a paged search on its last page" t 'find_all -b "$T" -s one -E "!sss=sAMAccountName" -E "!1.2.840.113556.1.4.2206=::$SOFT" -E pr=2/noprompt "(sAMAccountName=*)" sAMAccountName > $work/o 2>&1; grep -qi "size limit exceeded" $work/o && [ "$(names < $work/o)" = "alder birch cedar" ]'
 # The client will not send this by itself, so give it the bytes: no entries around offset 1 of 0.
 check "a list view without an order is refused as such" t 'find_all -b "$T" -E "!2.16.840.1.113730.3.4.9=::$(b64 "0\\016\\002\\001\\000\\002\\001\\000\\240\\006\\002\\001\\001\\002\\001\\000")" "(objectClass=*)" cn 2>&1 | grep -qi "sort control\|(60)"'
 change > /dev/null <<LDIF
@@ -58,12 +65,15 @@ LDIF
 check "a search runs over the members of a group" t 'find_all -b "CN=staff,$USERS" -s base -E "!1.2.840.113556.1.4.1504=::$(b64 "0\\010\\004\\006member")" "(sAMAccountName=*m)" sAMAccountName > $work/o; [ "$(names < $work/o | tr " " "\n" | sort | paste -sd" " -)" = "elm gum" ]'
 check "and only from base scope, over an attribute that holds names" t 'find_all -b "$USERS" -s sub -E "!1.2.840.113556.1.4.1504=::$(b64 "0\\010\\004\\006member")" "(cn=*)" cn 2>&1 | grep -qi unwilling && find_all -b "CN=staff,$USERS" -s base -E "!1.2.840.113556.1.4.1504=::$(b64 "0\\004\\004\\002cn")" "(cn=*)" cn 2>&1 | grep -qi "invalid syntax\|invalid attribute"'
 check "numbers are incremented in one step" t 'printf "dn: CN=elm,$T\nchangetype: modify\nincrement: countryCode\ncountryCode: 2\n" | change && find_all -b "CN=elm,$T" countryCode | grep -qx "countryCode: 42"'
+check "and decremented, but not past what fits" t 'step() { printf "dn: CN=elm,$T\nchangetype: modify\nincrement: $1\n$1: $2\n" | change 2>&1; }; step countryCode -2 > /dev/null; step countryCode -41 | grep -qi constraint && find_all -b "CN=elm,$T" countryCode | grep -qx "countryCode: 40" && printf "dn: CN=elm,$T\nchangetype: modify\nadd: localeID\nlocaleID: 2147483647\n" | change > /dev/null && step localeID 1 | grep -qi constraint && find_all -b "CN=elm,$T" localeID | grep -qx "localeID: 2147483647" && printf "dn: CN=elm,$T\nchangetype: modify\ndelete: localeID\n" | change > /dev/null'
 check "text and missing numbers are not" t 'printf "dn: CN=elm,$T\nchangetype: modify\nincrement: description\ndescription: 2\n" | change 2>&1 | grep -qi constraint && printf "dn: CN=elm,$T\nchangetype: modify\nincrement: localeID\nlocaleID: 2\n" | change 2>&1 | grep -qi "no such attribute"'
 check "a range past the last value is an error, or not when asked" t 'find_all -b "CN=staff,$USERS" -s base "(cn=*)" "member;range=500-*" 2>&1 | grep -qi "operations error" && find_all -b "CN=staff,$USERS" -s base -E "!1.2.840.113556.1.4.1948" "(cn=*)" "member;range=500-*" | grep -q "^dn:"'
+check "a range with the largest end there is gives every value" t 'find_all -b "CN=staff,$USERS" -s base "(cn=*)" "member;range=0-18446744073709551615" | grep -c "^member;range=0-\*: CN=" | grep -qx 3'
 check "a search can say how many entries it expects" t 'find_all -b "$T" -s one -E "!1.2.840.113556.1.4.2211=::$(b64 "0\\006\\002\\001\\001\\002\\001\\003")" "(sAMAccountName=elm)" cn > /dev/null && find_all -b "$T" -s one -E "!1.2.840.113556.1.4.2211=::$(b64 "0\\006\\002\\001\\001\\002\\001\\003")" "(cn=*)" cn 2>&1 | grep -qi constraint'
-check "an update tells its change number and server" t 'printf "dn: CN=fir,$T\nchangetype: modify\nreplace: description\ndescription: x\n" | change -e "!1.2.840.113556.1.4.2205" -v > $work/o 2>&1; grep -q "1.2.840.113556.1.4.2205" $work/o'
+check "an update tells its change number and server" t 'printf "dn: CN=fir,$T\nchangetype: modify\nreplace: description\ndescription: x\n" | change -e "!1.2.840.113556.1.4.2205" -v > $work/o 2>&1; grep -q "1.2.840.113556.1.4.2205 false MF" $work/o'
 echo Mossy-Creek-Stone-21 | build/bloodwood user password elm --home "$LAB" > /dev/null
 build/bloodwood user enable elm --home "$LAB" > /dev/null
+printf 'dn: %s\nchangetype: modify\nreplace: minPwdAge\nminPwdAge: 0\n' "$BASE" | change > /dev/null
 check "a reset can be held to the password history" t 'P=$(printf "\"Mossy-Creek-Stone-21\"" | iconv -t UTF-16LE | base64); reset() { printf "dn: CN=elm,$T\n%schangetype: modify\nreplace: unicodePwd\nunicodePwd:: $P\n" "$1" | change 2>&1; }; reset "control: 1.2.840.113556.1.4.2239 true:: $(b64 "0\\003\\002\\001\\001")
 " | grep -qi "constraint" && ! reset "" | grep -qi "constraint"'
 SID=$(build/bloodwood search '(sAMAccountName=elm)' objectSid --home "$LAB" | grep -o 'S-1-5-21-[0-9-]*'); export SID
@@ -73,7 +83,23 @@ check "a simple bind takes every form of a name" t 'for n in "CN=elm,$T" elm@cor
 check "and none of them with a wrong password" t 'for n in corp.example.test/Trees/elm "{$GUID}" "Slippery Elm" HOST/elm.corp.example.test "$SID"; do ! who "$n" wrong-one 2>/dev/null || exit 1; done'
 printf 'dn: CN=fir,%s\nchangetype: modify\nreplace: displayName\ndisplayName: Slippery Elm\n' "$T" | change > /dev/null
 check "a display name that two people have is nobody's" t '! who "Slippery Elm" Mossy-Creek-Stone-21'
-check "the global catalog answers over TLS, with the right certificate" t 'echo | $OSSL s_client -connect 127.0.0.1:$((13269 + O)) -CAfile $LAB/tls/ca.pem -verify_return_error -verify_hostname dc1.corp.example.test 2>&1 | grep -q "Verification: OK" && $OL/ldapsearch -LLL -x -H ldaps://127.0.0.1:$((13269 + O)) -D administrator@corp.example.test -w $PW -b "" "(sAMAccountName=elm)" dn | grep -q CN=elm'
+# A name that leads to a group must not leave a failed sign-in behind, which would block later changes.
+check "a bind as a group fails and leaves the group alone" t 'for n in "corp.example.test/Users/Domain Admins" "CN=Domain Admins,$USERS" corp.example.test; do ! who "$n" wrong-one 2>/dev/null || exit 1; done; printf "dn: CN=Domain Admins,$USERS\nchangetype: modify\nreplace: description\ndescription: x\n" | change && ! find_all -b "CN=Domain Admins,$USERS" "*" badPwdCount | grep -q badPwd && ! find_all -b "$BASE" -s base badPwdCount | grep -q badPwd'
+cat > "$work/owner.py" <<'PY'
+import base64, subprocess, sys
+# The owner of an object ends a descriptor that holds nothing else.
+def read(args):
+    out = subprocess.run(["bash", "-c", 'find_all "$@"', "-", *args], capture_output=True, text=True).stdout
+    return base64.b64decode(next(l for l in out.splitlines() if ":: " in l).split(":: ")[1])
+owner = read(["-b", sys.argv[1], "-s", "base", "-E", "!1.2.840.113556.1.4.801=::MAMCAQE=", "nTSecurityDescriptor"])[20:]
+sid = read(["-b", sys.argv[2], "-s", "base", "objectSid"])
+print(owner.hex(), sid.hex()); sys.exit(owner != sid)
+PY
+OWNER="control: 1.2.840.113556.1.4.2255 true:: $(python3 -c 'import base64, sys; s = sys.argv[1].encode(); print(base64.b64encode(bytes([4, len(s)]) + s).decode())' "$SID")"; export OWNER
+check "an administrator names the owner of a new object" t 'printf "dn: CN=owned,$T\n$OWNER\nchangetype: add\nobjectClass: contact\n" | change && python3 $work/owner.py "CN=owned,$T" "CN=elm,$T"'
+check "a user who adds a computer by quota does not become its owner" t 'printf "dn: $BASE\nchangetype: modify\nreplace: ms-DS-MachineAccountQuota\nms-DS-MachineAccountQuota: 1\n" | change > /dev/null; printf "dn: CN=PC1,CN=Computers,$BASE\n$OWNER\nchangetype: add\nobjectClass: computer\nsAMAccountName: PC1\$\n" | $OL/ldapmodify -x -H "ldaps://127.0.0.1:$((10636 + O))" -D elm@corp.example.test -w Mossy-Creek-Stone-21 && python3 $work/owner.py "CN=PC1,CN=Computers,$BASE" "CN=Domain Admins,$USERS"'
+check "a deleted user cannot sign in, and gives up its display name" t 'printf "dn: CN=fir,$T\nchangetype: modify\ndelete: displayName\n" | change > /dev/null; build/bloodwood feature enable recycle-bin --home $LAB && who "{$GUID}" Mossy-Creek-Stone-21 && $OL/ldapdelete -x -H "ldaps://127.0.0.1:$((10636 + O))" -D administrator@corp.example.test -w $PW "CN=elm,$T" && for n in "{$GUID}" "<GUID=$GUID>" "Slippery Elm" "$SID"; do ! who "$n" Mossy-Creek-Stone-21 2>/dev/null || { echo "$n still works"; exit 1; }; done; printf "dn: CN=fir,$T\nchangetype: modify\nreplace: displayName\ndisplayName: Slippery Elm\n" | change > /dev/null; echo Mossy-Creek-Stone-22 | build/bloodwood user password fir --home $LAB; build/bloodwood user enable fir --home $LAB; who "Slippery Elm" Mossy-Creek-Stone-22'
+check "the global catalog answers over TLS, with the right certificate" t 'echo | $OSSL s_client -connect 127.0.0.1:$((13269 + O)) -CAfile $LAB/tls/ca.pem -verify_return_error -verify_hostname dc1.corp.example.test 2>&1 | grep -q "Verification: OK" && $OL/ldapsearch -LLL -x -H ldaps://127.0.0.1:$((13269 + O)) -D administrator@corp.example.test -w $PW -b "" "(sAMAccountName=gum)" dn | grep -q CN=gum'
 check "the root DSE counts the schema when asked" t 'find_all -b "" -s base dsSchemaAttrCount dsSchemaClassCount supportedFeatures | grep -c "^dsSchema.*: [1-9][0-9]*$" | grep -qx 2 && ! find_all -b "" -s base | grep -q dsSchemaAttrCount'
 echo "$fails failed"
 exit $((fails > 0))

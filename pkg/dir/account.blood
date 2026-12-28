@@ -561,6 +561,8 @@ pub fn Dit.password_expiry(d: Dit, o: Obj) -> i64 {
 /// Checks that do not depend on the password. The lockout check comes before the password check,
 /// so a locked account gives no hint about a guess.
 pub fn Dit.sign_in_refusal(d: Dit, o: Obj, password_logon: bool) -> Option<Refusal> {
+    // With the recycle bin on, a deleted user still has its keys.
+    if o.is_deleted() || !d.is_a(o, "user") { return .Some(.NoSuchUser) }
     let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
     if uac & UAC_DISABLED != 0 { return .Some(.Disabled) }
     let ends = o.int(A_ACCOUNT_EXPIRES) ?? 0

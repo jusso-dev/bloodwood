@@ -384,12 +384,16 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             given = .Some(mine)
         }
     }
-    let sd = d.new_descriptor(v, parent_id, cls, given)
-    if by_quota { sd.owner = .Some(d.sid_realm().domain.child(512)) }
     if how.owner is .Some(s) {
         if !v.is_admin() && !v.token.has(s) { fail fault(CONSTRAINT, 0x51b, "You may only make yourself the owner") }
-        sd.owner = .Some(s.clone())
+        // Set it first, because inherited entries can be for "whoever owns this".
+        let mine = given ?? sec.Descriptor.parse(d.schema.class(cls).default_sd, d.sid_realm()) catch { _ => sec.Descriptor {} }
+        mine.owner = .Some(s.clone())
+        given = .Some(mine)
     }
+    let sd = d.new_descriptor(v, parent_id, cls, given)
+    // This holds whatever the caller asked for, or the quota would hand out full control.
+    if by_quota { sd.owner = .Some(d.sid_realm().domain.child(512)) }
     o.sd = d.intern(sd)
     d.touch(mut o)
     d.check_unique(o)?
@@ -646,6 +650,8 @@ priv fn Dit.apply(d: Dit, mut o: Obj, a: u32, ad: AttrDef, m: Mod, how: How) fai
     let have = o.values(a)
     let given: Vec<Vec<u8>> = []
     for x in m.values {
+        // What an increment adds is not itself a value of the attribute.
+        if m.kind is .Increment { break }
         let s: Vec<u8> = if m.kind is .Delete && !ad.syntax.is_name() { x.clone() } else { d.store_value(a, x)? }
         given.push(move s)
     }
@@ -655,10 +661,11 @@ priv fn Dit.apply(d: Dit, mut o: Obj, a: u32, ad: AttrDef, m: Mod, how: How) fai
         .Increment => {
             if !(ad.syntax is .Int | .Enumeration | .LargeInt) || m.values.len() != 1 { fail fault(CONSTRAINT, 0x57, "'${ad.name}' cannot be incremented like this") }
             if have.is_empty() { fail fault(NO_SUCH_ATTRIBUTE, 0x2080, "'${ad.name}' has no value to increment") }
-            let by = parse_i64(m.values[0]) ?? 0
+            let .Some(by) = parse_i64(m.values[0]) else { fail fault(INVALID_SYNTAX, 0x57, "'${ad.name}' can only be incremented by a whole number") }
             let next: Vec<Vec<u8>> = []
             for x in have {
                 let sum = (parse_i64(x) ?? 0).checked_add(by) ?? fail out_of_range(ad)
+                if !(ad.syntax is .LargeInt) && (sum < -0x8000_0000 || sum > 0x7fff_ffff) { fail out_of_range(ad) }
                 next.push(d.store_value(a, i64_bytes(sum))?)
             }
             have = move next

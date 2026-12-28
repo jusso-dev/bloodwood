@@ -31,7 +31,9 @@ pub fn Session.search(
     let most: u64 = 1000
     let limit = most
     let after: u64 = 0
-    if opts.page is .Some(p) {
+    // A list view is already a part of the result, so it is not also cut into pages.
+    let paged = opts.page.is_some() && opts.window.is_none()
+    if opts.page is .Some(p) && paged {
         if p.0 > 0 && p.0.to_u64() < limit { limit = p.0.to_u64() }
         if p.1.len() == 8 { after = dir.value_id(p.1) }
         if p.0 == 0 && p.1.len() > 0 {
@@ -73,13 +75,13 @@ pub fn Session.search(
             if opts.sort.len() > 0 { controls.push(ldap.Control { oid: "1.2.840.113556.1.4.474", value: [0x30, 3, 0x0a, 1, 0] }) }
             if opts.window.is_some() { controls.push(ldap.Control { oid: C_VLV_RESULT, value: ldap.encode_vlv_result(found.position, found.total, 0) }) }
             if opts.stats { controls.push(c.update_stats(c.dit.usn)) }
-            if opts.page.is_some() {
+            if paged {
                 let cookie: Vec<u8> = if found.next != 0 { dir.id_bytes(found.next) } else { [] }
                 controls.push(ldap.Control { oid: "1.2.840.113556.1.4.319", value: ldap.encode_paged(0, cookie) })
             } else if found.next != 0 {
                 outcome = result(dir.SIZE_LIMIT, 0x2023, "There are more entries than the size limit allows")
             }
-            if found.cut { outcome = result(dir.SIZE_LIMIT, 0x2023, "There are more entries than the hint asked for") }
+            if found.cut && found.next == 0 { outcome = result(dir.SIZE_LIMIT, 0x2023, "There are more entries than the hint asked for") }
             if opts.expected is .Some(e) {
                 let n = found.entries.len().to_i64()
                 if outcome.code == 0 && (n < e.0 || n > e.1) { outcome = result(dir.CONSTRAINT, 0x57, "The search found $n entries, which is not between ${e.0} and ${e.1}") }

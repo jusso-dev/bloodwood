@@ -379,7 +379,10 @@ priv fn read_controls(list: Vec<ldap.Control>) -> Options fails { dir.Fault } {
                 let n = ldap.decode_ints(c.value, 2) catch { _ => fail bad_control() }
                 o.expected = .Some((n[0], n[1]))
             }
-            "1.2.840.113556.1.4.2255" => o.how.owner = .Some(sec.Sid.parse(dir.bytes_text(c.value)) catch { _ => fail bad_control() })
+            "1.2.840.113556.1.4.2255" => {
+                let text = ldap.decode_octets(c.value) catch { _ => fail bad_control() }
+                o.how.owner = .Some(sec.Sid.parse(text) catch { _ => fail bad_control() })
+            }
             // There are no quotas to get past, no traces to start, and no log for the client's own id.
             "1.2.840.113556.1.4.2256" | "1.2.840.113556.1.4.2330" | "1.2.840.113556.1.4.2354" => {}
             // Lazy commit, name verification, range option and deactivated links change nothing here.
@@ -476,7 +479,10 @@ priv fn Session.simple_bind(mut s: Session, mut c: Core, name: str, password: Ve
         return result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs encryption or signing for this bind")
     }
     let text = std.text.from_utf8_slice(password) catch { _ => return sign_in_error(.BadPassword) }
-    let .Some(account) = c.bind_name(name) else {
+    let account = c.bind_name(name) ?? 0
+    // Names can also lead to groups and deleted users. A wrong password must not count against those.
+    let is_user = if c.dit.get(account) is .Some(o) { !o.is_deleted() && c.dit.is_a(o, "user") } else { false }
+    if !is_user {
         c.log("sign-in failed for '$name': no such account")
         // Spend the time a real check would, so timing does not reveal which names exist.
         let _ = try crypt.string_to_key(crypt.AES256_SHA1, text, b"none", 0)
@@ -498,11 +504,11 @@ priv fn Core.bind_name(c: Core, name: str) -> Option<u64> {
     if c.named_object(F_CANONICAL, name) is .Some(id) { return .Some(id) }
     if name.starts_with("{") && name.ends_with("}") { return if (try sec.Guid.parse(name[1..name.len() - 1].clone())).ok() is .Some(g) { c.dit.by_guid(g) } else { .None } }
     let shown = c.dit.lookup(dir.A_DISPLAY_NAME, dir.text_bytes(name))
+    shown.retain({ id => if c.dit.get(id) is .Some(o) { !o.is_deleted() } else { false } })
     if shown.len() > 0 { return if shown.len() == 1 { .Some(shown[0]) } else { .None } }
     if name.contains("/") { if c.find_service(krb.Name { kind: krb.NT_SRV_INST, parts: name.split("/") }) is .Some(id) { return .Some(id) } }
     if (try sec.Sid.parse(name)).ok() is .Some(s) {
-        let old = c.dit.lookup(dir.A_SID_HISTORY, s.b)
-        if old.len() == 1 { return .Some(old[0]) }
+        return c.dit.lookup_one(dir.A_SID_HISTORY, s.b)
     }
     .None
 }

@@ -43,6 +43,12 @@ pub fn decode_string(v: [u8]) -> str fails { Bad } {
     } catch { asn1.Bad { at } => fail Bad { at } }
 }
 
+/// A string on its own.
+pub fn decode_octets(v: [u8]) -> str fails { Bad } {
+    let r = asn1.Reader.new(v)
+    r.text(asn1.OCTETS) catch { asn1.Bad { at } => fail Bad { at } }
+}
+
 /// A sequence of whole numbers.
 pub fn decode_ints(v: [u8], n: u64) -> Vec<i64> fails { Bad } {
     let r = asn1.Reader.new(v)

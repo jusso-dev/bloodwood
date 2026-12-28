@@ -155,7 +155,7 @@ pub fn Dit.search(d: Dit, mut v: Viewer, q: Query) -> Found fails { Fault } {
             total = with
             position = d.target_of(w, q.sort, keys, with)
             let from = if position > w.before + 1 { position - 1 - w.before } else { 0 }
-            hits = hits.slice(std.num.min(from, with), std.num.min(std.num.min(position + w.after, from + q.limit), with))
+            hits = hits.slice(std.num.min(from, with), std.num.min(position + w.after, with))
         } else if q.soft_limit > 0 && keys.len() > q.soft_limit {
             let end = q.soft_limit
             while end < keys.len() && keys[end] == keys[q.soft_limit - 1] { end += 1 }
@@ -203,7 +203,7 @@ priv fn Dit.target_of(d: Dit, w: Window, sort: Vec<SortKey>, keys: Vec<Vec<u8>>,
         return total + 1
     }
     // The client's count may be out of date, so its offset is a proportion.
-    let p = if w.count == 0 { w.offset } else { total * w.offset / w.count }
+    let p = if w.count == 0 { if w.offset == 0 { total } else { w.offset } } else { total * w.offset / w.count }
     std.num.max(1, std.num.min(p, total))
 }
 
@@ -346,7 +346,7 @@ priv fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut
             fail fault(OPERATIONS_ERROR, 0x57, "'${def.name}' has $n values, so a range cannot start at ${r.0}")
         }
         let to = n
-        if r.1 is .Some(last) { to = std.num.min(n, last + 1) }
+        if r.1 is .Some(last) { if last < n { to = last + 1 } }
         to = std.num.min(to, r.0 + view.max_values)
         if to < r.0 { return }
         label.push(";range=${r.0}-")
