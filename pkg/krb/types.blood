@@ -92,6 +92,7 @@ pub const E_NAME_EXP: i32 = 1
 pub const E_C_PRINCIPAL_UNKNOWN: i32 = 6
 pub const E_S_PRINCIPAL_UNKNOWN: i32 = 7
 pub const E_PRINCIPAL_NOT_UNIQUE: i32 = 8
+pub const E_CANNOT_POSTDATE: i32 = 10
 pub const E_NEVER_VALID: i32 = 11
 pub const E_POLICY: i32 = 12
 pub const E_BADOPTION: i32 = 13

@@ -49,6 +49,7 @@ container (`roles.sh`).
 
 The `ldap` suite runs OpenLDAP's tools on the host, without a container (`ldap.sh`).
 The `changes` suite follows changes with ldap3 (`linux-changes.sh`).
+The `tickets` suite checks ticket rules with MIT Kerberos (`linux-tickets.sh`).
 The `armor` suite signs in with MIT Kerberos on a server that requires armoring
 (`linux-armor.sh`).
 

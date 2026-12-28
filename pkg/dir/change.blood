@@ -52,6 +52,10 @@ priv fn is_server_owned(attr: u32) -> bool {
     }
 }
 
+/// Attributes that clients do write, although the schema reference calls them system-only:
+/// resource-based delegation, and a computer's further names (MS-ADTS section 3.1.1.5.3.2).
+priv fn is_exempt(def: AttrDef) -> bool { def.name is "msDS-AllowedToActOnBehalfOfOtherIdentity" | "msDS-AdditionalDnsHostName" }
+
 /// Check a client's value and turn it into stored form.
 priv fn Dit.store_value(d: Dit, attr: u32, value: [u8]) -> Vec<u8> fails { Fault } {
     let def = d.schema.attr(attr)
@@ -360,7 +364,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             continue
         }
         // What defines a schema object is fixed from then on, but its creator has to supply it.
-        let fixed = ad.system_only && parent_id != d.heads.schema
+        let fixed = ad.system_only && !is_exempt(ad) && parent_id != d.heads.schema
         if (is_server_owned(a) || fixed || ad.is_constructed() || ad.is_back_link()) && !v.token.is_system {
             fail fault(CONSTRAINT, 0x209a, "Only the system sets '${ad.name}'")
         }
@@ -637,7 +641,7 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
             continue
         }
         if a == o.rdn_attr || a == A_NAME { fail fault(NOT_ON_RDN, 0x20b1, "Use a rename to change the name") }
-        if (is_server_owned(a) || ad.system_only) && !v.token.is_system {
+        if (is_server_owned(a) || (ad.system_only && !is_exempt(ad))) && !v.token.is_system {
             fail fault(CONSTRAINT, 0x209a, "Only the system sets '${ad.name}'")
         }
         if ad.is_constructed() || ad.is_back_link() { fail fault(CONSTRAINT, 0x209a, "'${ad.name}' cannot be written") }

@@ -169,6 +169,7 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     let hint: Vec<(i32, str)> = [(mine.0.etype, salt)]
 
     let uac = client.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
+    if q.options & krb.F_POSTDATED != 0 { fail deny(krb.E_CANNOT_POSTDATE) }
     let flags = krb.F_INITIAL
     let hints: Vec<krb.Typed> = [krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }]
     if q.armor is .Some(_) { hints.push(krb.Typed { kind: krb.PA_ENCRYPTED_CHALLENGE, data: [] }) }
