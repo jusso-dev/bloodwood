@@ -32,15 +32,18 @@ priv fn init(b: [u8]) -> NegInit fails { asn1.Bad } {
 }
 
 /// The inner token of a NegTokenResp from the client.
-pub fn decode_resp(b: [u8]) -> Vec<u8> fails { Bad } { resp(b) catch { _ => fail Bad { at: 0 } } }
+pub fn decode_resp(b: [u8]) -> Vec<u8> fails { Bad } { resp(b, 2) catch { _ => fail Bad { at: 0 } } }
 
-priv fn resp(b: [u8]) -> Vec<u8> fails { asn1.Bad } {
+/// The signature over the mechanism list in a NegTokenResp, or nothing when it has none.
+pub fn decode_resp_mic(b: [u8]) -> Vec<u8> fails { Bad } { resp(b, 3) catch { _ => fail Bad { at: 0 } } }
+
+priv fn resp(b: [u8], field: u8) -> Vec<u8> fails { asn1.Bad } {
     let top = asn1.Reader.new(b)
     let c = top.open(asn1.ctx(1))?
     let s = c.open(asn1.SEQ)?
     while !s.done() {
         let e = s.any()?
-        if e.tag == asn1.ctx(2) {
+        if e.tag == asn1.ctx(field) {
             let r = asn1.Reader.new(e.body)
             return r.bytes(asn1.OCTETS)?.to_vec()
         }

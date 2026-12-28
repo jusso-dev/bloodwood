@@ -401,7 +401,11 @@ priv fn sealed_password(key: [u8], mut r: ndr.Reader) -> str fails { ndr.Bad, St
     let _ = r.byte()?
     if r.count(1)? != len { fail Status { code: smb.INVALID_PARAMETER } }
     let cipher = r.take(len)?
-    let .Some(p) = open_password(key, auth, salt, cipher) else { fail Status { code: 0xc000_006a } }
+    // Over TCP the session key is the whole Kerberos key. MS-SAMR speaks of 16 bytes, and Samba
+    // uses all of them, so take either.
+    let short = open_password(key[..std.num.min(key.len(), 16)], auth, salt, cipher)
+    let opened = if short.is_some() || key.len() <= 16 { short } else { open_password(key, auth, salt, cipher) }
+    let .Some(p) = opened else { fail Status { code: 0xc000_006a } }
     if p.len() < 2 { fail Status { code: 0xc000_006a } }
     let n = sec.le16(p, 0).to_u64()
     if n + 2 > p.len() || n % 2 != 0 { fail Status { code: 0xc000_006a } }

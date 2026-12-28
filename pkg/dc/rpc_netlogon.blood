@@ -32,7 +32,7 @@ priv fn RpcSession.authenticate(mut s: RpcSession, mut c: Core, computer: str, m
     r.align(4)
     let credential = r.take(8)?
     let timestamp = r.u32()?
-    let .Some(g) = s.guard else { fail bad }
+    let .Some(.Channel(g)) = s.shield else { fail bad }
     let name = dir.fold(computer)
     if g.computer != name { fail bad }
     let .Some(h) = c.channels.get_cloned(name) else { fail bad }

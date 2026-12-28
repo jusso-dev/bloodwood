@@ -1,0 +1,111 @@
+/// The endpoint mapper: which TCP port an interface listens on (C706 appendix O).
+namespace dc
+
+/// The interfaces that can be reached over TCP, as GUID text and version.
+priv const TCP_INTERFACES: [(str, u16); 3] = [
+    ("12345778-1234-abcd-ef00-0123456789ab", 0), ("12345778-1234-abcd-ef00-0123456789ac", 1), ("12345678-1234-abcd-ef00-01234567cffb", 1),
+]
+
+priv const NOT_REGISTERED: u32 = 0x16c9_a0d6
+
+/// A protocol tower for an interface on this server's RPC port.
+priv fn tower(c: Core, interface: [u8], version: u16) -> Vec<u8> {
+    let b: Vec<u8> = [5, 0, 19, 0, 0x0d]
+    b.push_bytes(interface)
+    b.push_u16_le(version)
+    b.push_bytes([2, 0, 0, 0, 19, 0, 0x0d])
+    b.push_bytes(rpc.NDR32[..18])
+    b.push_bytes([2, 0, 0, 0])
+    // Connection-oriented RPC, then the TCP port and the address, both most significant byte first.
+    b.push_bytes([1, 0, 0x0b, 2, 0, 0, 0, 1, 0, 0x07, 2, 0])
+    b.push_u16_be(c.config.rpc_port)
+    b.push_bytes([1, 0, 0x09, 4, 0])
+    b.push_bytes(c.config.addresses[0])
+    b
+}
+
+priv fn put_tower(mut w: ndr.Writer, t: Vec<u8>) {
+    w.u32(t.len().to_u32())
+    w.u32(t.len().to_u32())
+    w.b.push_bytes(t)
+}
+
+pub fn RpcSession.mapper(s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 fails { ndr.Bad, Stop, Status } {
+    let _ = s
+    match op {
+        // ept_lookup: every interface at once.
+        2 => {
+            let _ = r.u32()?
+            if r.pointer()? { let _ = r.guid()? }
+            if r.pointer()? { let _ = r.take(20)? }
+            let _ = r.u32()?
+            r.align(4)
+            let again = false
+            for b in r.take(20)? { if b != 0 { again = true } }
+            for _i in 0u64..5 { w.u32(0) }
+            let n: u32 = if again { 0 } else { TCP_INTERFACES.len().to_u32() }
+            w.u32(n)
+            w.u32(n)
+            w.u32(0)
+            w.u32(n)
+            if n == 0 { return NOT_REGISTERED }
+            for _x in TCP_INTERFACES {
+                w.b.push_bytes([0u8; 16])
+                w.pointer(true)
+                // An empty note.
+                w.u32(0)
+                w.u32(1)
+                w.b.push(0)
+                w.align(4)
+            }
+            for x in TCP_INTERFACES {
+                w.align(4)
+                put_tower(mut w, tower(c, dir.guid_of(x.0).b, x.1))
+            }
+            w.align(4)
+            0
+        }
+        // ept_map: the port of one interface.
+        3 => {
+            if r.pointer()? { let _ = r.guid()? }
+            let found: Option<(sec.Guid, u16)> = .None
+            if r.pointer()? {
+                let n = r.count(1)?
+                let _ = r.u32()?
+                let t = r.take(n)?
+                // The first floor names the interface.
+                if t.len() < 25 || t[4] != 0x0d { fail Status { code: NOT_REGISTERED } }
+                let g = sec.Guid.from_bytes(t.view_of()[5..21]) catch { _ => fail Status { code: NOT_REGISTERED } }
+                for x in TCP_INTERFACES { if dir.guid_of(x.0) == g && x.1 == sec.le16(t, 21) { found = .Some((g, x.1)) } }
+            }
+            for _i in 0u64..5 { w.u32(0) }
+            let n: u32 = if found.is_some() { 1 } else { 0 }
+            w.u32(n)
+            // A list with room for one tower.
+            w.u32(1)
+            w.u32(0)
+            w.u32(n)
+            let .Some(f) = found else { return NOT_REGISTERED }
+            w.pointer(true)
+            put_tower(mut w, tower(c, f.0.b, f.1))
+            w.align(4)
+            0
+        }
+        // ept_lookup_handle_free
+        4 => {
+            for _i in 0u64..5 { w.u32(0) }
+            0
+        }
+        _ => fail Stop { code: rpc.F_OP_RANGE }
+    }
+}
+
+/// Calls that a client may make over TCP before it signs in: finding a port or a domain controller,
+/// and the two that set up a secure channel, which prove the caller themselves.
+pub fn is_open_call(i: Interface, op: u16) -> bool {
+    match i {
+        .Mapper => true
+        .Netlogon => op is 4 | 20 | 26 | 27 | 28 | 34
+        _ => false
+    }
+}

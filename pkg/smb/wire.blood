@@ -41,6 +41,7 @@ pub const END_OF_FILE: u32 = 0xc000_0011
 pub const MORE_PROCESSING: u32 = 0xc000_0016
 pub const ACCESS_DENIED: u32 = 0xc000_0022
 pub const NAME_NOT_FOUND: u32 = 0xc000_0034
+pub const PATH_NOT_FOUND: u32 = 0xc000_003a
 pub const NAME_COLLISION: u32 = 0xc000_0035
 pub const LOGON_FAILURE: u32 = 0xc000_006d
 pub const INSUFFICIENT_RESOURCES: u32 = 0xc000_009a

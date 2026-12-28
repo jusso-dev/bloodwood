@@ -114,6 +114,8 @@ pub fn make_policy_folders(home: str, c: dc.Core) needs { std.sys.Fs } {
     let .Some(policies) = c.dit.child_named(system, "Policies") else { return }
     for id in c.dit.child_ids(policies) {
         let .Some(o) = c.dit.get(id) else { continue }
+        // A policy editor makes the folder itself, and fills in the path afterwards.
+        if !o.has(dir.A_GPC_FILE_SYS_PATH) { continue }
         // The name becomes a folder name, so it must be a GUID in braces.
         let name = o.rdn.clone()
         if name.len() != 38 || !name.starts_with("{") || (try sec.Guid.parse(name[1..37].clone())).is_err() { continue }

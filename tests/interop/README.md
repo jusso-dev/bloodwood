@@ -11,6 +11,8 @@ settings, and no real domain is involved.
 | `linux-join.sh` | Container | `adcli`, SSSD, PAM, `nsupdate`, Samba `net` |
 | `linux-kerberos.sh` | Container | MIT `kinit` and `kvno`, Samba, Impacket |
 | `linux-smb.sh` | Container | Samba `smbclient`, `rpcclient` and `net rpc`, Impacket |
+| `linux-rpc.sh` | Container | Samba `rpcclient` and Impacket over TCP |
+| `linux-policy.sh` | Container | `samba-tool gpo`, `samba-gpupdate`, `smbclient` |
 | `linux-winbind.sh` | Container | Samba `net ads join` and winbind, Impacket |
 
 ```sh
@@ -31,7 +33,11 @@ default, `192.168.5.2`, is the host's loopback under Colima and Lima. Forwarders
 inside the container put the server on the standard ports, because clients such
 as SSSD expect them there.
 
-`linux-winbind.sh` needs a switch that is off by default. Start its lab with
+`all.sh` runs every script, each against its own lab, with the container ones side by
+side. `LAB_OFFSET` moves a lab's ports up to make that possible, and
+`BLOODWOOD_OFFSET` tells the container. Name suites to run only those.
+
+`linux-winbind.sh` and `linux-policy.sh` need a switch that is off by default. Start their labs with
 `LAB_SETTINGS=allow_netlogon=true tests/interop/lab.sh start DIR`.
 
 Each run of `linux-join.sh`, `linux-kerberos.sh` or `linux-winbind.sh` joins a

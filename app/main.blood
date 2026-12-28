@@ -4,7 +4,7 @@ namespace bloodwood
 const USAGE: str = r"Bloodwood: a lab directory server compatible with Active Directory clients.
 
 Set up and run:
-  init --domain corp.example.test [--netbios CORP] [--host dc1] [--site NAME]
+  init --domain corp.example.test [--netbios CORP] [--host dc1] [--site NAME] [--port-offset 1000]
        Create a forest. The administrator password comes from standard input.
   serve                          Run the server until it is interrupted.
   join --server HOST --address IP:PORT --ca FILE --host dc2 [--port-offset 1000] [--user NAME]
@@ -143,6 +143,8 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
     let rights = read_share("$share/rights.tsv")?
     let password = read_password()?
     let host = dir.fold(a.option("host") ?? "dc1")
+    let settings = template_with(dir.parse_i64(dir.text_bytes(a.option("port-offset") ?? "0")) ?? 0)
+    let s = read_settings(settings)?
     let now = std.sys.Clock.wall()
     make_home(home)?
     let key = record_key(home)?
@@ -156,15 +158,14 @@ priv fn init(a: Args, home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Random
         d.begin()
         d.provision(dir.NewForest { dns: dns_name.clone(), netbios: std.text.upper(a.option("netbios") ?? labels[0].clone()), host: host.clone(),
             site: a.option("site") ?? "Default-First-Site-Name", admin_password: password, machine_password: machine, rights })?
-        let c = dc.Core.new(move d, read_settings(TEMPLATE)?.config())
+        let c = dc.Core.new(move d, s.config())
         c.setup_dns()?
         c
     } catch {
         dir.Fault { text, .. } => fail failure(text)
-        Failure { text } => fail Failure { text }
     }
     make_certificates(home, "$host.$dns_name", now)?
-    write_settings(home, TEMPLATE)?
+    write_settings(home, settings)?
     save_new(home, mut core)?
     say("Created the forest $dns_name with ${core.dit.count()} objects in $home")
     say("Start it with: bloodwood serve --home $home")

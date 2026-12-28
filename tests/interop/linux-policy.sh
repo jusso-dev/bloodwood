@@ -1,0 +1,67 @@
+#!/bin/bash
+# Runs inside the client container. Samba's policy editor makes, fills and checks policies, and a
+# member applies one. The lab needs LAB_SETTINGS=allow_netlogon=true.
+. "$(dirname "$0")/linux-common.sh"
+S=dc1.$DOMAIN
+printf '[global]\nrealm=%s\nworkgroup=CORP\nsecurity=ads\nnetbios name=CLIENT1\nkerberos method=secrets and keytab\n' "$REALM" > /etc/samba/smb.conf
+A="-H ldap://$S --use-kerberos=required -U administrator%$PASSWORD"
+K=--use-kerberos=required
+gpo() { timeout 60 samba-tool gpo "$@" $A 2>&1; }
+smb() { smbclient "//$S/sysvol" $K -c "$1" < /dev/null 2>&1; }
+export -f gpo smb
+export A S K DOMAIN
+P="$DOMAIN\\Policies"; export P
+
+as administrator "$PASSWORD"
+check "samba-tool lists the two default policies" bash -c "gpo listall | tee /tmp/l | grep -q 'Default Domain Policy' && grep -q 'Default Domain Controllers Policy' /tmp/l"
+check "samba-tool creates a policy with its files" bash -c "gpo create 'Desk rules' | tee /tmp/c; grep -q '^GPO .Desk rules. created' /tmp/c"
+ID=$(grep -o '{[0-9A-F-]*}' /tmp/c | head -1); export ID
+check "folder permissions match every policy (gpo aclcheck)" bash -c "gpo aclcheck > /tmp/a; ! grep ERROR /tmp/a"
+check "samba-tool edits a policy: message of the day" bash -c "gpo manage motd set \$ID 'Snowgum says hello' && gpo manage motd list \$ID | grep -q 'Snowgum says hello'"
+check "samba-tool edits a policy: password settings" bash -c "gpo manage security set \$ID MinimumPasswordAge 2 && gpo manage security list \$ID | grep -q 'MinimumPasswordAge = 2'"
+check "samba-tool downloads a policy" bash -c "mkdir -p /tmp/f && gpo fetch \$ID --tmpdir /tmp/f && find /tmp/f -name GPT.INI | grep -q ."
+check "the version file matches the directory" bash -c "gpo show \$ID | grep -q '^version *: 0' && smb \"cd $DOMAIN; cd Policies; cd \$ID; get GPT.INI /tmp/gpt\" && grep -q 'Version=0' /tmp/gpt"
+check "a policy can be linked and unlinked" bash -c "gpo setlink DC=corp,DC=example,DC=test \$ID && gpo getlink DC=corp,DC=example,DC=test | grep -q 'Desk rules'"
+
+as ann New-Gum-Leaf-99
+check "an ordinary user reads the policy" bash -c "smb \"cd \\\"$P\\\"; cd \$ID; get GPT.INI /tmp/g2\" && cmp /tmp/gpt /tmp/g2"
+check "an ordinary user cannot change it" bash -c "echo x > /tmp/x; smb \"cd \\\"$P\\\"; cd \$ID; put /tmp/x GPT.INI\" | grep -q ACCESS_DENIED && smb \"cd \\\"$P\\\"; mkdir mine\" | grep -q ACCESS_DENIED"
+
+as administrator "$PASSWORD"
+check "the machine joins" bash -c "net ads join -U 'administrator%$PASSWORD' $K"
+check "a member applies the policy with samba-gpupdate" bash -c "printf 'apply group policies = yes\n' >> /etc/samba/smb.conf; kinit -k 'CLIENT1\$' && timeout 90 samba-gpupdate --force --target=Computer -P -d1; grep -q 'Snowgum says hello' /etc/motd"
+
+# Security filtering: take Authenticated Users off the policy object and give ann full control.
+as administrator "$PASSWORD"
+DN="CN=$ID,CN=Policies,CN=System,DC=corp,DC=example,DC=test"; export DN
+python3 - "$DN" "$PASSWORD" <<'PY'
+import sys
+from samba.auth import system_session
+from samba.credentials import Credentials, MUST_USE_KERBEROS
+from samba.dcerpc import security
+from samba.ndr import ndr_pack, ndr_unpack
+from samba.param import LoadParm
+from samba.samdb import SamDB
+import ldb
+lp = LoadParm(); lp.load_default()
+c = Credentials(); c.guess(lp); c.set_username("administrator"); c.set_password(sys.argv[2]); c.set_kerberos_state(MUST_USE_KERBEROS)
+db = SamDB(url="ldap://dc1.corp.example.test", credentials=c, lp=lp)
+old = db.search(sys.argv[1], ldb.SCOPE_BASE, attrs=["nTSecurityDescriptor"], controls=["sd_flags:1:4"])[0]
+sd = ndr_unpack(security.descriptor, old["nTSecurityDescriptor"][0])
+ann = ndr_unpack(security.dom_sid, db.search("DC=corp,DC=example,DC=test", expression="(sAMAccountName=ann)", attrs=["objectSid"])[0]["objectSid"][0])
+sd.dacl_del(security.dom_sid("S-1-5-11"))
+a = security.ace(); a.type = 0; a.flags = 2; a.access_mask = 0x000f00ff; a.trustee = ann
+sd.dacl_add(a)
+m = ldb.Message(ldb.Dn(db, sys.argv[1])); m["sd"] = ldb.MessageElement(ndr_pack(sd), ldb.FLAG_MOD_REPLACE, "nTSecurityDescriptor")
+db.modify(m, controls=["sd_flags:1:4"])
+PY
+check "folder permissions follow a change to the policy object" bash -c "gpo aclcheck > /tmp/a; ! grep ERROR /tmp/a"
+as bob Blue-Gum-Leaf-88
+check "a user the policy no longer covers cannot read its files" bash -c "smb \"cd \\\"$P\\\"; cd \$ID; get GPT.INI /tmp/g3\" | grep -q ACCESS_DENIED; [ ! -s /tmp/g3 ]"
+as ann New-Gum-Leaf-99
+check "a user the policy was delegated to can edit its files" bash -c "smb \"cd \\\"$P\\\"; cd \$ID; put /tmp/x note.txt; ls\" | grep -q note.txt"
+check "delegation of one policy does not reach another" bash -c "smb \"cd \\\"$P\\\"; cd {31B2F340-016D-11D2-945F-00C04FB984F9}; put /tmp/x note.txt\" | grep -q ACCESS_DENIED"
+as administrator "$PASSWORD"
+check "stricter permissions than the policy has are refused" bash -c "smb \"cd \\\"$P\\\"; ls\" > /dev/null; smbcacls //$S/sysvol \"$P\\\\\$ID\" $K -D 'ACL:CORP\\ann:ALLOWED/OI|CI/FULL' < /dev/null 2>&1 | grep -qiE 'denied|error'"
+check "samba-tool deletes the policy" bash -c "gpo del \$ID && ! gpo listall | grep -q 'Desk rules'"
+finish

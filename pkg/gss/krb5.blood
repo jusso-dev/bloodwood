@@ -153,3 +153,67 @@ pub fn Context.check_mic(mut c: Context, data: [u8], token: [u8]) fails { Bad, c
     crypt.verify_checksum(c.key, if c.is_acceptor { 25 } else { ACCEPTOR_SIGN }, body, token[16..])?
     c.recv_seq = seq + 1
 }
+
+/// Bytes of padding that sealing for RPC adds inside the encryption.
+priv const DCE_PAD: u64 = 16
+
+/// Seal a message in place for DCE/RPC (MS-KILE section 3.4.5.4.1): the data keeps its length, and
+/// everything else goes in the token, turned so that the confounder comes last.
+pub fn Context.seal_dce(mut c: Context, data: [u8], confounder: [u8]) -> (Vec<u8>, Vec<u8>) fails { crypt.CryptError } {
+    let seq = c.send_seq
+    c.send_seq += 1
+    let flags: u8 = 2 | (if c.is_acceptor { 1 } else { 0 }) | (if c.acceptor_key { 4 } else { 0 })
+    let body = data.to_vec()
+    for _i in 0..DCE_PAD { body.push(0) }
+    body.push_bytes(header(flags, DCE_PAD.to_u16(), 0, seq))
+    let all = crypt.encrypt(c.key, if c.is_acceptor { ACCEPTOR_SEAL } else { INITIATOR_SEAL }, confounder, body)?
+    let conf = crypt.confounder_len(c.key.etype)
+    let cut = conf + data.len()
+    // The rotation leaves out the padding, as Windows does.
+    let token = header(flags, DCE_PAD.to_u16(), (all.len() - cut - DCE_PAD).to_u16(), seq)
+    token.push_bytes(all.view_of()[cut..])
+    token.push_bytes(all.view_of()[..conf])
+    (all.slice(conf, cut), token)
+}
+
+/// Undo [[Context.seal_dce]] on a message from the other side.
+pub fn Context.open_dce(mut c: Context, data: [u8], token: [u8]) -> Vec<u8> fails { Bad, crypt.CryptError } {
+    let conf = crypt.confounder_len(c.key.etype)
+    if token.len() < 32 + conf || token[0] != 5 || token[1] != 4 || token[3] != 0xff { fail Bad { at: 0 } }
+    let flags = token[2]
+    if (flags & 1 != 0) == c.is_acceptor || (flags & 4 != 0) != c.acceptor_key || flags & 2 == 0 { fail Bad { at: 2 } }
+    let ec = (token[4].to_u64() << 8) | token[5].to_u64()
+    let seq: u64 = 0
+    for i in 8u64..16 { seq = (seq << 8) | token[i].to_u64() }
+    if seq != c.recv_seq { fail Bad { at: 8 } }
+    let end = token.len() - conf
+    let all = token[end..].to_vec()
+    all.push_bytes(data)
+    all.push_bytes(token[16..end])
+    let plain = crypt.decrypt(c.key, if c.is_acceptor { INITIATOR_SEAL } else { ACCEPTOR_SEAL }, all)?
+    if plain.len() != data.len() + ec + 16 { fail Bad { at: 16 } }
+    if !std.crypto.ct_eq(plain.view_of()[plain.len() - 16..], header(flags, ec.to_u16(), 0, seq)) { fail Bad { at: 16 } }
+    c.recv_seq += 1
+    plain.slice(0, data.len())
+}
+
+test "RPC sealing opens on the other side, once, unchanged" {
+    for etype in [17i32, 18, 19, 20] {
+        let key = crypt.Key { etype, bytes: Vec.filled(crypt.key_len(etype)?, 7) }
+        let a = Context { key: key.clone(), acceptor_key: false, is_acceptor: false, send_seq: 5, recv_seq: 9 }
+        let b = Context { key, acceptor_key: false, is_acceptor: true, send_seq: 9, recv_seq: 5 }
+        for n in [0u64, 1, 15, 16, 17, 4000] {
+            let data: Vec<u8> = Vec.filled(n, 3)
+            let s = a.seal_dce(data, [1; 16])?
+            assert s.0.len() == n
+            let bad = s.1.clone()
+            bad[20] = bad[20] ^ 1
+            let other = b.clone()
+            let changed: Option<Vec<u8>> = try other.open_dce(s.0, bad)
+            assert changed is .None
+            assert b.open_dce(s.0, s.1)? == data
+            let again: Option<Vec<u8>> = try b.open_dce(s.0, s.1)
+            assert again is .None
+        }
+    }
+}

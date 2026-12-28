@@ -2,7 +2,7 @@
 namespace bloodwood
 
 @derive(Copy, Eq)
-pub enum Kind { Ldap, Ldaps, Catalog, Local, Kerberos, Kpasswd, Dns, Smb, Partner }
+pub enum Kind { Ldap, Ldaps, Catalog, Local, Kerberos, Kpasswd, Dns, Smb, Rpc, Partner }
 
 /// A connection's transport. Exactly one of the three is set.
 pub struct Wire {
@@ -16,6 +16,7 @@ pub struct Conn {
     wire: Wire
     session: Option<dc.Session>
     smb: Option<dc.SmbSession> = .None
+    rpc: Option<dc.RpcSession> = .None
     /// Bytes of a length-prefixed message that is not complete yet.
     rx: Vec<u8> = []
     tx: std.bytes.Bytes
@@ -100,7 +101,7 @@ priv fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fai
 
 /// Open every socket and start watching it. The caller closes `l` if this fails.
 priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_path: str) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll } fails { Failure } {
-    let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port)]
+    let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port), (.Rpc, s.mapper_port), (.Rpc, s.rpc_port)]
     for t in tcp { l.listeners.push(Listener { kind: t.0, fd: listen_on(s.listen, t.1)? }) }
     let udp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port)]
     for t in udp { l.datagrams.push(Datagram { kind: t.0, fd: datagram_on(s.listen, t.1)? }) }
@@ -134,7 +135,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     if std.sys.Signals.poll_fd(signals) is .Some(fd) {
         let _ = try std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: T_SIGNAL }, std.sys.Interest.of(.Readable))
     }
-    std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port}, SMB ${s.smb_port})")
+    std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port}, SMB ${s.smb_port}, RPC ${s.rpc_port})")
 
     let events: Vec<std.sys.PollEvent> = []
     let next_chore: i64 = 0
@@ -241,7 +242,8 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
             _ => .None
         }
         let smb: Option<dc.SmbSession> = if kind is .Smb { .Some(dc.SmbSession.new()) } else { .None }
-        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
+        let rpc: Option<dc.RpcSession> = if kind is .Rpc { .Some(dc.RpcSession.over_tcp(l.core)) } else { .None }
+        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
     }
 }
 
@@ -425,6 +427,12 @@ priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.s
     if std.mem.replace(mut c.smb, .None) is .Some(x) {
         if !x.feed(mut l.core, l.data, mut out) { c.closing = true }
         c.smb = .Some(x)
+        c.tx.push_bytes(out)
+        return
+    }
+    if std.mem.replace(mut c.rpc, .None) is .Some(x) {
+        if !x.feed(mut l.core, l.data, mut out) { c.closing = true }
+        c.rpc = .Some(x)
         c.tx.push_bytes(out)
         return
     }

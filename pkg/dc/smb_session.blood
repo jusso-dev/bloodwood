@@ -1,7 +1,7 @@
 /// One SMB connection: bytes in, bytes out (MS-SMB2).
 ///
 /// It serves two folders, SYSVOL and NETLOGON, and the named pipes that carry RPC. Everyone who can
-/// sign in may read the folders. Only administrators may change them.
+/// sign in may read the folders, unless a policy says otherwise. See `share_access.blood`.
 /// Every session signs in with Kerberos, and every message after that must be signed. SMB 1 is
 /// used only to recognise a client that starts with it and wants to move to SMB 2.
 namespace dc
@@ -53,7 +53,8 @@ priv struct Open {
     path: str
     info: FileInfo
     share: Share
-    writable: bool = false
+    /// The file rights this open was given.
+    rights: u32 = 0
     delete_on_close: bool = false
     pipe: Option<RpcSession>
     /// Directory listings: what is left to send, once a scan has started.
@@ -374,7 +375,7 @@ priv fn SmbSession.command(mut s: SmbSession, mut c: Core, h: smb.Header, m: Vec
         smb.FLUSH => Reply { status: smb.OK, body: [4, 0, 0, 0] }
         smb.READ => s.read(m, i)
         smb.WRITE => s.write(mut c, m, i)
-        smb.SET_INFO => s.set_info(c, m, i)
+        smb.SET_INFO => s.set_info(c, m, i, l)
         smb.QUERY_DIRECTORY => s.query_directory(m, i)
         smb.QUERY_INFO => s.query_info(c, m, i, l)
         _ => failed(smb.NOT_SUPPORTED)
@@ -411,7 +412,7 @@ priv fn SmbSession.tree_connect(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon
     // No client-side caching.
     b.push_u32_le(0x30)
     b.push_u32_le(0)
-    b.push_u32_le(if share is .Pipes || (l.viewer.is_admin() && c.is_pdc()) { 0x1f_01ff } else { 0x12_00a9 })
+    b.push_u32_le(if share is .Pipes || c.is_pdc() { 0x1f_01ff } else { 0x12_00a9 })
     Reply { status: smb.OK, body: b }
 }
 
@@ -427,8 +428,10 @@ priv fn clean_path(c: Core, share: Share, text: str) -> Option<str> {
     .Some(std.text.join(out, "/"))
 }
 
-/// Change, append, delete, or change permissions or owner.
-priv const WRITE_RIGHTS: u64 = 0x2 | 0x4 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000
+priv fn parent_path(p: str) -> str {
+    let parts = p.split("/")
+    std.text.join(parts.slice(0, parts.len() - 1), "/")
+}
 
 priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, share: Share, mut chain: Chain) -> Reply needs { Files } {
     let .Some(raw) = part(m, u16s(m, 108), u16s(m, 110)) else { return failed(smb.INVALID_PARAMETER) }
@@ -439,7 +442,7 @@ priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, shar
     let pipe: Option<RpcSession> = .None
     let path: str = ""
     let action: u32 = 1
-    let writable = false
+    let rights: u32 = 0
     let doomed = false
     if share is .Pipes {
         let name = dir.fold(text.replace("\\", ""))
@@ -451,32 +454,39 @@ priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, shar
         let disposition = u32s(m, 100)
         let options = u32s(m, 104)
         if disposition > 5 { return failed(smb.INVALID_PARAMETER) }
-        // Changes made anywhere but on the PDC emulator would be lost to the next copy from it.
-        let admin = l.viewer.is_admin() && c.is_pdc()
+        let doom = options & 0x1000 != 0
+        let want = map_file_generic(access.to_u32())
+        if doom { want = want | sec.DELETE }
         let at = Files.stat(p)
         if at is .Some(f) {
             if disposition == 2 { return failed(smb.NAME_COLLISION) }
             if options & 1 != 0 && !f.is_dir { return failed(smb.NOT_A_DIRECTORY) }
             if options & 0x40 != 0 && f.is_dir { return failed(smb.FILE_IS_A_DIRECTORY) }
             let replace = disposition is 0 | 4 | 5
-            if (access & WRITE_RIGHTS != 0 || replace || options & 0x1000 != 0) && !admin { return failed(smb.ACCESS_DENIED) }
+            if replace { want = want | FILE_ADD_FILE }
+            rights = c.share_rights(l.viewer, p, 0x1f_01ff)
+            // Bit 25 asks for whatever the caller is allowed, and bit 24 for auditing, which no one gets.
+            if want & 0x01ff_ffff & ~rights != 0 || rights == 0 { return failed(smb.ACCESS_DENIED) }
+            if access & 0x200_0000 == 0 { rights = rights & want }
             if replace && (f.is_dir || !Files.resize(p, 0)) { return failed(smb.ACCESS_DENIED) }
             action = if replace { 3 } else { 1 }
         } else {
+            let has_parent = if Files.stat(parent_path(p)) is .Some(f) { f.is_dir } else { false }
+            if !has_parent { return failed(smb.PATH_NOT_FOUND) }
             if disposition is 1 | 4 { return failed(smb.NAME_NOT_FOUND) }
-            if !admin || !Files.make(p, options & 1 != 0) { return failed(smb.ACCESS_DENIED) }
+            let need = if options & 1 != 0 { FILE_ADD_FOLDER } else { FILE_ADD_FILE }
+            if c.share_rights(l.viewer, parent_path(p), need) != need || !Files.make(p, options & 1 != 0) { return failed(smb.ACCESS_DENIED) }
+            // Whoever makes a file may finish writing it.
+            rights = if access & 0x200_0000 != 0 { 0x1f_01ff } else { want }
             action = 2
         }
         let .Some(now) = Files.stat(p) else { return failed(smb.NAME_NOT_FOUND) }
         info = now
         path = p
-        writable = admin && access & WRITE_RIGHTS != 0
-        doomed = options & 0x1000 != 0
-        // "Whatever I am allowed" is not a request to write.
-        if admin && access & 0x200_0000 != 0 { writable = true }
+        doomed = doom
     }
     s.next += 1
-    s.opens.push(Open { id, session: l.id, path, info: info.clone(), share, writable, delete_on_close: doomed, pipe, listing: .None })
+    s.opens.push(Open { id, session: l.id, path, info: info.clone(), share, rights, delete_on_close: doomed, pipe, listing: .None })
     chain.file = id
     let b: Vec<u8> = []
     b.push_u16_le(89)
@@ -515,6 +525,7 @@ priv fn SmbSession.read(mut s: SmbSession, m: Vec<u8>, i: u64) -> Reply needs { 
         if n < have { status = smb.BUFFER_OVERFLOW }
     } else {
         if s.opens[i].info.is_dir { return failed(smb.FILE_IS_A_DIRECTORY) }
+        if s.opens[i].rights & 0x21 == 0 { return failed(smb.ACCESS_DENIED) }
         let .Some(got) = Files.read(s.opens[i].path, smb.le64(m, 72), len) else { return failed(smb.ACCESS_DENIED) }
         if got.is_empty() && len > 0 { return failed(smb.END_OF_FILE) }
         data = got
@@ -547,7 +558,7 @@ priv fn SmbSession.write(mut s: SmbSession, mut c: Core, m: Vec<u8>, i: u64) -> 
         if !s.pipe_in(mut c, i, data) { return failed(0xc000_014b) }
     } else {
         let at = smb.le64(m, 72)
-        if !s.opens[i].writable || s.opens[i].info.is_dir { return failed(smb.ACCESS_DENIED) }
+        if s.opens[i].rights & 0x6 == 0 || s.opens[i].info.is_dir { return failed(smb.ACCESS_DENIED) }
         if at > MAX_FILE || n > MAX_FILE - at { return failed(0xc000_007f) }
         if !Files.write(s.opens[i].path, at, data) { return failed(smb.ACCESS_DENIED) }
         s.refresh(i)
@@ -567,13 +578,22 @@ priv fn SmbSession.refresh(mut s: SmbSession, i: u64) needs { Files } {
 }
 
 /// Resize, rename or mark for deletion.
-priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64) -> Reply needs { Files } {
+priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: Logon) -> Reply needs { Files } {
     let done = Reply { status: smb.OK, body: [2, 0] }
     let class = u16s(m, 66) >> 8
     let .Some(d) = part(m, u16s(m, 72), u32s(m, 68)) else { return failed(smb.INVALID_PARAMETER) }
-    if !s.opens[i].writable || s.opens[i].path.is_empty() { return failed(smb.ACCESS_DENIED) }
-    // Permissions belong to the share as a whole.
-    if u16s(m, 66) & 0xff != 1 { return failed(smb.NOT_SUPPORTED) }
+    let kind = u16s(m, 66) & 0xff
+    if s.opens[i].pipe.is_some() || s.opens[i].path.is_empty() { return failed(smb.ACCESS_DENIED) }
+    if kind == 3 {
+        if s.opens[i].rights & (sec.WRITE_DACL | sec.WRITE_OWNER) == 0 { return failed(smb.ACCESS_DENIED) }
+        let asked = sec.Descriptor.from_bytes(d) catch { _ => return failed(smb.INVALID_PARAMETER) }
+        // Permissions follow the policy object. Agree to a list that says no more than they do.
+        if u32s(m, 76) & 4 != 0 && is_stricter(asked, c.share_descriptor(s.opens[i].path)) { return failed(smb.ACCESS_DENIED) }
+        return done
+    }
+    if kind != 1 { return failed(smb.NOT_SUPPORTED) }
+    let needs_right: u32 = match class { 10 | 13 | 64 => sec.DELETE, 19 | 20 => FILE_ADD_FILE, _ => FILE_WRITE_TIMES }
+    if s.opens[i].rights & needs_right == 0 { return failed(smb.ACCESS_DENIED) }
     match class {
         // Times come from the disk, and a request to change them does nothing.
         4 | 19 => done
@@ -581,8 +601,11 @@ priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64) -> R
             let n = u32s(d, 16)
             if d.len() < 20 || n > d.len() - 20 { return failed(smb.INVALID_PARAMETER) }
             let .Some(to) = clean_path(c, s.opens[i].share, ndr.from_utf16(d.slice(20, 20 + n))) else { return failed(smb.NAME_NOT_FOUND) }
+            let need = if s.opens[i].info.is_dir { FILE_ADD_FOLDER } else { FILE_ADD_FILE }
+            if c.share_rights(l.viewer, parent_path(to), need) != need { return failed(smb.ACCESS_DENIED) }
             if Files.stat(to) is .Some(f) {
                 if d[0] == 0 || f.is_dir { return failed(smb.NAME_COLLISION) }
+                if c.share_rights(l.viewer, to, sec.DELETE) == 0 { return failed(smb.ACCESS_DENIED) }
                 if !Files.remove(to) { return failed(smb.ACCESS_DENIED) }
             }
             if !Files.rename(s.opens[i].path, to) { return failed(smb.ACCESS_DENIED) }
@@ -680,6 +703,7 @@ priv fn SmbSession.query_directory(mut s: SmbSession, m: Vec<u8>, i: u64) -> Rep
     let class = u16s(m, 66) & 0xff
     let flags = u16s(m, 66) >> 8
     if !s.opens[i].info.is_dir { return failed(smb.INVALID_PARAMETER) }
+    if s.opens[i].rights & FILE_READ == 0 { return failed(smb.ACCESS_DENIED) }
     let .Some(raw) = part(m, u16s(m, 88), u16s(m, 90)) else { return failed(smb.INVALID_PARAMETER) }
     let first = false
     // Restart or reopen begins the scan again.
@@ -831,7 +855,8 @@ priv fn SmbSession.query_info(s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: Log
             _ => return failed(smb.INVALID_INFO_CLASS)
         }
     } else if kind == 3 {
-        let sd = sec.Descriptor.parse("O:BAG:SYD:P(A;OICI;0x001200a9;;;AU)(A;OICI;0x001200a9;;;SO)(A;OICI;0x001f01ff;;;BA)(A;OICI;0x001f01ff;;;SY)", c.dit.sid_realm()) catch { _ => return failed(smb.NOT_SUPPORTED) }
+        if o.rights & sec.READ_CONTROL == 0 { return failed(smb.ACCESS_DENIED) }
+        let sd = c.share_descriptor(o.path)
         let want = u32s(m, 80)
         if want & 1 == 0 { sd.owner = .None }
         if want & 2 == 0 { sd.group = .None }

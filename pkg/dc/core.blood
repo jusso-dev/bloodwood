@@ -23,6 +23,8 @@ pub struct Config {
     pub kerberos_port: u16 = 88
     pub kpasswd_port: u16 = 464
     pub gc_port: u16 = 3268
+    /// Where the RPC interfaces listen. The endpoint mapper tells clients.
+    pub rpc_port: u16 = 49152
 }
 
 @derive(Copy, Show)

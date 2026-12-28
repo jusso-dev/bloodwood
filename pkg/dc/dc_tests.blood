@@ -244,7 +244,7 @@ test "no RPC message can stop the server" {
         let admin = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
         let some = c.dit.child_ids(c.dit.child_named(c.dit.heads.domain, "Users") ?? 0)
         let seed: u64 = 7
-        let interfaces: [Interface; 5] = [.Srvsvc, .Wkssvc, .Lsa, .Samr, .Netlogon]
+        let interfaces: [Interface; 6] = [.Srvsvc, .Wkssvc, .Lsa, .Samr, .Netlogon, .Mapper]
         let answered: u64 = 0
         for round in 0u64..6000 {
             let s = RpcSession.new("samr", dir.Viewer.new(c.dit.token_for(admin), admin), [1u8; 16].to_vec())
@@ -266,8 +266,8 @@ test "no RPC message can stop the server" {
                 let x = sec.le32(noise, 4 + k * 3)
                 args.push_u32_le(match noise[3 + k] % 4 { 0 => x, 1 => x % 4, 2 => 1, _ => x % 40 })
             }
-            let i = interfaces[(round % 5)]
-            let op = (round / 5 % 80).to_u16()
+            let i = interfaces[(round % 6)]
+            let op = (round / 6 % 80).to_u16()
             if (try s.call(mut c, i, op, args)).is_ok() { answered += 1 }
         }
         // Most rounds must get far enough to be worth something.
@@ -346,5 +346,44 @@ test "no SMB message can stop the server" {
             if answer.len() > 0 { if smb.Header.decode(answer)?.status == smb.OK { worked += 1 } }
         }
         assert worked > 100
+    }
+}
+
+test "RPC over TCP needs sign-in, and damaged packets do no harm" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let c = lab()?
+        // A bind for SAMR with NDR.
+        let bind: Vec<u8> = []
+        bind.push_u16_le(4280)
+        bind.push_u16_le(4280)
+        bind.push_u32_le(0)
+        bind.push_bytes([1, 0, 0, 0, 0, 0, 1, 0])
+        bind.push_bytes(dir.guid_of("12345778-1234-abcd-ef00-0123456789ac").b)
+        bind.push_u32_le(1)
+        bind.push_bytes(rpc.NDR32)
+        let b = rpc.Packet { kind: rpc.BIND, flags: 3, call: 1, body: bind.clone(), auth: .None }.encode()
+        let call = rpc.Packet { kind: rpc.REQUEST, flags: 3, call: 2, body: [0, 0, 0, 0, 0, 0, 64, 0], auth: .None }.encode()
+        let s = RpcSession.over_tcp(c)
+        let out: Vec<u8> = []
+        assert s.feed(mut c, b, mut out) && out[2] == rpc.BIND_ACK
+        out = []
+        assert s.feed(mut c, call, mut out) && out[2] == rpc.FAULT && sec.le32(out, 24) == rpc.F_ACCESS_DENIED
+        // The same with a sign-in token that is damaged in every way.
+        let seed: u64 = 3
+        for round in 0u64..3000 {
+            let token: Vec<u8> = [0x6e, 0x82, 0, 40]
+            for _i in 0..round % 60 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                token.push((seed >> 40).to_u8())
+            }
+            let kind: u8 = match round % 3 { 0 => 9, 1 => 16, _ => 68 }
+            let p = rpc.Packet { kind: if round % 7 == 0 { rpc.AUTH3 } else { rpc.BIND }, flags: 3, call: 1, body: bind.clone(),
+                auth: .Some(rpc.Trailer { kind, level: 6, pad: 0, context: 1, token }) }.encode()
+            if round % 2 == 0 { p[16 + seed % (p.len() - 16)] = (seed >> 50).to_u8() }
+            let t = RpcSession.over_tcp(c)
+            let o: Vec<u8> = []
+            let _ = t.feed(mut c, p, mut o)
+            assert t.shield.is_none()
+        }
     }
 }

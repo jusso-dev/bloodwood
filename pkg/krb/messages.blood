@@ -338,6 +338,31 @@ pub fn encode_ap_reply(sealed: Sealed) -> Vec<u8> {
     w.finish()
 }
 
+/// The encrypted part of an AP-REP, which a client sends as the third step of a DCE-style sign-in.
+pub fn decode_ap_reply(d: [u8]) -> Sealed fails { Bad } { ap_reply(d) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn ap_reply(d: [u8]) -> Sealed fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let a = top.open(asn1.app(15))?
+    let s = a.open(asn1.SEQ)?
+    if get_int(mut s, 0)? != 5 || get_int(mut s, 1)? != 15 { fail asn1.Bad { at: 0 } }
+    let e = s.open(asn1.ctx(2))?
+    get_sealed(mut e)?
+}
+
+/// The sequence number in the decrypted part of an AP-REP.
+pub fn decode_ap_reply_seq(d: [u8]) -> Option<u32> fails { Bad } { ap_reply_seq(d) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn ap_reply_seq(d: [u8]) -> Option<u32> fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let a = top.open(asn1.app(27))?
+    let s = a.open(asn1.SEQ)?
+    let _ = get_time(mut s, 0)?
+    let _ = get_int(mut s, 1)?
+    if s.peek() == asn1.ctx(2) { let _ = s.any()? }
+    if s.peek() == asn1.ctx(3) { .Some(get_int(mut s, 3)?.to_u32()) } else { .None }
+}
+
 /// The encrypted part of KRB-PRIV, taken out of its message.
 pub fn decode_priv(d: [u8]) -> Sealed fails { Bad } { priv_part(d) catch { asn1.Bad { at } => fail Bad { at } } }
 

@@ -112,6 +112,15 @@ The account calls are a second door to the same directory. Each one checks the
 caller's directory rights and makes ordinary directory changes, so nothing is
 allowed there that LDAP would refuse.
 
+Over TCP nothing outside the connection says who the client is. It can ask for a
+port or a domain controller, and set up a secure channel. Everything else needs a
+Kerberos sign-in that signs or encrypts each message (`rpc_shield.blood`).
+
+A policy's folder in SYSVOL has no permissions of its own. They are worked out from
+the policy's directory object every time (`share_access.blood`), so the two cannot
+drift apart. A client may set permissions that match, or that are wider. Stricter ones
+are refused, because nothing would enforce them.
+
 The Netlogon secure channel only comes in its AES form, and every call on it must
 be sealed. Its key comes from an MD4 hash of the computer's password. The protocol
 allows nothing better, so the feature is a switch that starts off. That hash is
@@ -126,8 +135,6 @@ themselves, because the next copy would undo them.
 | Area | Where it goes |
 |---|---|
 | Replication with Windows servers | MS-DRSR over RPC, feeding the merge that exists now. |
-| RPC over TCP | A listener and an endpoint mapper in front of the RPC session that pipes use now. |
-| Policy editors | Permissions for each policy folder, taken from the policy's directory object. |
 | Trusts | Accounts and referrals in `dc`, using keys kept in `dir`. |
 | AD LDS | The same `dir` package without the account rules. |
 | AD CS, AD FS and AD RMS | Separate programs that use `dir` through LDAP. |

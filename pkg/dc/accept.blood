@@ -62,10 +62,12 @@ pub fn Core.open_authenticator(c: Core, body: krb.TicketBody, sealed: krb.Sealed
     a
 }
 
-/// Accept an AP-REQ for one of this server's services. `class` is the service class it must name.
+/// Accept an AP-REQ for one of this server's services. `class` is the service class it must name,
+/// or several with `|` between them.
 pub fn Core.accept(mut c: Core, ap: krb.ApRequest, class: str, usage: u32) -> Accepted fails { Refused } {
     // Naming the class stops a ticket for one service being replayed to another.
-    if dir.fold(ap.ticket.sname.parts[0]) != class { fail Refused { code: krb.E_NOT_US } }
+    let named = dir.fold(ap.ticket.sname.parts[0])
+    if !class.split("|").any({ x => x == named }) { fail Refused { code: krb.E_NOT_US } }
     let .Some(owner) = c.find_service(ap.ticket.sname) else { fail Refused { code: krb.E_NOT_US } }
     if owner != c.dit.heads.computer && c.krbtgt() != .Some(owner) { fail Refused { code: krb.E_NOT_US } }
     let body = c.open_ticket(owner, ap.ticket)?

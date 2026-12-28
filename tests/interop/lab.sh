@@ -1,5 +1,6 @@
 #!/bin/sh
 # Create a fresh lab forest with test accounts and run the server on loopback.
+# LAB_OFFSET moves every port up, so that several labs can run at once.
 #   tests/interop/lab.sh start DIR   |   tests/interop/lab.sh stop DIR
 set -eu
 cd "$(dirname "$0")/../.."
@@ -15,14 +16,15 @@ start)
         [ -f "$home/.interop-lab" ] || { echo "$home exists and is not a test lab" >&2; exit 1; }
         rm -rf "$home"
     fi
-    echo 'Red-Gum-Sap-2027' | $bin init --domain corp.example.test --netbios CORP --host dc1 > /dev/null
+    echo 'Red-Gum-Sap-2027' | $bin init --domain corp.example.test --netbios CORP --host dc1 --port-offset "${LAB_OFFSET:-0}" > /dev/null
     touch "$home/.interop-lab"
     sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$home/bloodwood.conf"
     # LAB_SETTINGS turns on switches that are off by default: "allow_netlogon=true other=value"
     for s in ${LAB_SETTINGS:-}; do sed -i.bak "s/^${s%%=*} = .*/${s%%=*} = ${s#*=}/" "$home/bloodwood.conf"; done
     $bin serve > "$home/server.log" 2>&1 &
     echo $! > "$home.pid"
-    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$home/ldapi" ] && break; sleep 0.3; done
+    for _ in $(seq 1 60); do [ -S "$home/ldapi" ] && break; kill -0 $! 2>/dev/null || break; sleep 0.2; done
+    [ -S "$home/ldapi" ] || { echo "The server did not start:" >&2; tail -3 "$home/server.log" >&2; exit 1; }
     {
         echo 'New-Gum-Leaf-99' | $bin user add ann --name 'Ann Lee'
         echo 'Blue-Gum-Leaf-88' | $bin user add bob --name 'Bob Tan'
@@ -39,9 +41,9 @@ start)
         $bin group add-member 'Protected Users' vip
         echo 'New-Gum-Leaf-99' | $bin user add off
         $bin user disable off
-        mkdir -p tests/interop/work
-        rm -f tests/interop/work/web.keytab
-        echo 'Front-Door-Lamp-71' | $bin keytab HTTP/web.corp.example.test --account web --out tests/interop/work/web.keytab
+        mkdir -p "tests/interop/work/${LAB_OFFSET:-0}"
+        rm -f "tests/interop/work/${LAB_OFFSET:-0}/web.keytab"
+        echo 'Front-Door-Lamp-71' | $bin keytab HTTP/web.corp.example.test --account web --out "tests/interop/work/${LAB_OFFSET:-0}/web.keytab"
         # Clients on this machine reach the server by address.
         $bin spn add 'DC1$' ldap/127.0.0.1
     } > /dev/null

@@ -1,0 +1,144 @@
+/// Protection of the RPC messages on one connection, with a secure channel or with Kerberos.
+namespace dc
+
+/// A Kerberos sign-in, which takes three steps in DCE style.
+pub struct RpcKerberos {
+    pub context: gss.Context
+    /// 5 signs and 6 encrypts.
+    pub level: u8
+    /// The authentication type and context number that the client uses in its trailers.
+    pub kind: u8
+    pub id: u32
+    pub account: u64
+    /// Set until the client proves that it can read our reply: the ticket's own key.
+    pub waiting: Option<crypt.Key>
+    pub mechanisms: Vec<u8>
+}
+
+pub enum Shield {
+    Channel(Guard)
+    Kerberos(RpcKerberos)
+}
+
+/// The longest signature either kind makes, with the padding in front of it.
+pub const SHIELD_ROOM: u64 = 128
+
+pub fn Shield.ready(s: Shield) -> bool { if s is .Kerberos(k) { k.waiting.is_none() } else { true } }
+
+/// Check a request. Returns its plain text, or nothing when it must be refused.
+pub fn Shield.open(mut s: Shield, data: [u8], t: rpc.Trailer) -> Option<Vec<u8>> {
+    match s.clone() {
+        .Channel(g) => {
+            if t.kind != 68 || t.level != 6 { return .None }
+            let h = g.clone()
+            let plain = h.open(data, t.token)
+            s = .Channel(h)
+            plain
+        }
+        .Kerberos(k) => {
+            if t.kind != k.kind || t.level != k.level || t.context != k.id || k.waiting.is_some() { return .None }
+            let n = k.clone()
+            let plain: Vec<u8> = if k.level == 6 {
+                n.context.open_dce(data, t.token) catch { _ => return .None }
+            } else {
+                try { n.context.check_mic(data, t.token)? } catch { _ => return .None }
+                data.to_vec()
+            }
+            s = .Kerberos(n)
+            .Some(plain)
+        }
+    }
+}
+
+/// Protect a reply. Returns the bytes to send and their signature.
+pub fn Shield.seal(mut s: Shield, data: [u8], pad: u8, random: [u8]) -> Option<(Vec<u8>, rpc.Trailer)> {
+    match s.clone() {
+        .Channel(g) => {
+            let h = g.clone()
+            let r = h.seal(data, random[..8]) catch { _ => return .None }
+            let t = rpc.Trailer { kind: 68, level: 6, pad, context: h.context, token: r.1.clone() }
+            s = .Channel(h)
+            .Some((r.0.clone(), t))
+        }
+        .Kerberos(k) => {
+            let n = k.clone()
+            let body = data.to_vec()
+            let token: Vec<u8> = []
+            if k.level == 6 {
+                let r = n.context.seal_dce(data, random[..crypt.confounder_len(k.context.key.etype)]) catch { _ => return .None }
+                body = r.0.clone()
+                token = r.1.clone()
+            } else {
+                token = n.context.mic(data) catch { _ => return .None }
+            }
+            s = .Kerberos(n)
+            .Some((body, rpc.Trailer { kind: k.kind, level: k.level, pad, context: k.id, token }))
+        }
+    }
+}
+
+/// Service classes whose tickets are good for RPC.
+priv const RPC_CLASSES: str = "host|rpcss|cifs|ldap|gc|netlogon"
+
+/// Sign a client in from its first Kerberos token. Returns the token to send back.
+pub fn RpcSession.bind_kerberos(mut s: RpcSession, mut c: Core, t: rpc.Trailer) -> Option<Vec<u8>> needs { std.sys.Random } {
+    // Types 9 and 16 are SPNEGO and Kerberos. Anything that does not at least sign is refused.
+    if !(t.kind is 9 | 16) || !(t.level is 5 | 6) { return .None }
+    match s.shield {
+        .None => {}
+        .Some(.Kerberos(k)) => return if k.waiting.is_some() { s.third_step(mut c, k.clone(), t.token) } else { .None }
+        _ => return .None
+    }
+    let g = c.greet(t.token, RPC_CLASSES) catch { r => {
+        c.log("RPC sign-in refused with Kerberos error ${r.code}")
+        return .None
+    } }
+    match g {
+        .TryKerberos(r) => .Some(r.clone())
+        .Accepted(w) => {
+            let three = w.flags & gss.C_DCE_STYLE != 0
+            s.shield = .Some(.Kerberos(RpcKerberos {
+                context: w.context.clone(), level: t.level, kind: t.kind, id: t.context, account: w.account, mechanisms: w.mechanisms.clone(),
+                waiting: if three { .Some(w.session.clone()) } else { .None },
+            }))
+            if !three { s.signed_in(mut c, w.account, w.context.key) }
+            .Some(w.reply.clone())
+        }
+    }
+}
+
+priv fn RpcSession.signed_in(mut s: RpcSession, mut c: Core, account: u64, key: crypt.Key) {
+    s.viewer = dir.Viewer.new(c.dit.token_for(account), account)
+    s.key = key.bytes.clone()
+    s.handles = []
+    c.log("RPC sign-in by ${c.dit.dn(account)}")
+}
+
+/// The client's own AP-REP, which shows that it read the number in ours.
+pub fn RpcSession.third_step(mut s: RpcSession, mut c: Core, k: RpcKerberos, token: [u8]) -> Option<Vec<u8>> {
+    let .Some(key) = k.waiting else { return .None }
+    let inner = token.to_vec()
+    let negotiated = k.kind == 9
+    if negotiated { inner = gss.decode_resp(token) catch { _ => return .None } }
+    let sealed = krb.decode_ap_reply(inner) catch { _ => return .None }
+    if sealed.etype != key.etype { return .None }
+    let plain = crypt.decrypt(key, krb.U_AP_REP, sealed.cipher) catch { _ => return .None }
+    let number = krb.decode_ap_reply_seq(plain) catch { _ => return .None }
+    if number != .Some((k.context.send_seq & 0xffff_ffff).to_u32()) { return .None }
+    let n = k.clone()
+    n.waiting = .None
+    let answer: Vec<u8> = []
+    if negotiated {
+        // Signing the list of mechanisms shows that nobody took a stronger one out on the way.
+        let theirs = gss.decode_resp_mic(token) catch { _ => return .None }
+        let ours: Option<Vec<u8>> = .None
+        if theirs.len() > 0 {
+            n.context.check_mic(k.mechanisms, theirs) catch { _ => return .None }
+            ours = .Some(n.context.mic(k.mechanisms) catch { _ => return .None })
+        }
+        answer = gss.encode_resp(0, .None, [], ours)
+    }
+    s.shield = .Some(.Kerberos(n))
+    s.signed_in(mut c, k.account, k.context.key)
+    .Some(answer)
+}

@@ -143,7 +143,7 @@ priv fn policy_information(c: Core, class: u16, mut w: ndr.Writer) fails { Statu
 priv fn RpcSession.policy_or_channel(mut s: RpcSession, mut r: ndr.Reader, channel: bool) fails { ndr.Bad, Stop, Status } {
     if !channel {
         let _ = s.handle_of(mut r, .Policy)?
-    } else if s.guard.is_none() {
+    } else if !(s.shield is .Some(.Channel(_))) {
         fail Status { code: smb.ACCESS_DENIED }
     }
 }

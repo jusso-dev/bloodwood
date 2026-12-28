@@ -2,7 +2,7 @@
 # Runs inside the client container. PAC contents, delegation and ticket rules, checked with MIT
 # Kerberos, Samba and Impacket.
 . "$(dirname "$0")/linux-common.sh"
-KT=/t/work
+KT=/t/work/${BLOODWOOD_OFFSET:-0}
 
 check "administrator signs in" bash -c "echo '$PASSWORD' | kinit administrator"
 check "the machine joins, so that Samba has a key to check PACs with" bash -c "echo '$PASSWORD' | adcli join --domain $DOMAIN --domain-controller dc1.$DOMAIN -U Administrator --stdin-password --host-fqdn client1.$DOMAIN"

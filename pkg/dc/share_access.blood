@@ -1,0 +1,121 @@
+/// Who may do what in SYSVOL.
+///
+/// A policy's folder has the permissions of the policy's directory object, translated to file
+/// rights. They are worked out each time, so the two can never drift apart. Everything else in the
+/// share has one fixed descriptor.
+namespace dc
+
+// File rights (MS-SMB2 section 2.2.13.1).
+pub const FILE_READ: u32 = 0x1
+pub const FILE_ADD_FILE: u32 = 0x2
+pub const FILE_ADD_FOLDER: u32 = 0x4
+pub const FILE_WRITE_TIMES: u32 = 0x100
+priv const FILE_ALL_READ: u32 = 0x12_00a9
+priv const FILE_ALL_WRITE: u32 = 0x12_0116
+priv const FILE_FULL: u32 = 0x1f_01ff
+/// Every right that lets something change.
+pub const FILE_CHANGES: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000
+
+/// Read for everyone who signs in, full control for administrators.
+priv const SHARE_SDDL: str = "O:BAG:SYD:P(A;OICI;0x001200a9;;;AU)(A;OICI;0x001200a9;;;SO)(A;OICI;0x001f01ff;;;BA)(A;OICI;0x001f01ff;;;SY)"
+/// The Policies folder also lets Group Policy Creator Owners start a new policy.
+priv const POLICIES_SDDL: str = "O:BAG:SYD:P(A;OICI;0x001200a9;;;AU)(A;OICI;0x001200a9;;;SO)(A;;0x001201bf;;;PA)(A;OICI;0x001f01ff;;;BA)(A;OICI;0x001f01ff;;;SY)"
+
+/// Turn the generic rights into file rights.
+pub fn map_file_generic(mask: u32) -> u32 {
+    let m = mask & 0x0fff_ffff
+    if mask & sec.GENERIC_ALL != 0 { m = m | FILE_FULL }
+    if mask & sec.GENERIC_READ != 0 { m = m | 0x12_0089 }
+    if mask & sec.GENERIC_WRITE != 0 { m = m | FILE_ALL_WRITE }
+    if mask & sec.GENERIC_EXECUTE != 0 { m = m | 0x12_00a0 }
+    m
+}
+
+/// Translate rights over a policy's directory object into rights over its files.
+priv fn file_mask(directory: u32) -> u32 {
+    let d = sec.map_generic(directory)
+    let m = d & (sec.DELETE | sec.READ_CONTROL | sec.WRITE_DACL | sec.WRITE_OWNER)
+    if d & sec.READ_PROPERTY != 0 { m = m | FILE_ALL_READ }
+    if d & sec.WRITE_PROPERTY != 0 { m = m | FILE_ALL_WRITE }
+    if d & sec.CREATE_CHILD != 0 { m = m | FILE_ADD_FILE | FILE_ADD_FOLDER }
+    if d & sec.DELETE_CHILD != 0 { m = m | 0x40 }
+    m
+}
+
+pub fn policy_file_descriptor(d: sec.Descriptor) -> sec.Descriptor {
+    let acl: Vec<sec.Ace> = []
+    for a in d.dacl ?? [] {
+        // An entry for one property or one extended right says nothing about files.
+        let whole = a.object.is_none()
+        acl.push(sec.Ace {
+            mask: if whole { file_mask(a.mask) } else { 0 },
+            flags: sec.OBJECT_INHERIT | sec.CONTAINER_INHERIT | (a.flags & sec.INHERIT_ONLY), ..a.clone()
+        })
+    }
+    sec.Descriptor { control: sec.SELF_RELATIVE | sec.DACL_PRESENT | sec.DACL_PROTECTED, owner: d.owner.clone(), group: d.group.clone(), dacl: .Some(acl), sacl: .None }
+}
+
+/// The descriptor of a path in SYSVOL, given as `domain/Policies/{GUID}/...`.
+pub fn Core.share_descriptor(c: Core, path: str) -> sec.Descriptor {
+    let parts = path.split("/")
+    let in_policies = parts.len() >= 2 && dir.fold(parts[1]) == "policies"
+    if in_policies && parts.len() >= 3 {
+        if c.policy_named(parts[2]) is .Some(id) {
+            if c.dit.get(id) is .Some(o) { return policy_file_descriptor(c.dit.descriptor(o).to_owned()) }
+        }
+    }
+    let text = if in_policies && parts.len() == 2 { POLICIES_SDDL } else { SHARE_SDDL }
+    // Nothing is granted if the text were ever wrong.
+    sec.Descriptor.parse(text, c.dit.sid_realm()) ?? sec.Descriptor { control: sec.DACL_PRESENT, dacl: .Some([]) }
+}
+
+/// The policy object whose name is `name`.
+priv fn Core.policy_named(c: Core, name: str) -> Option<u64> {
+    let .Some(system) = c.dit.child_named(c.dit.heads.domain, "System") else { return .None }
+    let .Some(policies) = c.dit.child_named(system, "Policies") else { return .None }
+    let .Some(id) = c.dit.child_named(policies, name) else { return .None }
+    let .Some(o) = c.dit.get(id) else { return .None }
+    if o.is_deleted() { .None } else { .Some(id) }
+}
+
+/// The rights a caller has on a path, out of those in `want`.
+pub fn Core.share_rights(c: Core, v: dir.Viewer, path: str, want: u32) -> u32 {
+    let got = sec.granted(c.share_descriptor(path), v.token, .None, want, [])
+    // Changes made anywhere but on the PDC emulator would be lost to the next copy from it.
+    if c.is_pdc() { got } else { got & ~FILE_CHANGES }
+}
+
+/// Whether a list a client wants to set asks for limits that the real one does not have. Those must
+/// be refused, because permissions come from the policy object and the limit would not exist.
+pub fn is_stricter(theirs: sec.Descriptor, ours: sec.Descriptor) -> bool {
+    let .Some(t) = theirs.dacl else { return false }
+    let mine = ours.dacl ?? []
+    for a in t {
+        if a.kind == sec.DENY && a.mask != 0 && !mine.any({ m => m.kind == sec.DENY && m.sid == a.sid && a.mask & ~m.mask == 0 }) { return true }
+    }
+    for m in mine {
+        if m.kind != sec.ALLOW { continue }
+        let given: u32 = 0
+        for a in t { if a.kind == sec.ALLOW && a.sid == m.sid && a.flags & sec.INHERIT_ONLY == 0 { given = given | map_file_generic(a.mask) } }
+        if m.mask & ~given != 0 { return true }
+    }
+    false
+}
+
+test "policy rights become file rights, and stricter lists are noticed" {
+    let r = sec.Realm { domain: sec.Sid.from_parts(5, [21, 1, 2, 3]), root: sec.Sid.from_parts(5, [21, 1, 2, 3]) }
+    let object = sec.Descriptor.parse("O:DAG:DUD:P(A;CI;RPWPCCDCLCLORCWOWDSDDTSW;;;DA)(A;CI;RPLCLORC;;;AU)(OA;CI;CR;edacfd8f-ffb3-11d1-b41d-00a0c968f939;;AU)(D;CI;WP;;;BU)", r)?
+    let f = policy_file_descriptor(object)
+    let acl = f.dacl ?? []
+    assert acl.len() == 4 && acl[0].mask == 0x1f_01ff && acl[1].mask == 0x12_00a9 && acl[2].mask == 0 && acl[3].mask == 0x12_0116
+    assert !is_stricter(f, f)
+    let without = sec.Descriptor.parse("D:(A;;FA;;;DA)(D;;0x120116;;;BU)", r)?
+    assert is_stricter(without, f)
+    let denies = f.clone()
+    let list = acl.clone()
+    list.push(sec.Ace { kind: sec.DENY, flags: 0, mask: 1, sid: sec.builtin(546) })
+    denies.dacl = .Some(list)
+    assert is_stricter(denies, f)
+    let wider = sec.Descriptor.parse("D:(A;;FA;;;DA)(A;;FA;;;AU)", r)?
+    assert !is_stricter(wider, f)
+}

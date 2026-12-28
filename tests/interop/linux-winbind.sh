@@ -37,7 +37,7 @@ check "the machine changes its password over the channel" wbinfo -c
 check "the secure channel works after the change" wbinfo -t
 check "Kerberos works with the new machine password" bash -c "net ads testjoin && net ads changetrustpw && net ads testjoin"
 
-echo "$PASSWORD" | kinit administrator > /dev/null
+as administrator "$PASSWORD"
 rpc() { rpcclient "$S" --use-kerberos=required -c "$1" < /dev/null 2>&1; }
 export -f rpc
 cat > /tmp/probe.ldif <<LDIF

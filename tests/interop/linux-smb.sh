@@ -7,7 +7,6 @@ K=--use-kerberos=required
 BASE="cd $DOMAIN"
 smb() { smbclient "//$S/$1" $K "${@:3}" -c "$2" < /dev/null 2>&1; }
 rpc() { rpcclient "$S" $K -c "$1" < /dev/null 2>&1; }
-as() { echo "$2" | kinit "$1" > /dev/null; }
 export -f smb rpc
 export S K BASE DOMAIN
 
@@ -61,5 +60,5 @@ check "the Netlogon secure channel is off by default" bash -c "net ads join -U '
 as ann New-Gum-Leaf-99
 check "an ordinary user reads SYSVOL" bash -c "smb sysvol '$BASE; cd scripts; get login.bat /tmp/lb' && cmp /tmp/lb /tmp/login.bat"
 check "an ordinary user cannot write to SYSVOL" bash -c "smb sysvol '$BASE; put /tmp/login.bat x.bat' | grep -q ACCESS_DENIED && smb sysvol '$BASE; del scripts\\login.bat' | grep -q ACCESS_DENIED; smb sysvol '$BASE; ls' > /tmp/o; ! grep -q x.bat /tmp/o && smb netlogon ls | grep -q login.bat"
-check "an ordinary user cannot create or delete accounts" bash -c "rpc 'createdomuser sneaky' | grep -q ACCESS_DENIED && rpc 'deletedomuser bob' | grep -qi 'denied'; kinit administrator <<< '$PASSWORD' > /dev/null; rpc enumdomusers | grep -q bob && ! rpc enumdomusers | grep -q sneaky"
+check "an ordinary user cannot create or delete accounts" bash -c "rpc 'createdomuser sneaky' | grep -q ACCESS_DENIED && rpc 'deletedomuser bob' | grep -qi 'denied'; as administrator '$PASSWORD' && rpc enumdomusers | grep -q bob && ! rpc enumdomusers | grep -q sneaky"
 finish

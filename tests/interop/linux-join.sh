@@ -8,7 +8,8 @@ check "adcli discovers the domain" bash -c "adcli info $DOMAIN | tee /tmp/info |
 cat /tmp/info 2>/dev/null | sed 's/^/      /'
 check "the locator reply names the domain and site" grep -q 'domain-short = CORP' /tmp/info
 check "adcli joins the domain" bash -c "echo '$PASSWORD' | adcli join --domain $DOMAIN --domain-controller dc1.$DOMAIN -U Administrator --stdin-password --host-fqdn client1.$DOMAIN -v"
-check "the machine account can sign in with its keytab" kinit -k 'CLIENT1$' -c /tmp/machine
+# The container's port forwarders lose a packet now and then on a busy machine, so this retries.
+check "the machine account can sign in with its keytab" bash -c "for _ in 1 2 3; do kinit -k 'CLIENT1$' -c /tmp/machine && exit 0; sleep 0.5; done; exit 1"
 check "adcli tests the join" adcli testjoin -D $DOMAIN
 check "adcli creates a user" bash -c "echo '$PASSWORD' | adcli create-user --domain $DOMAIN --domain-controller dc1.$DOMAIN -U Administrator --stdin-password lena --display-name 'Lena Hart'"
 

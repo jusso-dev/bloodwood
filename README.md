@@ -34,6 +34,9 @@ Everything here has been used by software that Bloodwood did not write.
 | Password changes that explain which rule failed | MIT `kpasswd`, `adcli` |
 | SYSVOL and NETLOGON shares over SMB 2.1 to 3.1.1, always signed | Samba `smbclient` |
 | Remote procedure calls for users, groups, names and shares (SAMR, LSA, SRVSVC) | Samba `rpcclient` and `net rpc`, Impacket |
+| The same calls over TCP, signed or encrypted with Kerberos, with an endpoint mapper | Samba `rpcclient`, Impacket |
+| Group Policy: create, edit, link, delete, filter and delegate policies | `samba-tool gpo` |
+| A member applying a policy | `samba-gpupdate` |
 | Member servers with a Netlogon secure channel (off by default) | Samba winbind |
 | DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
 | DNS updates signed with Kerberos | BIND `nsupdate -g` |
@@ -50,7 +53,7 @@ Users, tombstones, restoring deleted objects, and schema extension over LDAP.
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
 with sources and an honest status for each. Of 6,342 items, about 560 work and
 have tests, about 710 are partial, and **the rest are not started**. The large
-missing pieces are trusts, replication with Windows servers, RPC over TCP, NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
+missing pieces are trusts, replication with Windows servers, NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
 **No Windows computer has been tested yet.** The calls that Windows makes to join
 a domain are mostly here and work with Samba, but that is not proof.
@@ -114,6 +117,7 @@ blood test                              # unit, property and fuzz tests
 tests/interop/lab.sh start /tmp/lab     # a lab with test accounts
 tests/interop/host.sh /tmp/lab          # clients on this machine
 tests/interop/replication.sh /tmp/lab /tmp/lab2   # two servers
+tests/interop/all.sh                    # everything, side by side
 ```
 
 The Linux tests run in a container. [tests/interop/README.md](tests/interop/README.md)
