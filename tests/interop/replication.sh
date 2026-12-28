@@ -15,7 +15,8 @@ check() {
 }
 t() { bash -c "$1"; }
 export A B bw work KRB
-stop() { [ -f "$B.pid" ] && kill "$(cat "$B.pid")" 2>/dev/null; rm -f "$B.pid"; }
+. tests/interop/signal.sh
+stop() { signal_lab "$B"; rm -f "$B.pid"; }
 trap 'stop; rm -rf "$work"' EXIT
 if [ -e "$B" ]; then [ -f "$B/.interop-lab" ] || { echo "$B exists and is not a test lab" >&2; exit 1; }; rm -rf "$B"; fi
 start_second() {

@@ -16,7 +16,8 @@ check() {
     if out=$("$@" 2>&1); then echo "ok    $name"; else echo "FAIL  $name"; echo "$out" | sed 's/^/      /' | tail -12; fails=$((fails + 1)); fi
 }
 t() { bash -c "$1"; }
-stop() { [ -f "$B.pid" ] && kill "$(cat "$B.pid")" 2>/dev/null; rm -f "$B.pid"; }
+. tests/interop/signal.sh
+stop() { signal_lab "$B"; rm -f "$B.pid"; }
 trap 'stop; rm -rf "$work"' EXIT
 if [ -e "$B" ]; then [ -f "$B/.interop-lab" ] || { echo "$B exists and is not a test lab" >&2; exit 1; }; rm -rf "$B"; fi
 echo Red-Gum-Sap-2027 | $bw join --server dc1.corp.example.test --address "127.0.0.1:$((10636 + OA))" --ca "$A/tls/ca.pem" --host dc2 --port-offset "$OB" --home "$B" > /dev/null || exit 1
@@ -65,7 +66,7 @@ check "after that the second server fetches the password for itself" t 'n=$(opin
 check "a wrong password stays wrong, and counts once on each of them" t 'a=$(count $A) b=$(count $B); ! sign tcp wrong-one && [ $(count $A) = $((a + 1)) ] && [ $(count $B) = $((b + 1)) ] && ! bind wrong-one && [ $(count $A) = $((a + 2)) ] && [ $(count $B) = $((b + 2)) ]'
 check "requests behind a doubtful bind wait for it" t 'python3 -I tests/interop/pipeline_check.py $((10636 + OB)) pip@corp.example.test wrong-one Red-Fern-Leaf-91'
 check "guesses spread over both servers lock the account" t 'sign tcp Red-Fern-Leaf-91 && for i in 1 2 3 4 5; do sign tcp wrong-one; done; soon "! sign tcp Red-Fern-Leaf-91" && KRB5_CONFIG=$work/tcp.conf; $bw user show pip --home $A | grep -qi lock; r=$?; $bw user unlock pip --home $A > /dev/null; soon "sign tcp Red-Fern-Leaf-91"; exit $r'
-kill "$(cat "$A.pid")"; sleep 1
+signal_lab "$A" || { echo "FAIL  the first server is not running"; fails=$((fails + 1)); }; sleep 1
 check "without the PDC emulator the second server answers for itself, and quickly" t 's=$SECONDS; ! sign tcp wrong-one && sign tcp Red-Fern-Leaf-91 && ! bind wrong-one && bind Red-Fern-Leaf-91 && [ $((SECONDS - s)) -le 9 ]'
 echo "$fails failed"
 exit $((fails > 0))

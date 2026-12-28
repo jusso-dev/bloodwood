@@ -54,10 +54,11 @@ run() { # suite, offset
     # Docker disk does not matter.
     $docker run --rm --tmpfs /tmp:exec --name "bloodwood-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$2" $extra -v "$PWD/tests/interop:/t:ro" bloodwood-interop bash "/t/linux-$script.sh" &
     local pid=$!
-    ( sleep "${SUITE_LIMIT:-120}"; $docker rm -f "bloodwood-$1-$$" ) > /dev/null 2>&1 &
+    # The guard ends its own sleep when it is told to stop, so nothing is left behind.
+    ( sleep "${SUITE_LIMIT:-120}" & s=$!; trap 'kill $s; exit' TERM; wait $s; $docker rm -f "bloodwood-$1-$$" ) > /dev/null 2>&1 &
     local guard=$!
     wait $pid; local r=$?
-    { pkill -P $guard; kill $guard; wait $guard; } 2>/dev/null
+    { kill $guard; wait $guard; } 2>/dev/null
     tests/interop/lab.sh stop "$lab"
     return $r
 }

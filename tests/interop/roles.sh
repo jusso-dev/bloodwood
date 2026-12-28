@@ -19,7 +19,8 @@ serve() {
     echo $! > "$1.pid"
     for _ in $(seq 1 30); do [ -S "$1/ldapi" ] && break; sleep 0.2; done
 }
-halt() { [ -f "$1.pid" ] && kill "$(cat "$1.pid")" 2> /dev/null; rm -f "$1.pid"; sleep 1.2; }
+. tests/interop/signal.sh
+halt() { signal_lab "$1"; rm -f "$1.pid"; sleep 1.2; }
 trap 'halt "$B"; halt "$A-c"' EXIT
 holds() { [ "$($bw roles --home "$1" | grep -c "CN=$2,")" = "$3" ]; }
 
@@ -60,9 +61,9 @@ expect "the second server agrees" holds "$B" DC2 5
 expect "that server takes a role straight from the holder" $bw roles take rid --home "$C"
 expect "and gives it back" $bw roles take rid --home "$B"
 # A holder that takes the connection and then says nothing is slow, not gone.
-kill -STOP "$(cat "$B.pid")"
+signal_lab "$B" STOP
 expect "a role is not seized from a holder that is only slow" sh -c "! $bw roles take rid --seize --home '$C' 2> '$C/why' && grep -q 'did not answer' '$C/why'"
-kill -CONT "$(cat "$B.pid")"
+signal_lab "$B" CONT
 expect "the slow holder still has it" holds "$B" DC2 5
 # The others know only the old port, so the server has to tell them.
 halt "$B"

@@ -8,7 +8,8 @@ bin=build/bloodwood
 home=$2
 domain=${LAB_DOMAIN:-corp.example.test}
 export BLOODWOOD_HOME="$home"
-stop() { [ -f "$home.pid" ] && kill "$(cat "$home.pid")" 2>/dev/null && sleep 1; rm -f "$home.pid"; true; }
+. tests/interop/signal.sh
+stop() { signal_lab "$home" && sleep 1; rm -f "$home.pid"; true; }
 case "$1" in
 start)
     stop
@@ -24,7 +25,7 @@ start)
     for s in ${LAB_SETTINGS:-}; do sed -i.bak "s/^${s%%=*} = .*/${s%%=*} = ${s#*=}/" "$home/bloodwood.conf"; done
     # LAB_FILES is the most files and connections that the server may have open.
     [ -z "${LAB_FILES:-}" ] || ulimit -n "$LAB_FILES"
-    $bin serve > "$home/server.log" 2>&1 &
+    $bin serve --home "$home" > "$home/server.log" 2>&1 &
     echo $! > "$home.pid"
     for _ in $(seq 1 60); do [ -S "$home/ldapi" ] && break; kill -0 $! 2>/dev/null || break; sleep 0.2; done
     [ -S "$home/ldapi" ] || { echo "The server did not start:" >&2; tail -3 "$home/server.log" >&2; exit 1; }
