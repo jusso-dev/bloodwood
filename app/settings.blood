@@ -12,6 +12,8 @@ pub struct Settings {
     pub smb_port: u16 = 10445
     pub mapper_port: u16 = 10135
     pub rpc_port: u16 = 10049
+    pub web_port: u16 = 19389
+    pub web_services: bool = true
     pub addresses: Vec<[u8; 4]> = [[127, 0, 0, 1]]
     pub allow_cleartext_bind: bool = false
     pub allow_unsigned: bool = false
@@ -40,6 +42,10 @@ smb_port = 10445
 # Remote procedure calls over TCP, and the endpoint mapper that tells clients the port.
 mapper_port = 10135
 rpc_port = 10049
+# Active Directory Web Services, which Microsoft's PowerShell module uses. Its clients only
+# look for port 9389. Sign-in needs Kerberos, and every message is encrypted.
+web_services = true
+web_port = 19389
 
 # IPv4 addresses that DNS gives for this server, separated by spaces.
 addresses = 127.0.0.1
@@ -90,6 +96,8 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "smb_port" => s.smb_port = port(name, value)?
             "mapper_port" => s.mapper_port = port(name, value)?
             "rpc_port" => s.rpc_port = port(name, value)?
+            "web_port" => s.web_port = port(name, value)?
+            "web_services" => s.web_services = yes(name, value)?
             "addresses" => {
                 s.addresses = []
                 for a in value.split(" ") {
@@ -132,7 +140,7 @@ pub fn Settings.config(s: Settings) -> dc.Config {
         allow_cleartext_bind: s.allow_cleartext_bind, allow_unsigned: s.allow_unsigned, allow_rc4: s.allow_rc4,
         legacy: dir.Legacy { nt_hash: s.allow_rc4, channel_hash: s.allow_netlogon }, allow_netlogon: s.allow_netlogon, netlogon_kerberos: s.netlogon_kerberos, ticket_life: s.ticket_hours * 3600, service_life: s.ticket_hours * 3600,
         renew_life: s.renew_days * 86400, max_skew: s.clock_skew_minutes * 60, addresses: s.addresses.clone(), ldap_port: s.ldap_port,
-        kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port, rpc_port: s.rpc_port,
+        kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port, rpc_port: s.rpc_port, web_services: s.web_services,
     }
 }
 

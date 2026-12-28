@@ -1,0 +1,118 @@
+/// SOAP 1.2 envelopes with WS-Addressing headers, and faults.
+namespace web
+
+pub const SOAP: str = "http://www.w3.org/2003/05/soap-envelope"
+pub const ADDRESSING: str = "http://www.w3.org/2005/08/addressing"
+pub const ADDRESSING_2004: str = "http://schemas.xmlsoap.org/ws/2004/08/addressing"
+pub const XSI: str = "http://www.w3.org/2001/XMLSchema-instance"
+pub const XSD: str = "http://www.w3.org/2001/XMLSchema"
+priv const ANONYMOUS: str = "http://www.w3.org/2005/08/addressing/anonymous"
+
+pub struct Request {
+    pub action: str
+    pub id: str
+    pub headers: Vec<Node>
+    pub body: Option<Node>
+}
+
+/// The trimmed text of a header.
+pub fn Request.header(q: Request, space: str, name: str) -> Option<str> {
+    for h in q.headers { if h.is(space, name) { return .Some(h.text.trim().clone()) } }
+    .None
+}
+
+/// Split an envelope into its headers and the first element of its body.
+pub fn read_request(move n: Node) -> Request fails { Bad } {
+    if !n.is(SOAP, "Envelope") { fail Bad { why: "The message is not a SOAP 1.2 envelope" } }
+    let q = Request { action: "", id: "", headers: [], body: .None }
+    let seen = false
+    for part in n.children {
+        if part.is(SOAP, "Header") {
+            q.headers = part.children.clone()
+        } else if part.is(SOAP, "Body") {
+            seen = true
+            q.body = part.children.get_cloned(0)
+        }
+    }
+    if !seen { fail Bad { why: "The message has no body" } }
+    q.action = q.header(ADDRESSING, "Action") ?? ""
+    q.id = q.header(ADDRESSING, "MessageID") ?? ""
+    if q.action.is_empty() { fail Bad { why: "The message has no action" } }
+    q
+}
+
+/// A header the client insists on and `known` does not list.
+pub fn Request.not_understood(q: Request, known: Vec<(str, str)>) -> Option<str> {
+    for h in q.headers {
+        let must = h.attributes.any({ a => a.space == SOAP && a.name == "mustUnderstand" && (a.value == "1" || a.value == "true") })
+        if !must || h.space == ADDRESSING { continue }
+        if !known.any({ k => k.0 == h.space && k.1 == h.name }) { return .Some(h.name.clone()) }
+    }
+    .None
+}
+
+/// Start a reply. The caller writes the body and then calls [[finish]].
+pub fn start(action: str, relates_to: str) -> Writer {
+    let w = Writer {}
+    w.open("s", "Envelope")
+    w.space("s", SOAP)
+    w.space("a", ADDRESSING)
+    w.open("s", "Header")
+    w.open("a", "Action")
+    w.attribute("s", "mustUnderstand", "1")
+    w.text(action)
+    w.close()
+    if !relates_to.is_empty() { w.leaf("a", "RelatesTo", relates_to) }
+    w.open("a", "To")
+    w.attribute("s", "mustUnderstand", "1")
+    w.text(ANONYMOUS)
+    w.close()
+    w.close()
+    w.open("s", "Body")
+    w
+}
+
+pub fn finish(mut w: Writer) -> Vec<u8> {
+    w.close()
+    w.close()
+    w.b.clone()
+}
+
+/// What goes wrong, in SOAP's terms.
+pub struct Fault {
+    /// Whether the server is to blame, rather than the request.
+    pub receiver: bool = false
+    pub space: str
+    pub code: str
+    pub action: str
+    pub reason: str
+    /// An encoded element for `Detail`, or empty.
+    pub detail: Vec<u8> = []
+}
+
+pub fn Fault.encode(f: Fault, relates_to: str) -> Vec<u8> {
+    let w = start(f.action, relates_to)
+    w.open("s", "Fault")
+    w.open("s", "Code")
+    w.leaf("s", "Value", if f.receiver { "s:Receiver" } else { "s:Sender" })
+    w.open("s", "Subcode")
+    w.open("s", "Value")
+    w.space("c", f.space)
+    w.text("c:${f.code}")
+    w.close()
+    w.close()
+    w.close()
+    w.open("s", "Reason")
+    w.open("s", "Text")
+    w.attribute("xml", "lang", "en-US")
+    w.text(f.reason)
+    w.close()
+    w.close()
+    if f.detail.len() > 0 {
+        w.open("s", "Detail")
+        w.b.push_bytes(f.detail)
+        w.close()
+    }
+    w.close()
+    finish(mut w)
+}

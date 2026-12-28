@@ -1,0 +1,96 @@
+namespace web
+
+/// The sample document of MC-NBFS section 3, and the same with a string table (MC-NBFSE section 3).
+priv fn sample(tail: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = [0x56, 0x02, 0x0b, 0x01, 0x61, 0x06, 0x0b, 0x01, 0x73, 0x04, 0x56, 0x08, 0x44, 0x0a, 0x1e, 0x00, 0x82]
+    b.push_bytes(tail)
+    b
+}
+
+test "the documents in the specifications decode" {
+    let strings = Strings.new()
+    let plain = sample([0x99, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x01, 0x56, 0x0e, 0x40, 0x09, 0x49, 0x6e, 0x76, 0x65, 0x6e, 0x74, 0x6f, 0x72, 0x79, 0x81, 0x01, 0x01])
+    let n = decode(plain, mut strings, false)?
+    assert n.is("http://www.w3.org/2003/05/soap-envelope", "Envelope") && n.children.len() == 2
+    let action = n.children[0].children[0]
+    assert action.is("http://www.w3.org/2005/08/addressing", "Action") && action.text == "action"
+    assert action.attributes[0].name == "mustUnderstand" && action.attributes[0].value == "1"
+    assert n.children[1].children[0].is("", "Inventory") && n.children[1].children[0].text == "0"
+    // The table names "action" and "Inventory", and a second message may use them without naming them.
+    let table: Vec<u8> = [0x11, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x09, 0x49, 0x6e, 0x76, 0x65, 0x6e, 0x74, 0x6f, 0x72, 0x79]
+    let short = sample([0xab, 0x01, 0x01, 0x56, 0x0e, 0x42, 0x03, 0x81, 0x01, 0x01])
+    let first = table.clone()
+    first.push_bytes(short)
+    let second: Vec<u8> = [0]
+    second.push_bytes(short)
+    for m in [first, second] {
+        let x = decode(m, mut strings, true)?
+        assert x.children[0].children[0].text == "action" && x.children[1].children[0].name == "Inventory"
+    }
+}
+
+/// `<doc>` around one text record.
+priv fn text_of(record: [u8]) -> str fails { Bad } {
+    let b: Vec<u8> = [0x40, 3, 'd', 'o', 'c']
+    b.push_bytes(record)
+    b.push(1)
+    let strings = Strings.new()
+    decode(b, mut strings, false)?.text
+}
+
+test "text records become the characters they stand for" {
+    let cases: Vec<(Vec<u8>, str)> = [
+        ([0x84], "false"), ([0x88, 0xde], "-34"), ([0x8a, 0x00, 0x80], "-32768"), ([0x8c, 0x15, 0xcd, 0x5b, 0x07], "123456789"),
+        ([0x8e, 0, 0, 0, 0x80, 0, 0, 0, 0], "2147483648"), ([0x8e, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], "-1"),
+        ([0x96, 0xff, 0x3f, 0x37, 0xf4, 0x75, 0x28, 0xca, 0x2b], "9999-12-31T23:59:59.9999999"),
+        ([0x96, 0x00, 0x40, 0x8e, 0xf9, 0x5b, 0x47, 0xc8, 0x08], "2006-05-17"),
+        ([0x9e, 3, 'a', 'b', 'c'], "YWJj"), ([0xa4, 0x88, 0x7b, 0x98, 5, 'h', 'e', 'l', 'l', 'o', 0x86, 0xa6], "123 hello true"), ([0xa8], ""),
+        ([0xac, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff], "urn:uuid:33221100-5544-7766-8899-aabbccddeeff"),
+        ([0xae, 0x00, 0xc4, 0xf5, 0x32, 0xff, 0xff, 0xff, 0xff], "-00:05:44"), ([0xb2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], "18446744073709551615"),
+        ([0xb4, 1], "true"), ([0xb6, 6, 'u', 0, 'n', 0, 'i', 0], "uni"),
+    ]
+    for c in cases { assert text_of(c.0)? == c.1 }
+}
+
+test "what is written reads back the same, whatever its length" {
+    for size in [0u64, 1, 255, 256, 65535, 65536] {
+        let long = "x".repeat(size)
+        let w = Writer {}
+        w.open("s", "Envelope")
+        w.space("s", "urn:one")
+        w.space("data", "urn:two")
+        w.attribute("s", "mustUnderstand", "1")
+        w.open("data", "value")
+        w.attribute("", "type", "data:string")
+        w.text(long)
+        w.close()
+        w.leaf("s", "path", "/data:user/data:cn")
+        w.close()
+        let strings = Strings.new()
+        let n = decode(w.b, mut strings, false)?
+        assert n.is("urn:one", "Envelope") && n.attributes[0].space == "urn:one"
+        assert n.child_text("urn:two", "value") == .Some(long) && n.children[0].attribute("type") == .Some("data:string")
+        assert n.children[1].text_name() == ("urn:two", "cn")
+    }
+}
+
+test "damaged documents are refused and never stop the program" {
+    let strings = Strings.new()
+    let broken: Vec<Vec<u8>> = [[], [1], [0x98, 1, 'x'], [0x40, 1, 'a'], [0x40, 1, 'a', 1, 1], [0x41, 1, 'p', 1, 'a', 1], [0x42, 3, 1], [0x40, 200, 1], [0x9c, 0xff, 0xff, 0xff, 0xff]]
+    for b in broken {
+        assert (try decode(b, mut strings, false)).is_err()
+    }
+    let deep: Vec<u8> = []
+    for _i in 0u64..100 { deep.push_bytes([0x40, 1, 'a']) }
+    assert (try decode(deep, mut strings, false)).is_err()
+    let good = sample([0x99, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x01, 0x56, 0x0e, 0x40, 0x09, 0x49, 0x6e, 0x76, 0x65, 0x6e, 0x74, 0x6f, 0x72, 0x79, 0x81, 0x01, 0x01])
+    for i in 0..good.len() {
+        for x in 0u64..256 {
+            let b = good.clone()
+            b[i] = x.to_u8()
+            let s = Strings.new()
+            let _ = try decode(b, mut s, false)
+            let _ = try decode(b, mut s, true)
+        }
+    }
+}

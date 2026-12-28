@@ -46,7 +46,7 @@ test, and everything in Azure was deleted afterwards.
 - **Property pages and wizards** in Active Directory Users and Computers were not
   tried. The directory lacks the entries that describe them.
 - **The Active Directory PowerShell module** (`Get-ADUser` and the rest) was not tried.
-  It needs Active Directory Web Services, which Bloodwood does not have.
+  It needs Active Directory Web Services, which Bloodwood did not have then.
 - **The DNS console** was not tried. It needs a management protocol that is missing.
 
 ## Still to test with Windows
@@ -57,6 +57,9 @@ These were built or changed after the test, or could not be examined without Win
   this test Windows gave up before it made the call, so the server never saw a request
   and event 5719 may have another cause. The server now logs why it closes an RPC
   connection, which should show it.
+- **Active Directory Web Services** with Microsoft's PowerShell module (`Get-ADUser`
+  and the rest). Microsoft's WCF libraries for .NET work with it, but the module has
+  not been run.
 - **"Detect Now"**, with the server's log open.
 
 One version of Windows was tested, as a member server. Windows 10 and 11, older

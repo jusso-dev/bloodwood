@@ -1,0 +1,339 @@
+/// Reading binary XML (MC-NBFX), with the static strings of MC-NBFS and the per-session ones of
+/// MC-NBFSE.
+namespace web
+
+/// The deepest nesting, the most elements, and the most text a session's string table may hold.
+priv const MAX_DEPTH: u64 = 64
+priv const MAX_NODES: u64 = 200000
+priv const MAX_STRINGS: u64 = 131072
+
+/// Strings a client has named in this session. The first has number 1, then 3, 5 and so on.
+pub struct Strings {
+    pub list: Vec<str> = []
+    priv size: u64 = 0
+}
+
+pub fn Strings.new() -> Strings { Strings { list: [] } }
+
+priv struct Reader {
+    b: Vec<u8>
+    at: u64 = 0
+    strings: Vec<str>
+}
+
+priv struct Open {
+    node: Node
+    /// How many namespace declarations were in force outside this element.
+    outside: u64
+}
+
+priv fn bad(why: str) -> Bad { Bad { why: why.clone() } }
+
+priv fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { Bad } {
+    if n > r.b.len() - r.at { fail bad("The message ends too early") }
+    let out = r.b.slice(r.at, r.at + n)
+    r.at += n
+    out
+}
+
+priv fn Reader.byte(mut r: Reader) -> u8 fails { Bad } {
+    if r.at >= r.b.len() { fail bad("The message ends too early") }
+    r.at += 1
+    r.b[r.at - 1]
+}
+
+priv fn Reader.size(mut r: Reader) -> u64 fails { Bad } {
+    let .Some(s) = read_size(r.b, r.at)? else { fail bad("The message ends too early") }
+    r.at = s.1
+    s.0
+}
+
+/// An unsigned number of `n` bytes, lowest first.
+priv fn Reader.number(mut r: Reader, n: u64) -> u64 fails { Bad } {
+    let b = r.take(n)?
+    let v: u64 = 0
+    for i in 0..n { v = v | (b[i].to_u64() << (8 * i)) }
+    v
+}
+
+priv fn utf8(b: [u8]) -> str fails { Bad } { std.text.from_utf8_slice(b) catch { _ => fail bad("Text is not valid UTF-8") } }
+
+priv fn Reader.string(mut r: Reader) -> str fails { Bad } {
+    let n = r.size()?
+    utf8(r.take(n)?)?
+}
+
+priv fn Reader.word(mut r: Reader) -> str fails { Bad } {
+    let n = r.size()?
+    let i = n / 2
+    if n % 2 == 0 {
+        if i >= WORDS.len() { fail bad("A string number is unknown") }
+        return WORDS[i].clone()
+    }
+    if i >= r.strings.len() { fail bad("A string number is unknown") }
+    r.strings[i].clone()
+}
+
+priv fn letter(n: u8) -> str { utf8([n + 'a']) ?? "" }
+
+priv fn signed(v: u64, bits: u64) -> str {
+    if v >> (bits - 1) == 0 { return "$v" }
+    let size = (if bits == 64 { 0u64 } else { 1u64 << bits }).wrapping_sub(v)
+    "-$size"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `.fffffff` without zeros at its end, for a part of a second in units of 100 ns.
+priv fn fraction(ticks: u64) -> str {
+    if ticks == 0 { return "" }
+    let n = ticks
+    let width: u64 = 7
+    while n % 10 == 0 {
+        n = n / 10
+        width -= 1
+    }
+    let s = "$n"
+    while s.len() < width { s = "0$s" }
+    ".$s"
+}
+
+/// Ticks of 100 ns since the start of year 1, as XML writes them.
+priv fn date_text(raw: u64) -> str {
+    let ticks = raw & 0x3fff_ffff_ffff_ffff
+    let seconds = ticks / 10_000_000
+    let days = seconds / 86400
+    // Count from 1 March of year 0, so that leap days come last (years of 365.2425 days).
+    let z = days + 306
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = "${yoe + era * 400 + (if month <= 2 { 1 } else { 0 })}"
+    while year.len() < 4 { year = "0$year" }
+    let zone = if raw >> 62 == 1 { "Z" } else { "" }
+    let rest = seconds % 86400
+    let date = "$year-${two(month)}-${two(day)}"
+    if rest == 0 && ticks % 10_000_000 == 0 { return "$date$zone" }
+    "${date}T${two(rest / 3600)}:${two(rest / 60 % 60)}:${two(rest % 60)}${fraction(ticks % 10_000_000)}$zone"
+}
+
+priv fn span_text(raw: u64) -> str {
+    let negative = raw >> 63 != 0
+    let ticks = if negative { (0u64).wrapping_sub(raw) } else { raw }
+    let s = ticks / 10_000_000
+    let days = if s >= 86400 { "${s / 86400}." } else { "" }
+    let sign = if negative { "-" } else { "" }
+    "$sign$days${two(s / 3600 % 24)}:${two(s / 60 % 60)}:${two(s % 60)}${fraction(ticks % 10_000_000)}"
+}
+
+priv fn Reader.uuid(mut r: Reader) -> str fails { Bad } {
+    let g = sec.Guid.from_bytes(r.take(16)?) catch { _ => fail bad("A UUID is damaged") }
+    g.text()
+}
+
+/// The characters a text record stands for. `kind` has its lowest bit cleared.
+priv fn Reader.value(mut r: Reader, kind: u8, in_list: bool) -> str fails { Bad } {
+    match kind {
+        0x80 => "0"
+        0x82 => "1"
+        0x84 => "false"
+        0x86 => "true"
+        0x88 => signed(r.number(1)?, 8)
+        0x8a => signed(r.number(2)?, 16)
+        0x8c => signed(r.number(4)?, 32)
+        0x8e => signed(r.number(8)?, 64)
+        0x96 => date_text(r.number(8)?)
+        0x98 | 0x9a | 0x9c => {
+            let n = r.number(1u64 << ((kind - 0x98) / 2).to_u64())?
+            utf8(r.take(n)?)?
+        }
+        0x9e | 0xa0 | 0xa2 => {
+            let n = r.number(1u64 << ((kind - 0x9e) / 2).to_u64())?
+            std.enc.base64_str(r.take(n)?, .Standard)
+        }
+        0xa4 => {
+            if in_list { fail bad("A list is inside a list") }
+            let parts: Vec<str> = []
+            loop {
+                let k = r.byte()?
+                if k == 0xa6 { break }
+                if k < 0x80 || k % 2 != 0 { fail bad("A list holds something other than text") }
+                if parts.len() > MAX_NODES { fail bad("A list is too long") }
+                parts.push(r.value(k, true)?)
+            }
+            std.text.join(parts, " ")
+        }
+        0xa8 => ""
+        0xaa => r.word()?
+        0xac => "urn:uuid:${r.uuid()?}"
+        0xae => span_text(r.number(8)?)
+        0xb0 => r.uuid()?
+        0xb2 => "${r.number(8)?}"
+        0xb4 => if r.byte()? == 0 { "false" } else { "true" }
+        0xb6 | 0xb8 | 0xba => {
+            let n = r.number(1u64 << ((kind - 0xb6) / 2).to_u64())?
+            ndr.from_utf16(r.take(n)?)
+        }
+        0xbc => {
+            let p = r.byte()?
+            if p > 25 { fail bad("A prefix is not a letter") }
+            "${letter(p)}:${r.word()?}"
+        }
+        // Floating-point and decimal numbers have no place in directory messages.
+        _ => fail bad("Record type $kind is not used here")
+    }
+}
+
+priv fn lookup(scope: Vec<(str, str)>, prefix: str) -> Option<str> {
+    if prefix == "xml" { return .Some("http://www.w3.org/XML/1998/namespace") }
+    for i in 0..scope.len() {
+        let s = scope[scope.len() - 1 - i]
+        if s.0 == prefix { return .Some(s.1.clone()) }
+    }
+    if prefix.is_empty() { .Some("") } else { .None }
+}
+
+/// The namespace that the prefix of a name inside text stands for.
+priv fn text_space(scope: Vec<(str, str)>, text: str) -> str {
+    if text.len() > 512 { return "" }
+    let steps = text.trim().split("/")
+    let parts = steps[steps.len() - 1].split(":")
+    if parts.len() != 2 { return "" }
+    lookup(scope, parts[0]) ?? ""
+}
+
+/// Read one element with its attributes and declarations. What it declares goes on `scope`.
+priv fn Reader.element(mut r: Reader, kind: u8, mut scope: Vec<(str, str)>) -> Node fails { Bad } {
+    let prefix: str = ""
+    let name: str = ""
+    match kind {
+        0x40 => name = r.string()?
+        0x41 => {
+            prefix = r.string()?
+            name = r.string()?
+        }
+        0x42 => name = r.word()?
+        0x43 => {
+            prefix = r.string()?
+            name = r.word()?
+        }
+        x if x >= 0x44 && x <= 0x5d => {
+            prefix = letter(kind - 0x44)
+            name = r.word()?
+        }
+        x if x >= 0x5e && x <= 0x77 => {
+            prefix = letter(kind - 0x5e)
+            name = r.string()?
+        }
+        _ => fail bad("Record type $kind is not used here")
+    }
+    let raw: Vec<(str, str, str)> = []
+    while r.at < r.b.len() && r.b[r.at] >= 4 && r.b[r.at] < 0x40 {
+        let a = r.byte()?
+        if raw.len() + scope.len() > 512 { fail bad("There are too many attributes") }
+        match a {
+            8 => scope.push(("", r.string()?))
+            9 => {
+                let p = r.string()?
+                scope.push((p, r.string()?))
+            }
+            0x0a => scope.push(("", r.word()?))
+            0x0b => {
+                let p = r.string()?
+                scope.push((p, r.word()?))
+            }
+            _ => {
+                let p: str = ""
+                let n: str = ""
+                match a {
+                    4 => n = r.string()?
+                    5 => {
+                        p = r.string()?
+                        n = r.string()?
+                    }
+                    6 => n = r.word()?
+                    7 => {
+                        p = r.string()?
+                        n = r.word()?
+                    }
+                    x if x >= 0x0c && x <= 0x25 => {
+                        p = letter(a - 0x0c)
+                        n = r.word()?
+                    }
+                    _ => {
+                        p = letter(a - 0x26)
+                        n = r.string()?
+                    }
+                }
+                let k = r.byte()?
+                if k < 0x80 || k % 2 != 0 { fail bad("An attribute has no value") }
+                raw.push((p, n, r.value(k, false)?))
+            }
+        }
+    }
+    let .Some(space) = lookup(scope, prefix) else { fail bad("A prefix is not declared") }
+    let node = Node { space, name }
+    for a in raw {
+        // The default namespace does not apply to attributes.
+        let s: Option<str> = if a.0.is_empty() { .Some("") } else { lookup(scope, a.0) }
+        let .Some(space) = s else { fail bad("A prefix is not declared") }
+        node.attributes.push(Attribute { space, name: a.1.clone(), value: a.2.clone() })
+    }
+    node
+}
+
+/// Read a document. With `session` set, a table of new strings comes first, and `strings` keeps
+/// them for later messages.
+pub fn decode(b: [u8], mut strings: Strings, session: bool) -> Node fails { Bad } {
+    let r = Reader { b: b.to_vec(), strings: [] }
+    if session {
+        let n = r.size()?
+        if n > r.b.len() - r.at { fail bad("The message ends too early") }
+        let end = r.at + n
+        strings.size += n
+        if strings.size > MAX_STRINGS { fail bad("The session uses too many strings") }
+        while r.at < end { strings.list.push(r.string()?) }
+        if r.at != end { fail bad("The string table is damaged") }
+    }
+    r.strings = strings.list.clone()
+    let scope: Vec<(str, str)> = []
+    let stack: Vec<Open> = []
+    let count: u64 = 0
+    loop {
+        let kind = r.byte()?
+        let ends = false
+        if kind == 1 {
+            ends = true
+        } else if kind == 2 {
+            let _ = r.string()?
+        } else if kind >= 0x40 && kind <= 0x77 {
+            count += 1
+            if stack.len() >= MAX_DEPTH || count > MAX_NODES { fail bad("The message has too many elements") }
+            let outside = scope.len()
+            let node = r.element(kind, mut scope)?
+            stack.push(Open { node, outside })
+        } else if kind >= 0x80 {
+            if stack.is_empty() { fail bad("There is text outside the document") }
+            let t = r.value(kind & 0xfe, false)?
+            let top = stack.len() - 1
+            stack[top].node.text = if stack[top].node.text.is_empty() { t } else { "${stack[top].node.text}$t" }
+            ends = kind % 2 == 1
+        } else {
+            fail bad("Record type $kind is not used here")
+        }
+        if !ends { continue }
+        let done = stack.pop() catch { _ => fail bad("An element ends twice") }
+        done.node.text_space = text_space(scope, done.node.text)
+        scope.truncate(done.outside)
+        if stack.is_empty() {
+            if r.at != r.b.len() { fail bad("There is more after the document") }
+            return done.node
+        }
+        let top = stack.len() - 1
+        stack[top].node.children.push(done.node)
+    }
+}

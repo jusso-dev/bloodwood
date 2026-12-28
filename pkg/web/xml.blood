@@ -1,0 +1,122 @@
+/// XML as a tree, for reading, and an encoder that writes binary XML directly.
+namespace web
+
+@derive(Show)
+pub struct Bad { why: str }
+
+pub struct Attribute {
+    pub space: str
+    pub name: str
+    pub value: str
+}
+
+/// An element. The names of namespaces are resolved, so prefixes do not matter to readers.
+pub struct Node {
+    pub space: str
+    pub name: str
+    pub attributes: Vec<Attribute> = []
+    pub children: Vec<Node> = []
+    pub text: str = ""
+    /// When the text is a prefixed name such as `addata:cn`, the namespace its prefix stands for.
+    pub text_space: str = ""
+}
+
+pub fn Node.is(n: Node, space: str, name: str) -> bool { n.name == name && n.space == space }
+
+pub fn Node.child(n: Node, space: str, name: str) -> Option<view Node> from { n } {
+    for i in 0..n.children.len() { if n.children[i].is(space, name) { return .Some(n.children[i]) } }
+    .None
+}
+
+/// The trimmed text of a child, or `None` when there is no such child.
+pub fn Node.child_text(n: Node, space: str, name: str) -> Option<str> { if n.child(space, name) is .Some(c) { .Some(c.text.trim().clone()) } else { .None } }
+
+/// An attribute without a namespace.
+pub fn Node.attribute(n: Node, name: str) -> Option<str> {
+    for a in n.attributes { if a.name == name && a.space.is_empty() { return .Some(a.value.clone()) } }
+    .None
+}
+
+/// The namespace and local part of text that is a prefixed name. A path such as `/a:b/c:d` gives
+/// its last step.
+pub fn Node.text_name(n: Node) -> (str, str) {
+    let t: str = n.text.trim().clone()
+    let steps = t.split("/")
+    let last: str = steps[steps.len() - 1].clone()
+    let parts = last.split(":")
+    if parts.len() == 2 { (n.text_space.clone(), parts[1].clone()) } else { ("", last) }
+}
+
+/// Writes binary XML records. The caller closes what it opens.
+pub struct Writer {
+    pub b: Vec<u8> = []
+}
+
+priv fn Writer.string(mut w: Writer, s: str) {
+    let b = std.bytes.of_str(s)
+    push_size(mut w.b, b.len())
+    w.b.push_bytes(b)
+}
+
+pub fn Writer.open(mut w: Writer, prefix: str, name: str) {
+    let p = std.bytes.of_str(prefix)
+    if p.is_empty() {
+        w.b.push(0x40)
+    } else if p.len() == 1 && p[0] >= 'a' && p[0] <= 'z' {
+        // Prefixes of one letter are part of the record type.
+        w.b.push(0x5e + (p[0] - 'a'))
+    } else {
+        w.b.push(0x41)
+        w.string(prefix)
+    }
+    w.string(name)
+}
+
+/// Declare a namespace on the element just opened. An empty prefix sets the default one.
+pub fn Writer.space(mut w: Writer, prefix: str, space: str) {
+    if prefix.is_empty() {
+        w.b.push(8)
+    } else {
+        w.b.push(9)
+        w.string(prefix)
+    }
+    w.string(space)
+}
+
+pub fn Writer.attribute(mut w: Writer, prefix: str, name: str, value: str) {
+    if prefix.is_empty() {
+        w.b.push(4)
+    } else {
+        w.b.push(5)
+        w.string(prefix)
+    }
+    w.string(name)
+    w.text(value)
+}
+
+pub fn Writer.text(mut w: Writer, s: str) {
+    let b = std.bytes.of_str(s)
+    let n = b.len()
+    if n == 0 {
+        w.b.push(0xa8)
+    } else if n < 0x100 {
+        w.b.push(0x98)
+        w.b.push(n.to_u8())
+    } else if n < 0x1_0000 {
+        w.b.push(0x9a)
+        w.b.push_u16_le(n.to_u16())
+    } else {
+        w.b.push(0x9c)
+        w.b.push_u32_le(n.to_u32())
+    }
+    w.b.push_bytes(b)
+}
+
+pub fn Writer.close(mut w: Writer) { w.b.push(1) }
+
+/// An element that holds only text.
+pub fn Writer.leaf(mut w: Writer, prefix: str, name: str, value: str) {
+    w.open(prefix, name)
+    w.text(value)
+    w.close()
+}

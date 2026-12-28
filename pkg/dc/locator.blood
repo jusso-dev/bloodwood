@@ -5,6 +5,10 @@ namespace dc
 // DS_FLAG bits this server can honestly set (MS-ADTS section 6.3.1.2).
 pub const DS_FLAGS: u32 = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x1000 | 0x4000 | 0x8000 | 0x1_0000
 pub const DS_CLOSEST: u32 = 0x80
+priv const DS_WEB_SERVICE: u32 = 0x2000
+
+/// What this server tells clients that it is.
+pub fn Core.ds_flags(c: Core) -> u32 { DS_FLAGS | (if c.config.web_services { DS_WEB_SERVICE } else { 0 }) }
 
 /// The site this server is in.
 pub fn Core.site(c: Core) -> str {
@@ -132,7 +136,7 @@ pub fn Core.netlogon(c: Core, f: dir.Filter, from: Option<[u8; 4]>) -> Option<Ve
     // LOGON_SAM_LOGON_RESPONSE_EX, or the variant for an unknown user.
     v.push_u16_le(if known { 23 } else { 25 })
     v.push_u16_le(0)
-    v.push_u32_le(DS_FLAGS | (if theirs == mine { DS_CLOSEST } else { 0 }))
+    v.push_u32_le(c.ds_flags() | (if theirs == mine { DS_CLOSEST } else { 0 }))
     v.push_bytes(head.guid.b)
     let dom = d.dns_domain()
     for n in [dom.clone(), dom.clone(), host.clone(), d.netbios_name(), std.text.upper(host.split(".")[0]), user ?? "", mine.clone(), theirs] {

@@ -18,7 +18,7 @@ check() { # name, command...
 # up (LAB_OFFSET in lab.sh).
 forward_lab() { # address, offset
     local at=$1 o=$2 p udp=
-    for p in "389 10389 udp" "10389 10389 udp" "636 10636" "3268 13268" "13268 13268" "88 10088 udp" "10088 10088 udp" "464 10464 udp" "10464 10464 udp" "53 10053 udp" "445 10445" "135 10135" "10049 10049"; do
+    for p in "389 10389 udp" "10389 10389 udp" "636 10636" "3268 13268" "13268 13268" "88 10088 udp" "10088 10088 udp" "464 10464 udp" "10464 10464 udp" "53 10053 udp" "445 10445" "135 10135" "10049 10049" "9389 19389"; do
         # shellcheck disable=SC2086
         set -- $p
         # A port of the server keeps its own number here, because DNS gives it out.

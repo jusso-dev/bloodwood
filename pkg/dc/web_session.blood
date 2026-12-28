@@ -1,0 +1,237 @@
+/// Active Directory Web Services: one connection, from framing to SOAP (MC-NMF, MS-NNS, MS-ADDM).
+///
+/// A client announces what it wants to talk to, signs in with Kerberos inside the stream, and then
+/// sends sealed SOAP messages in binary XML. Everything it may read or change goes through the same
+/// directory calls as LDAP.
+namespace dc
+
+priv const ROOT: str = "/activedirectorywebservices/windows/"
+/// Largest message, and largest piece of one inside the sealed stream.
+priv const MAX_WEB: u64 = 10485760
+priv const MAX_FRAME: u64 = 65536
+priv const PIECE: u64 = 60000
+
+@derive(Copy, Eq)
+priv enum WebStep {
+    /// Reading the preamble, in the clear.
+    Preamble
+    /// Exchanging sign-in tokens.
+    SignIn
+    /// Signed in. The preamble has yet to end.
+    Sealed
+    /// Exchanging messages.
+    Open
+}
+
+/// The services that share the port.
+@derive(Copy, Eq)
+pub enum WebEndpoint { Resource, Factory, Enumeration, Accounts, Topology }
+
+pub struct WebSession {
+    pub viewer: dir.Viewer
+    pub endpoint: WebEndpoint = .Resource
+    /// Searches that the client has not finished reading.
+    pub cursors: Vec<Cursor> = []
+    priv step: WebStep = .Preamble
+    /// Bytes from the network, and what they hold once unsealed.
+    priv input: Vec<u8> = []
+    priv plain: Vec<u8> = []
+    priv context: Option<gss.Context> = .None
+    priv encoding: u8 = 0
+    priv routed: bool = false
+    priv strings: web.Strings
+}
+
+pub fn WebSession.new(c: Core) -> WebSession { WebSession { viewer: dir.Viewer.new(c.dit.anonymous_token(), 0), strings: web.Strings.new() } }
+
+/// Whether the client has signed in. Until then the server keeps connections only briefly.
+pub fn WebSession.signed_in(s: WebSession) -> bool { s.step is .Sealed | .Open }
+
+priv fn endpoint_of(via: str) -> Option<WebEndpoint> {
+    let v = dir.fold(via)
+    let .Some(at) = (try v.find(ROOT)).ok() else { return .None }
+    match v[at + ROOT.len()..] {
+        "resource" => .Some(.Resource)
+        "resourcefactory" => .Some(.Factory)
+        "enumeration" => .Some(.Enumeration)
+        "accountmanagement" => .Some(.Accounts)
+        "topologymanagement" => .Some(.Topology)
+        _ => .None
+    }
+}
+
+/// Handle bytes from the client. Returns false when the connection should close, after `out` is sent.
+pub fn WebSession.feed(mut s: WebSession, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    s.input.push_bytes(data)
+    loop {
+        match s.step {
+            .Preamble => {
+                let got = web.next_record(s.input, 2048) catch { _ => return refuse_stream(mut out, "UnsupportedVersion") }
+                let .Some(r) = got else { return true }
+                s.input = s.input.slice(r.1, s.input.len())
+                if !s.preamble(r.0, mut out) { return false }
+            }
+            .SignIn => {
+                // Type, version 1.0, and a size with its high byte first.
+                if s.input.len() < 5 { return true }
+                let n = (s.input[3].to_u64() << 8) | s.input[4].to_u64()
+                if s.input.len() < 5 + n { return true }
+                let kind = s.input[0]
+                let token = s.input.slice(5, 5 + n)
+                s.input = s.input.slice(5 + n, s.input.len())
+                if !(kind is 0x14 | 0x16) || !s.sign_in(mut c, token, mut out) { return false }
+            }
+            _ => {
+                if s.input.len() < 4 { return true }
+                let n = sec.le32(s.input, 0).to_u64()
+                if n > MAX_FRAME || n < 16 { return false }
+                if s.input.len() < 4 + n { return true }
+                let .Some(context) = s.context.clone() else { return false }
+                let opened = context.unwrap(s.input.view_of()[4..4 + n]) catch { _ => return false }
+                // A message that is only signed could be read by anyone on the way.
+                if !opened.1 { return false }
+                s.context = .Some(context)
+                s.input = s.input.slice(4 + n, s.input.len())
+                s.plain.push_bytes(opened.0)
+                let answer: Vec<u8> = []
+                let go_on = s.records(mut c, mut answer)
+                if !s.seal(answer, mut out) || !go_on { return false }
+            }
+        }
+    }
+}
+
+/// Tell the client why its stream is refused.
+priv fn refuse_stream(mut out: Vec<u8>, why: str) -> bool {
+    out.push_bytes(web.encode_record(web.FAULT, std.bytes.of_str("${web.FAULTS}$why")))
+    false
+}
+
+priv fn WebSession.preamble(mut s: WebSession, r: web.Record, mut out: Vec<u8>) -> bool {
+    match r.kind {
+        web.VERSION => if r.body[0] != 1 { return refuse_stream(mut out, "UnsupportedVersion") }
+        web.MODE => if r.body[0] != web.DUPLEX { return refuse_stream(mut out, "UnsupportedMode") }
+        web.VIA => {
+            let .Some(e) = endpoint_of(dir.bytes_text(r.body)) else { return refuse_stream(mut out, "EndpointNotFound") }
+            s.endpoint = e
+            s.routed = true
+        }
+        web.KNOWN_ENCODING => {
+            if !(r.body[0] is web.BINARY | web.BINARY_SESSION) { return refuse_stream(mut out, "ContentTypeInvalid") }
+            s.encoding = r.body[0]
+        }
+        web.UPGRADE => {
+            if !s.routed || s.encoding == 0 || dir.bytes_text(r.body) != "application/negotiate" { return refuse_stream(mut out, "UpgradeInvalid") }
+            out.push(web.UPGRADE_OK)
+            s.step = .SignIn
+        }
+        // The preamble may only end once the stream is protected.
+        _ => return refuse_stream(mut out, "UpgradeInvalid")
+    }
+    true
+}
+
+priv fn put_handshake(mut out: Vec<u8>, kind: u8, token: [u8]) {
+    out.push_bytes([kind, 1, 0, (token.len() >> 8).to_u8(), (token.len() & 0xff).to_u8()])
+    out.push_bytes(token)
+}
+
+/// One sign-in token (MS-NNS section 3.2.5).
+priv fn WebSession.sign_in(mut s: WebSession, mut c: Core, token: [u8], mut out: Vec<u8>) -> bool needs { std.sys.Random } {
+    match (try c.greet(token, "host|ldap")) {
+        .Ok(.TryKerberos(t)) => {
+            put_handshake(mut out, 0x16, t)
+            true
+        }
+        .Ok(.Accepted(w)) => {
+            if !w.has_flags || w.flags & gss.C_CONF == 0 {
+                // ERROR_TRUST_FAILURE: the client may sign in, but not without encryption.
+                put_handshake(mut out, 0x15, [0, 0, 0, 0, 0xfe, 0x06, 0, 0])
+                return false
+            }
+            put_handshake(mut out, 0x14, w.reply)
+            s.viewer = w.viewer.clone()
+            s.context = .Some(w.context.clone())
+            s.step = .Sealed
+            c.log("web services sign-in by ${s.viewer.name}")
+            true
+        }
+        .Err(why) => {
+            c.log("web services sign-in refused with Kerberos error ${why.code}")
+            // SEC_E_LOGON_DENIED
+            put_handshake(mut out, 0x15, [0, 0, 0, 0, 0x0c, 0x03, 0x09, 0x80])
+            false
+        }
+    }
+}
+
+priv fn WebSession.seal(mut s: WebSession, data: [u8], mut out: Vec<u8>) -> bool needs { std.sys.Random } {
+    if data.is_empty() { return true }
+    let .Some(context) = s.context.clone() else { return false }
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + PIECE, data.len())
+        let salt = std.sys.Random.bytes(crypt.confounder_len(context.key.etype)) catch { _ => return false }
+        let t = context.wrap(data[at..end], true, salt) catch { _ => return false }
+        out.push_u32_le(t.len().to_u32())
+        out.push_bytes(t)
+        at = end
+    }
+    s.context = .Some(context)
+    true
+}
+
+/// Handle the records that have arrived whole inside the sealed stream.
+priv fn WebSession.records(mut s: WebSession, mut c: Core, mut out: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    loop {
+        let got = web.next_record(s.plain, MAX_WEB) catch { _ => return refuse_stream(mut out, "MaxMessageSizeExceededFault") }
+        let .Some(r) = got else { return true }
+        s.plain = s.plain.slice(r.1, s.plain.len())
+        match r.0.kind {
+            web.PREAMBLE_END => {
+                if !(s.step is .Sealed) { return false }
+                s.step = .Open
+                out.push(web.PREAMBLE_ACK)
+            }
+            web.SIZED_ENVELOPE => {
+                if !(s.step is .Open) { return false }
+                let n = web.decode(r.0.body, mut s.strings, s.encoding == web.BINARY_SESSION) catch { _ => return refuse_stream(mut out, "InvalidMessage") }
+                let q = web.read_request(n) catch { _ => return refuse_stream(mut out, "InvalidMessage") }
+                let reply: Vec<u8> = []
+                // The table of new strings, which these replies do not use.
+                if s.encoding == web.BINARY_SESSION { reply.push(0) }
+                reply.append_move(s.answer(mut c, q))
+                out.push_bytes(web.encode_record(web.SIZED_ENVELOPE, reply))
+            }
+            web.END => {
+                out.push(web.END)
+                return false
+            }
+            _ => return false
+        }
+    }
+}
+
+/// Headers of the directory's own that requests may insist on.
+priv fn known_headers() -> Vec<(str, str)> { [(AD, "instance"), (AD, "objectReferenceProperty"), (IMDA, "IdentityManagementOperation")] }
+
+pub fn WebSession.answer(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } {
+    if q.not_understood(known_headers()) is .Some(name) {
+        return web.Fault { space: AD, code: "NotUnderstood", action: AD_FAULT, reason: "The header '$name' is not supported" }.encode(q.id)
+    }
+    let r: Result<Vec<u8>, web.Fault> = match s.endpoint {
+        .Enumeration => try s.enumeration(mut c, q)
+        .Resource => try s.resource(mut c, q)
+        .Factory => try s.create(mut c, q)
+        _ => .Err(unsupported(q.action))
+    }
+    match r {
+        .Ok(b) => b
+        .Err(f) => f.encode(q.id)
+    }
+}
+
+/// WS-Addressing's fault for an action that an endpoint does not have.
+priv fn unsupported(action: str) -> web.Fault {
+    web.Fault { space: web.ADDRESSING, code: "ActionNotSupported", action: "http://www.w3.org/2005/08/addressing/fault", reason: "The action '$action' is not supported here" }
+}

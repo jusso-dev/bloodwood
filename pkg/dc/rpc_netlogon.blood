@@ -90,7 +90,7 @@ priv fn put_controller(c: Core, mut w: ndr.Writer) {
     w.pointer(true)
     w.pointer(true)
     // The names in this answer are DNS names.
-    w.u32(DS_FLAGS | DS_CLOSEST | 0xe000_0000)
+    w.u32(c.ds_flags() | DS_CLOSEST | 0xe000_0000)
     w.pointer(true)
     w.pointer(true)
     for t in ["\\\\${c.host_name()}", "\\\\$address", c.dit.dns_domain(), c.dit.dns_domain(), site.clone(), site] { w.wide_string(t) }

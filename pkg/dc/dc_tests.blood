@@ -432,6 +432,130 @@ test "a partner forest can speak only for its own users" {
     }
 }
 
+/// Both ends of a signed-in web services connection, as an ordinary user.
+priv fn web_pair(c: Core) -> (WebSession, gss.Context) {
+    let key = crypt.Key { etype: 18, bytes: Vec.filled(32, 7) }
+    let user = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Guest")) ?? 0
+    let s = WebSession.new(c)
+    s.viewer = dir.Viewer.new(c.dit.token_for(user), user)
+    s.step = .Open
+    s.encoding = web.BINARY
+    s.context = .Some(gss.Context { key: key.clone(), acceptor_key: false, is_acceptor: true, send_seq: 0, recv_seq: 0 })
+    (s, gss.Context { key, acceptor_key: false, is_acceptor: false, send_seq: 0, recv_seq: 0 })
+}
+
+/// Send one SOAP message and return the reply's body, or `None` when the server hangs up.
+priv fn web_ask(mut s: WebSession, mut c: Core, mut client: gss.Context, message: [u8], private: bool) -> Option<web.Node> needs { Store, std.sys.Random } {
+    let t = client.wrap(web.encode_record(web.SIZED_ENVELOPE, message), private, [3; 16]) catch { _ => return .None }
+    let data: Vec<u8> = []
+    data.push_u32_le(t.len().to_u32())
+    data.push_bytes(t)
+    let out: Vec<u8> = []
+    if !s.feed(mut c, data, mut out) { return .None }
+    let plain: Vec<u8> = []
+    let at: u64 = 0
+    while at < out.len() {
+        let n = sec.le32(out, at).to_u64()
+        let piece = client.unwrap(out.view_of()[at + 4..at + 4 + n]) catch { _ => return .None }
+        assert piece.1
+        plain.push_bytes(piece.0)
+        at += 4 + n
+    }
+    let .Some(r) = web.next_record(plain, 10485760) ?? .None else { return .None }
+    let strings = web.Strings.new()
+    let n = web.decode(r.0.body, mut strings, false) catch { _ => return .None }
+    (web.read_request(n) catch { _ => return .None }).body
+}
+
+/// A Get for one attribute of one object.
+priv fn web_get(reference: str) -> Vec<u8> {
+    let w = web.start("$TRANSFER/Get", "")
+    w.open("da", "BaseObjectSearchRequest")
+    w.space("da", IMDA)
+    w.space("addata", AD_DATA)
+    w.attribute("", "Dialect", XPATH_1)
+    w.leaf("da", "AttributeType", "addata:description")
+    w.close()
+    let whole = web.finish(mut w)
+    // The headers of the directory's own go in front of the other ones.
+    let h = web.Writer {}
+    h.open("", "IdentityManagementOperation")
+    h.space("", IMDA)
+    h.close()
+    h.open("", "objectReferenceProperty")
+    h.space("", AD)
+    h.text(reference)
+    h.close()
+    let mark = dir.text_bytes("Header")
+    for i in 0..whole.len() - mark.len() {
+        if whole.slice(i, i + mark.len()) == mark {
+            let out = whole.slice(0, i + mark.len())
+            out.push_bytes(h.b)
+            out.push_bytes(whole.slice(i + mark.len(), whole.len()))
+            return out
+        }
+    }
+    whole
+}
+
+test "web services answer sealed messages only, and damaged ones do no harm" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let c = lab()?
+        let get = web_get(c.dit.dn(c.dit.heads.domain))
+        let (s, client) = web_pair(c)
+        if web_ask(mut s, mut c, mut client, get, true) is .Some(n) { assert n.name == "BaseObjectSearchResponse" } else { assert false }
+        if web_ask(mut s, mut c, mut client, web_get("CN=nobody"), true) is .Some(n) { assert n.name == "Fault" } else { assert false }
+        // A message that is signed but not encrypted ends the connection.
+        assert web_ask(mut s, mut c, mut client, get, false).is_none()
+        // So does a preamble that asks for no protection, a wrong service, or something else entirely.
+        let start: Vec<u8> = [0, 1, 0, 1, 2]
+        start.push_bytes(web.encode_record(web.VIA, b"net.tcp://dc1/ActiveDirectoryWebServices/Windows/Resource"))
+        start.push_bytes([3, 8])
+        let good = start.clone()
+        good.push_bytes(web.encode_record(web.UPGRADE, b"application/negotiate"))
+        let a = WebSession.new(c)
+        let out: Vec<u8> = []
+        assert a.feed(mut c, good, mut out) && out == [web.UPGRADE_OK] && !a.signed_in()
+        let open = start.clone()
+        open.push(web.PREAMBLE_END)
+        let other: Vec<u8> = [0, 1, 0, 1, 2]
+        other.push_bytes(web.encode_record(web.VIA, b"net.tcp://dc1/Other"))
+        let refused: Vec<Vec<u8>> = [open, other, [6, 1, 0], b"GET / HTTP/1.1".to_vec()]
+        for bad in refused {
+            let x = WebSession.new(c)
+            let o: Vec<u8> = []
+            assert !x.feed(mut c, bad, mut o) && !x.signed_in()
+        }
+        // Every byte of a good message changed in turn, and noise after the sign-in starts.
+        let answered: u64 = 0
+        let (x, _) = web_pair(c)
+        for i in 0..get.len() {
+            for flip in [1u8, 0x80] {
+                let m = get.clone()
+                m[i] = m[i] ^ flip
+                let strings = web.Strings.new()
+                let n = web.decode(m, mut strings, false) catch { _ => continue }
+                let q = web.read_request(n) catch { _ => continue }
+                if x.answer(mut c, q).len() > 0 { answered += 1 }
+            }
+        }
+        assert answered > 100
+        let seed: u64 = 11
+        for _i in 0u64..500 {
+            let token: Vec<u8> = [0x16, 1, 0, 0, 40]
+            for _k in 0u64..40 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                token.push((seed >> 40).to_u8())
+            }
+            let x = WebSession.new(c)
+            let o: Vec<u8> = []
+            assert x.feed(mut c, good, mut o)
+            let _ = x.feed(mut c, token, mut o)
+            assert !x.signed_in()
+        }
+    }
+}
+
 test "RPC over TCP needs sign-in, and damaged packets do no harm" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?

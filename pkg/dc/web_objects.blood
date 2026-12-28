@@ -1,0 +1,275 @@
+/// Reading, changing, making and deleting one object (WS-Transfer with MS-WSTIM).
+namespace dc
+
+pub const TRANSFER: str = "http://schemas.xmlsoap.org/ws/2004/09/transfer"
+
+/// LDAP controls inside a request (MS-WSPELD section 2.2.3.1).
+pub fn web_controls(at: web.Node) -> Options fails { web.Fault } {
+    let list: Vec<ldap.Control> = []
+    if at.child(AD, "controls") is .Some(all) {
+        for x in all.children {
+            if !x.is(AD, "control") { continue }
+            let value: Vec<u8> = []
+            if x.child_text(AD, "controlValue") is .Some(t) { value = from_base64(t)? }
+            let critical = dir.fold(x.attribute("criticality") ?? "false") is "true" | "1"
+            list.push(ldap.Control { oid: x.attribute("type") ?? "", critical, value })
+        }
+    }
+    let o = read_controls(list) catch { dir.Fault { code, win, text, matched } => fail directory_fault(dir.Fault { code, win, text, matched }) }
+    // The stream is always sealed.
+    o.how.is_private = true
+    o
+}
+
+pub fn from_base64(t: str) -> Vec<u8> fails { web.Fault } {
+    // XML may break base64 over several lines.
+    let packed: Vec<u8> = []
+    for b in dir.text_bytes(t) { if !(b is ' ' | 9 | 10 | 13) { packed.push(b) } }
+    std.enc.base64_decode_vec(packed, .Standard) catch { _ => fail bad_request("A value is not valid base64") }
+}
+
+/// The values of an attribute as LDAP has them.
+priv fn Core.web_values(c: Core, attr: str, at: Option<web.Node>) -> Vec<Vec<u8>> fails { web.Fault } {
+    let out: Vec<Vec<u8>> = []
+    let .Some(holder) = at else { return out }
+    let names = if c.dit.schema.attr_id(attr) is .Some(id) { c.dit.schema.attr(id).syntax is .Dn } else { false }
+    for x in holder.children {
+        if !x.is(AD, "value") { continue }
+        let binary = x.attributes.any({ a => a.space == web.XSI && a.name == "type" && a.value.ends_with("base64Binary") })
+        if binary {
+            out.push(from_base64(x.text)?)
+        } else if names {
+            // An object may be named by its GUID.
+            let id = c.dit.resolve(web_name(x.text.trim().clone())) catch { _ => {
+                out.push(dir.text_bytes(x.text))
+                continue
+            } }
+            out.push(dir.text_bytes(c.dit.dn(id)))
+        } else {
+            out.push(dir.text_bytes(x.text))
+        }
+    }
+    out
+}
+
+priv fn Core.reference_of(c: Core, q: web.Request) -> Option<u64> fails { web.Fault } {
+    let .Some(t) = q.header(AD, "objectReferenceProperty") else { fail bad_request("The request names no object") }
+    c.web_reference(t) catch { dir.Fault { code, win, text, matched } => fail directory_fault(dir.Fault { code, win, text, matched }) }
+}
+
+/// A name the directory reads for sure, whatever characters the object's own name has.
+priv fn Core.sure_name(c: Core, id: u64) -> str { if c.dit.get(id) is .Some(o) { "<GUID=${o.guid.text()}>" } else { "" } }
+
+/// Requests about one object (MS-WSTIM section 3.2).
+pub fn WebSession.resource(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } fails { web.Fault } {
+    let global = c.web_is_global(q)?
+    let extended = q.header(IMDA, "IdentityManagementOperation").is_some()
+    let body = q.body.clone() ?? web.Node { space: "", name: "" }
+    match q.action {
+        "http://schemas.xmlsoap.org/ws/2004/09/transfer/Get" => {
+            let target = c.reference_of(q)?
+            if !extended {
+                let w = web.start("$TRANSFER/GetResponse", q.id)
+                s.whole_object(mut c, mut w, target, global, web_controls(body)?.view)?
+                return web.finish(mut w)
+            }
+            if !body.is(IMDA, "BaseObjectSearchRequest") { fail bad_request("The body is not a BaseObjectSearchRequest") }
+            if body.attribute("Dialect") != .Some(XPATH_1) { fail bad_dialect() }
+            let view = web_controls(body)?.view
+            let w = web.start("$TRANSFER/GetResponse", q.id)
+            w.open("da", "BaseObjectSearchResponse")
+            w.space("da", IMDA)
+            declare(mut w)
+            let named = false
+            for x in body.children {
+                if !x.is(IMDA, "AttributeType") { continue }
+                named = true
+                w.open("da", "PartialAttribute")
+                let one = Wanted {}
+                let (space, name) = x.text_name()
+                if space == AD && name == "all" {
+                    s.whole_object(mut c, mut w, target, global, view)?
+                } else if (try one.add(c.dit, x)).is_ok() {
+                    // What the object lacks, or the directory does not know, stays empty.
+                    let e = s.read(mut c, target, global, one.attrs, view)?
+                    if one.attrs.len() > 0 { for a in e.attrs { put_attribute(c.dit, mut w, a.0, a.1) } }
+                    if target is .Some(id) { for m in one.made { c.put_made_attribute(mut s.viewer, mut w, id, m) } }
+                }
+                w.close()
+            }
+            if !named {
+                w.open("da", "PartialAttribute")
+                s.whole_object(mut c, mut w, target, global, view)?
+                w.close()
+            }
+            w.close()
+            web.finish(mut w)
+        }
+        "http://schemas.xmlsoap.org/ws/2004/09/transfer/Put" => {
+            if global { fail unavailable("The global catalog cannot be changed") }
+            if !extended || !body.is(IMDA, "ModifyRequest") { fail bad_request("Changes need a ModifyRequest") }
+            if body.attribute("Dialect") != .Some(XPATH_1) { fail bad_dialect() }
+            s.modify(mut c, q, body)?
+            let w = web.start("$TRANSFER/PutResponse", q.id)
+            web.finish(mut w)
+        }
+        "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete" => {
+            if global { fail unavailable("The global catalog cannot be changed") }
+            let .Some(id) = c.reference_of(q)? else { fail bad_request("The root DSE cannot be deleted") }
+            let how = web_controls(body)?.how
+            how.legacy = c.config.legacy
+            s.change(mut c, [.Delete { dn: c.sure_name(id) }], how)?
+            let w = web.start("$TRANSFER/DeleteResponse", q.id)
+            web.finish(mut w)
+        }
+        _ => fail unsupported(q.action)
+    }
+}
+
+pub fn WebSession.change(s: WebSession, mut c: Core, ops: Vec<ldap.Op>, how: dir.How) needs { Store, std.sys.Random } fails { web.Fault } {
+    c.transact(s.viewer, s.viewer.name, ops, how) catch { dir.Fault { code, win, text, matched } => fail directory_fault(dir.Fault { code, win, text, matched }) }
+}
+
+/// Read attributes of one object, or of the root DSE.
+priv fn WebSession.read(mut s: WebSession, mut c: Core, target: Option<u64>, global: bool, attrs: Vec<str>, view: dir.View) -> dir.Entry fails { web.Fault } {
+    let .Some(id) = target else { return dir.Entry { id: 0, dn: "", attrs: c.root_dse(attrs, s.viewer) } }
+    let v = view.clone()
+    v.global = global
+    let wanted: Vec<str> = if attrs.is_empty() { ["1.1"] } else { attrs.clone() }
+    let found = c.dit.search(mut s.viewer, dir.Query { base: c.sure_name(id), scope: .Base, filter: .Present("objectClass"), attrs: wanted, view: v }) catch {
+        dir.Fault { code, win, text, matched } => fail directory_fault(dir.Fault { code, win, text, matched })
+    }
+    let .Some(e) = found.entries.get_cloned(0) else { fail directory_fault(dir.no_object("")) }
+    e
+}
+
+/// An object with all the attributes that LDAP shows by default.
+priv fn WebSession.whole_object(mut s: WebSession, mut c: Core, mut w: web.Writer, target: Option<u64>, global: bool, view: dir.View) fails { web.Fault } {
+    let all = Wanted.all()
+    let e = s.read(mut c, target, global, all.attrs, view)?
+    if target.is_some() {
+        w.open("addata", if c.dit.get(e.id) is .Some(o) { c.dit.class_name(o) } else { "top" })
+        declare(mut w)
+        for m in all.made { c.put_made_attribute(mut s.viewer, mut w, e.id, m) }
+    } else {
+        w.open("addata", "top")
+        declare(mut w)
+        w.open("ad", "objectReferenceProperty")
+        put_value(mut w, b"11111111-1111-1111-1111-111111111111", false)
+        w.close()
+    }
+    for a in e.attrs { put_attribute(c.dit, mut w, a.0, a.1) }
+    w.close()
+}
+
+/// The attribute a change is about.
+priv fn change_target(x: web.Node) -> (str, str) fails { web.Fault } {
+    let .Some(t) = x.child(IMDA, "AttributeType") else { fail bad_request("A change names no attribute") }
+    let n = t.text_name()
+    if n.0 != AD && n.0 != AD_DATA { fail bad_request("The attribute '${t.text.trim()}' is not known") }
+    n
+}
+
+priv fn one_text(at: Option<web.Node>) -> str fails { web.Fault } {
+    if at is .Some(h) { if h.child_text(AD, "value") is .Some(t) { return t } }
+    fail bad_request("A change has no value")
+}
+
+/// ModifyRequest (MS-WSTIM section 3.2.4.2).
+priv fn WebSession.modify(mut s: WebSession, mut c: Core, q: web.Request, body: web.Node) needs { Store, std.sys.Random } fails { web.Fault } {
+    let target = c.reference_of(q)?
+    let how = web_controls(body)?.how
+    how.legacy = c.config.legacy
+    let mods: Vec<dir.Mod> = []
+    let rdn: Option<str> = .None
+    let parent: Option<str> = .None
+    for x in body.children {
+        if !x.is(IMDA, "Change") { continue }
+        let (space, name) = change_target(x)?
+        let value: Option<web.Node> = if x.child(IMDA, "AttributeValue") is .Some(n) { .Some(n.to_owned()) } else { .None }
+        let kind: dir.ModKind = match dir.fold(x.attribute("Operation") ?? "") {
+            "add" => .Add
+            "replace" => .Replace
+            "delete" => .Delete
+            other => fail bad_request("The operation '$other' is not known")
+        }
+        if space == AD {
+            if !(kind is .Replace) { fail bad_request("'$name' can only be replaced") }
+            match made_of(name) {
+                .Some(.Rdn) => rdn = .Some(one_text(value)?)
+                .Some(.Parent) => parent = .Some(c.parent_name(one_text(value)?)?)
+                _ => fail bad_request("'$name' cannot be changed")
+            }
+            continue
+        }
+        let values = c.web_values(name, value)?
+        if kind is .Add && values.is_empty() { fail bad_request("There is nothing to add to '$name'") }
+        mods.push(dir.Mod { kind, attr: name, values })
+    }
+    let ops: Vec<ldap.Op> = []
+    let .Some(id) = target else {
+        if rdn.is_some() || parent.is_some() || mods.is_empty() { fail bad_request("The root DSE cannot be changed like this") }
+        s.change(mut c, [.Modify { dn: "", mods }], how)?
+        return
+    }
+    let dn = c.sure_name(id)
+    if mods.len() > 0 { ops.push(.Modify { dn: dn.clone(), mods }) }
+    if rdn.is_some() || parent.is_some() {
+        let old = dir.parse_dn(c.dit.dn(id)) catch { _ => fail unavailable("The object has a damaged name") }
+        ops.push(.ModifyDn { dn, rdn: rdn ?? dir.format_dn([old[0].clone()]), delete_old: true, parent })
+    }
+    if ops.is_empty() { fail bad_request("The request changes nothing") }
+    s.change(mut c, ops, how)?
+}
+
+/// The distinguished name of a parent given by GUID or name.
+priv fn Core.parent_name(c: Core, text: str) -> str fails { web.Fault } {
+    let id = c.web_reference(text) catch { dir.Fault { code, win, text, matched } => fail directory_fault(dir.Fault { code, win, text, matched }) }
+    let .Some(p) = id else { fail bad_request("The root DSE has no children") }
+    c.dit.dn(p)
+}
+
+/// AddRequest (MS-WSTIM section 3.3.4.1).
+pub fn WebSession.create(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } fails { web.Fault } {
+    if q.action != "$TRANSFER/Create" { fail unsupported(q.action) }
+    if c.web_is_global(q)? { fail unavailable("The global catalog cannot be changed") }
+    let body = q.body.clone() ?? web.Node { space: "", name: "" }
+    if q.header(IMDA, "IdentityManagementOperation").is_none() || !body.is(IMDA, "AddRequest") { fail bad_request("New objects need an AddRequest") }
+    if body.attribute("Dialect") != .Some(XPATH_1) { fail bad_dialect() }
+    let how = web_controls(body)?.how
+    how.legacy = c.config.legacy
+    let attrs: Vec<dir.Mod> = []
+    let rdn: str = ""
+    let parent: str = ""
+    for x in body.children {
+        if !x.is(IMDA, "AttributeTypeAndValue") { continue }
+        let (space, name) = change_target(x)?
+        let value: Option<web.Node> = if x.child(IMDA, "AttributeValue") is .Some(n) { .Some(n.to_owned()) } else { .None }
+        if space == AD {
+            match made_of(name) {
+                .Some(.Rdn) => rdn = one_text(value)?
+                .Some(.Parent) => parent = c.parent_name(one_text(value)?)?
+                _ => fail bad_request("'$name' cannot be set")
+            }
+            continue
+        }
+        let values = c.web_values(name, value)?
+        if values.len() > 0 { attrs.push(dir.Mod { kind: .Add, attr: name, values }) }
+    }
+    if rdn.is_empty() || parent.is_empty() { fail bad_request("A new object needs a relative name and a parent") }
+    let dn = "$rdn,$parent"
+    s.change(mut c, [.Add { dn: dn.clone(), attrs }], how)?
+    let made = c.dit.resolve(dn) catch { _ => fail unavailable("The new object cannot be found") }
+    let guid = if c.dit.get(made) is .Some(o) { o.guid.text() } else { "" }
+    let w = web.start("$TRANSFER/CreateResponse", q.id)
+    w.open("t", "ResourceCreated")
+    w.space("t", TRANSFER)
+    w.space("ad", AD)
+    w.leaf("a", "Address", "net.tcp://${c.host_name()}:9389/ActiveDirectoryWebServices/Windows/Resource")
+    w.open("a", "ReferenceParameters")
+    w.leaf("ad", "objectReferenceProperty", guid)
+    w.leaf("ad", "instance", q.header(AD, "instance") ?? "ldap:389")
+    w.close()
+    w.close()
+    web.finish(mut w)
+}

@@ -2,7 +2,7 @@
 namespace bloodwood
 
 @derive(Copy, Eq)
-pub enum Kind { Ldap, Ldaps, Catalog, Local, Kerberos, Kpasswd, Dns, Smb, Rpc, Partner }
+pub enum Kind { Ldap, Ldaps, Catalog, Local, Kerberos, Kpasswd, Dns, Smb, Rpc, Web, Partner }
 
 /// A connection's transport. Exactly one of the three is set.
 pub struct Wire {
@@ -17,6 +17,7 @@ pub struct Conn {
     session: Option<dc.Session>
     smb: Option<dc.SmbSession> = .None
     rpc: Option<dc.RpcSession> = .None
+    web: Option<dc.WebSession> = .None
     /// Bytes of a length-prefixed message that is not complete yet.
     rx: Vec<u8> = []
     tx: std.bytes.Bytes
@@ -109,6 +110,7 @@ pub fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fail
 /// Open every socket and start watching it. The caller closes `l` if this fails.
 priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_path: str) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll } fails { Failure } {
     let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port), (.Rpc, s.mapper_port), (.Rpc, s.rpc_port)]
+    if s.web_services { tcp.push((.Web, s.web_port)) }
     for t in tcp { l.listeners.push(Listener { kind: t.0, fd: listen_on(s.listen, t.1)? }) }
     let udp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port)]
     for t in udp { l.datagrams.push(Datagram { kind: t.0, fd: datagram_on(s.listen, t.1)? }) }
@@ -260,7 +262,8 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
         }
         let smb: Option<dc.SmbSession> = if kind is .Smb { .Some(dc.SmbSession.new()) } else { .None }
         let rpc: Option<dc.RpcSession> = if kind is .Rpc { .Some(dc.RpcSession.over_tcp(l.core)) } else { .None }
-        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
+        let web: Option<dc.WebSession> = if kind is .Web { .Some(dc.WebSession.new(l.core)) } else { .None }
+        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, web, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
     }
 }
 
@@ -474,6 +477,12 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
         c.tx.push_bytes(out)
         return
     }
+    if std.mem.replace(mut c.web, .None) is .Some(x) {
+        if !x.feed(mut l.core, data, mut out) { c.closing = true }
+        c.web = .Some(x)
+        c.tx.push_bytes(out)
+        return
+    }
     c.rx.push_bytes(data)
     if c.kind is .Partner { return l.partner_reply(mut c) }
     // Kerberos puts a 4-byte length in front of each message on TCP, and DNS a 2-byte one.
@@ -535,11 +544,14 @@ priv fn Loop.one_datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) -
     true
 }
 
+/// Whether a web services client has yet to sign in.
+priv fn Conn.is_waiting(c: Conn) -> bool { if c.web is .Some(w) { !w.signed_in() } else { false } }
+
 /// Close connections that have been idle too long.
 priv fn Loop.sweep(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = std.sys.Clock.now()
     for i in 0..l.conns.len() {
-        let limit = if l.conns[i] is .Some(c) { if c.wire.shake.is_some() || c.kind is .Partner { SHAKE_NS } else { IDLE_NS } } else { continue }
+        let limit = if l.conns[i] is .Some(c) { if c.wire.shake.is_some() || c.kind is .Partner || c.is_waiting() { SHAKE_NS } else { IDLE_NS } } else { continue }
         let old = if l.conns[i] is .Some(c) { now - c.last_ns > limit } else { false }
         if !old { continue }
         if std.mem.replace(mut l.conns[i], .None) is .Some(c) {

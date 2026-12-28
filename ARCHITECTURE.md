@@ -9,11 +9,11 @@ owns the sockets, the clock and the disk.
      event loop, TLS, storage, admin CLI
                     |
                     dc
-   LDAP, KDC, kpasswd, DNS, locator, SMB, RPC
-     |        |       |       |        |
-   ldap      krb     gss     dns   smb rpc ndr   wire formats
-     |        |       |       |        |
-     +--------+--- asn1 ------+--------+
+   LDAP, KDC, kpasswd, DNS, locator, SMB, RPC, web services
+     |        |       |       |        |        |
+   ldap      krb     gss     dns   smb rpc ndr  web   wire formats
+     |        |       |       |        |        |
+     +--------+--- asn1 ------+--------+--------+
                     |
                    dir
   schema, object tree, search, updates, accounts
@@ -27,7 +27,7 @@ owns the sockets, the clock and the disk.
 **Parsers have no permissions.** Every package under `pkg/` declares `caps: []`,
 and the compiler refuses code there that opens a file or socket. A bug in a
 parser can produce a wrong answer, but it has no direct way to reach the system.
-The LDAP, Kerberos, DNS, GSS, BER, SMB, RPC and security
+The LDAP, Kerberos, DNS, GSS, BER, SMB, RPC, binary XML and security
 descriptor parsers each have a test that feeds them damaged input.
 
 **Protocol code does no I/O.** An LDAP session takes bytes in and puts bytes
@@ -141,6 +141,22 @@ sends zeros and relies on the sealed connection, and Samba 4.22 agrees with both
 SYSVOL has one owner, the PDC emulator. The other servers send it a list of their
 files with hashes, and it answers with what to change. They refuse writes
 themselves, because the next copy would undo them.
+
+## Web services (`pkg/web`, `pkg/dc/web_*.blood`)
+
+Microsoft's PowerShell module for Active Directory does not use LDAP. It sends SOAP
+messages in a binary form of XML, over .NET's own message framing, on port 9389.
+`pkg/web` reads and writes all three layers. `web_session.blood` takes a connection
+from its preamble through a Kerberos sign-in to sealed messages. It refuses clients
+that only want signing.
+
+The services add no rules of their own. Each request becomes the same search or
+change that LDAP makes, with the same access checks and in the same transaction
+code, so the two cannot disagree about who may do what. `web_view.blood` turns
+objects into XML and errors into SOAP faults.
+
+A search is a cursor that belongs to one connection. A connection may have five, and
+each lasts at most 30 minutes, as on Windows.
 
 ## DNS forwarding (`app/forward.blood`)
 

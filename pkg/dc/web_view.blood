@@ -1,0 +1,290 @@
+/// The directory as XML (MS-ADDM): names, values, attributes that only the web services have, and
+/// how directory errors become SOAP faults.
+namespace dc
+
+pub const AD: str = "http://schemas.microsoft.com/2008/1/ActiveDirectory"
+pub const AD_DATA: str = "http://schemas.microsoft.com/2008/1/ActiveDirectory/Data"
+pub const AD_FAULT: str = "http://schemas.microsoft.com/2008/1/ActiveDirectory/Data/fault"
+pub const IMDA: str = "http://schemas.microsoft.com/2006/11/IdentityManagement/DirectoryAccess"
+pub const XPATH_1: str = "http://schemas.microsoft.com/2008/1/ActiveDirectory/Dialect/XPath-Level-1"
+priv const TRANSFER_FAULT: str = "http://schemas.xmlsoap.org/ws/2004/09/transfer/fault"
+priv const WSMAN: str = "http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+priv const WSMAN_FAULT: str = "http://schemas.dmtf.org/wbem/wsman/1/wsman/fault"
+priv const ADDRESSING_FAULT: str = "http://schemas.xmlsoap.org/ws/2004/08/addressing/fault"
+/// The reference that stands for the root DSE.
+priv const ROOT_DSE: str = "11111111-1111-1111-1111-111111111111"
+
+/// The attributes made up for XML, which LDAP does not have.
+@derive(Copy, Eq)
+pub enum Made { Reference, Parent, Name, Rdn }
+
+/// What a client wants to see of an object.
+pub struct Wanted {
+    pub attrs: Vec<str> = []
+    pub made: Vec<Made> = []
+}
+
+pub fn made_of(name: str) -> Option<Made> {
+    match dir.fold(name) {
+        "objectreferenceproperty" => .Some(.Reference)
+        "container-hierarchy-parent" => .Some(.Parent)
+        "distinguishedname" => .Some(.Name)
+        "relativedistinguishedname" => .Some(.Rdn)
+        _ => .None
+    }
+}
+
+/// Everything, for a client that names nothing.
+pub fn Wanted.all() -> Wanted { Wanted { attrs: ["*"], made: [.Reference, .Parent, .Name, .Rdn] } }
+
+/// Add one name from a request, with its range if it has one.
+pub fn Wanted.add(mut w: Wanted, d: dir.Dit, n: web.Node) fails { web.Fault } {
+    let (space, name) = n.text_name()
+    if space == AD {
+        if name == "all" {
+            w.attrs.push("*")
+            return
+        }
+        if made_of(name) is .Some(m) {
+            if !w.made.contains(m) { w.made.push(m) }
+            return
+        }
+    }
+    if space != AD_DATA || (d.schema.attr_id(name).is_none() && !is_root_name(name)) { fail not_an_attribute(n.text.trim().clone()) }
+    let range: str = ""
+    if n.attribute("RangeLow") is .Some(low) {
+        let from = dir.parse_u64(low.trim().clone()) ?? 0
+        let high = n.attribute("RangeHigh") ?? "*"
+        let to: str = if dir.parse_u64(high.trim().clone()) is .Some(x) { "$x" } else { "*" }
+        range = ";range=$from-$to"
+    }
+    w.attrs.push("$name$range")
+}
+
+/// Names that only the root DSE has. They are not in the schema.
+priv fn is_root_name(name: str) -> bool {
+    dir.fold(name) is "currenttime" | "subschemasubentry" | "dsservicename" | "namingcontexts" | "defaultnamingcontext" | "schemanamingcontext"
+        | "configurationnamingcontext" | "rootdomainnamingcontext" | "supportedcontrol" | "supportedldapversion" | "supportedldappolicies"
+        | "highestcommittedusn" | "supportedsaslmechanisms" | "dnshostname" | "ldapservicename" | "servername" | "supportedcapabilities"
+        | "issynchronized" | "isglobalcatalogready" | "domainfunctionality" | "forestfunctionality" | "domaincontrollerfunctionality" | "supportedextension"
+}
+
+pub fn not_an_attribute(name: str) -> web.Fault {
+    let w = web.Writer {}
+    w.open("", "EnumerateFault")
+    w.space("", AD)
+    w.leaf("", "Error", "Selection or Sort property's value is not a valid Active Directory attribute.")
+    w.leaf("", "ShortError", "InvalidPropertyValueDetail")
+    w.leaf("", "InvalidProperty", name)
+    w.close()
+    web.Fault { space: AD, code: "InvalidPropertyFault", action: AD_FAULT, reason: "Sorting or Selection Property is invalid.", detail: w.b }
+}
+
+/// Declare the prefixes that [[put_object]] uses.
+pub fn declare(mut w: web.Writer) {
+    w.space("ad", AD)
+    w.space("addata", AD_DATA)
+    w.space("xsi", web.XSI)
+    w.space("xsd", web.XSD)
+}
+
+/// The LDAP syntax's name in this protocol, and whether values travel as base64 (MS-ADDM section 2.3.4).
+priv fn syntax_name(s: dir.Syntax) -> (str, bool) {
+    match s {
+        .Dn => ("DSDNString", false)
+        .ObjectId => ("ObjectIdentifier", false)
+        .CaseExact => ("CaseString", false)
+        .CaseIgnore => ("TeletexString", false)
+        .Printable => ("PrintableString", false)
+        .Ia5 => ("IA5String", false)
+        .Numeric => ("NumericString", false)
+        .DnBinary => ("DNBinary", false)
+        .OrName => ("ORName", false)
+        .Bool => ("Boolean", false)
+        .Int => ("Integer", false)
+        .Enumeration => ("Enumeration", false)
+        .Octets => ("OctetString", true)
+        .ReplicaLink => ("ReplicaLink", true)
+        .UtcTime => ("UTCTimeString", false)
+        .GeneralTime => ("GeneralizedTimeString", false)
+        .Unicode => ("UnicodeString", false)
+        .Address => ("PresentationAddress", false)
+        .DnString => ("DNString", false)
+        .AccessPoint => ("AccessPoint", false)
+        .Descriptor => ("NTSecurityDescriptor", true)
+        .LargeInt => ("LargeInteger", false)
+        .SidValue => ("SidString", true)
+    }
+}
+
+/// A value as XML text. Characters that XML cannot carry are replaced.
+priv fn xml_text(v: [u8]) -> str {
+    let out: Vec<u8> = []
+    for b in v { out.push(if b < 0x20 && !(b is 9 | 10 | 13) { '?' } else { b }) }
+    dir.bytes_text(out)
+}
+
+priv fn put_value(mut w: web.Writer, v: [u8], base64: bool) {
+    w.open("ad", "value")
+    w.attribute("xsi", "type", if base64 { "xsd:base64Binary" } else { "xsd:string" })
+    w.text(if base64 { std.enc.base64_str(v, .Standard) } else { xml_text(v) })
+    w.close()
+}
+
+priv fn put_made(mut w: web.Writer, name: str, value: str) {
+    w.open("ad", name)
+    put_value(mut w, dir.text_bytes(value), false)
+    w.close()
+}
+
+/// One attribute whose name may end in the range that its values cover.
+pub fn put_attribute(d: dir.Dit, mut w: web.Writer, label: str, values: Vec<Vec<u8>>) {
+    let parts = label.split(";range=")
+    let name = parts[0]
+    let kind: (str, bool) = ("UnicodeString", false)
+    let shown: str = name.clone()
+    if d.schema.attr_id(name) is .Some(id) {
+        kind = syntax_name(d.schema.attr(id).syntax)
+        // The root DSE has names of its own, spelled as LDAP has them.
+        if !is_root_name(name) { shown = d.schema.attr(id).name.clone() }
+    }
+    w.open("addata", shown)
+    w.attribute("", "LdapSyntax", kind.0)
+    if parts.len() == 2 {
+        let ends = parts[1].split("-")
+        let from = dir.parse_u64(ends[0]) ?? 0
+        w.attribute("", "RangeLow", "$from")
+        // The last piece says `*`, so a client knows that it has everything.
+        w.attribute("", "RangeHigh", if ends.len() == 2 { ends[1].clone() } else { "*" })
+    }
+    for v in values { put_value(mut w, v, kind.1) }
+    w.close()
+}
+
+/// One attribute that only the web services have, or nothing when the object lacks it.
+pub fn Core.put_made_attribute(c: Core, mut v: dir.Viewer, mut w: web.Writer, id: u64, m: Made) {
+    let .Some(o) = c.dit.get(id) else { return }
+    match m {
+        .Reference => if v.can_read(c.dit, o, dir.A_OBJECT_GUID) { put_made(mut w, "objectReferenceProperty", o.guid.text()) }
+        .Parent => if o.nc_dn.is_empty() { if c.dit.get(o.parent) is .Some(p) { put_made(mut w, "container-hierarchy-parent", p.guid.text()) } }
+        .Name => put_made(mut w, "distinguishedName", c.dit.dn(id))
+        .Rdn => {
+            let parts = dir.parse_dn(c.dit.dn(id)) catch { _ => return }
+            put_made(mut w, "relativeDistinguishedName", dir.format_dn([parts[0].clone()]))
+        }
+    }
+}
+
+/// An object, named for its class, with what the client wants of it.
+pub fn Core.put_object(c: Core, mut v: dir.Viewer, mut w: web.Writer, e: dir.Entry, made: Vec<Made>) {
+    let .Some(o) = c.dit.get(e.id) else { return }
+    w.open("addata", c.dit.class_name(o))
+    for m in made { c.put_made_attribute(mut v, mut w, e.id, m) }
+    for a in e.attrs { put_attribute(c.dit, mut w, a.0, a.1) }
+    w.close()
+}
+
+/// The object a request is about: a GUID or a distinguished name. `None` is the root DSE.
+pub fn Core.web_reference(c: Core, text: str) -> Option<u64> fails { dir.Fault } {
+    let t: str = text.trim().clone()
+    if t == ROOT_DSE { return .None }
+    if t.is_empty() { fail dir.fault(dir.NO_SUCH_OBJECT, 0x2030, "The request names no object") }
+    .Some(c.dit.resolve(web_name(t))?)
+}
+
+/// A bare GUID in the form the directory reads, and any other name unchanged.
+pub fn web_name(t: str) -> str { if (try sec.Guid.parse(t)).is_ok() && !t.contains("=") { "<GUID=$t>" } else { t.clone() } }
+
+/// Which copy of the directory a request is about, from its `instance` header: the global catalog
+/// or the domain. The standard ports are accepted wherever the server listens.
+pub fn Core.web_is_global(c: Core, q: web.Request) -> bool fails { web.Fault } {
+    let t = q.header(AD, "instance") ?? "ldap:389"
+    let port: str = if t.starts_with("ldap:") { t[5..].clone() } else { "" }
+    if port == "389" || port == "${c.config.ldap_port}" { return false }
+    if port == "3268" || port == "${c.config.gc_port}" { return true }
+    fail unavailable("There is no directory at '$t'")
+}
+
+/// The fault for everything that has no fault of its own.
+pub fn unavailable(why: str) -> web.Fault {
+    web.Fault { receiver: true, space: web.ADDRESSING_2004, code: "EndpointUnavailable", action: ADDRESSING_FAULT, reason: why.clone(), detail: error_detail(why) }
+}
+
+pub fn bad_request(why: str) -> web.Fault {
+    web.Fault { space: WSMAN, code: "SchemaValidationError", action: WSMAN_FAULT, reason: why.clone(), detail: error_detail(why) }
+}
+
+pub fn bad_dialect() -> web.Fault {
+    web.Fault { space: WSMAN, code: "FragmentDialectNotSupported", action: WSMAN_FAULT, reason: "The requested dialect is not supported." }
+}
+
+priv fn error_detail(why: str) -> Vec<u8> {
+    let w = web.Writer {}
+    w.open("", "FaultDetail")
+    w.space("", AD)
+    w.leaf("", "Error", why)
+    w.close()
+    w.b
+}
+
+/// The Windows error for an LDAP result (MS-ADDM, note 8).
+priv fn windows_error(code: u32) -> u32 {
+    match code {
+        1 => 8224, 2 => 8225, 3 => 8226, 4 => 8227, 5 => 8229, 6 => 8230, 7 => 8231, 8 => 8232, 10 => 8235, 11 => 8228, 12 => 8236, 13 => 8237
+        16 => 8202, 17 => 8204, 18 => 8238, 19 => 8239, 20 => 8205, 21 => 8203, 32 => 8240, 34 => 8242, 48 => 8233, 49 => 1326, 50 => 5
+        51 => 8206, 52 => 8207, 53 => 8245, 54 => 8246, 64 => 8247, 65 => 8212, 66 => 8213, 67 => 8214, 68 => 5010, 69 => 8215, 71 => 8249
+        _ => 31
+    }
+}
+
+/// A directory error as a SOAP fault (MS-WSTIM section 3.1.4.2).
+pub fn directory_fault(f: dir.Fault) -> web.Fault {
+    let o = ldap.Outcome.from_fault(f)
+    let w = web.Writer {}
+    w.open("", "FaultDetail")
+    w.space("", AD)
+    w.leaf("", "Error", f.text)
+    w.open("", "DirectoryError")
+    w.leaf("", "Message", f.text)
+    w.leaf("", "ErrorCode", "${f.code}")
+    w.leaf("", "ExtendedErrorMessage", o.text)
+    w.leaf("", "MatchedDN", f.matched)
+    w.leaf("", "Win32ErrorCode", "${windows_error(f.code)}")
+    w.close()
+    w.close()
+    let r = web.Fault { space: WSMAN, code: "SchemaValidationError", action: WSMAN_FAULT, reason: f.text.clone(), detail: w.b }
+    match f.code {
+        50 => {
+            r.code = "AccessDenied"
+            r.reason = "The operation failed due to insufficient access rights."
+        }
+        68 => {
+            r.code = "AlreadyExists"
+            r.reason = "The supplied entry already exists."
+        }
+        32 => {
+            r.space = web.ADDRESSING_2004
+            r.code = "DestinationUnreachable"
+            r.action = ADDRESSING_FAULT
+            r.reason = "The operation was attempted on a nonexistent directory object."
+        }
+        19 | 20 => {
+            r.space = TRANSFER
+            r.code = "InvalidRepresentation"
+            r.action = TRANSFER_FAULT
+        }
+        53 => {
+            r.space = IMDA
+            r.code = "UnwillingToPerform"
+            r.action = "$IMDA/fault"
+        }
+        16 | 17 | 21 | 34 | 64 | 65 => {}
+        _ => {
+            r.receiver = true
+            r.space = web.ADDRESSING_2004
+            r.code = "EndpointUnavailable"
+            r.action = ADDRESSING_FAULT
+        }
+    }
+    r
+}

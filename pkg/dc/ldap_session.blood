@@ -176,57 +176,54 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
         out.push_bytes(ldap.encode_result(id, tag, result(dir.OPERATIONS_ERROR, 0x4dc, "A successful bind must be completed on this connection"), []))
         return true
     }
-    let o = s.update(mut c, q.op, opts.how) catch {
-        dir.Fault { code, win, text, matched } => ldap.Outcome.from_fault(dir.Fault { code, win, text, matched })
-    }
+    let o = ldap.Outcome {}
+    if (try c.transact(s.viewer, s.who, [q.op.clone()], opts.how)) is .Err(f) { o = ldap.Outcome.from_fault(f) }
     out.push_bytes(ldap.encode_result(id, tag, o, []))
     true
 }
 
-priv fn Session.update(mut s: Session, mut c: Core, op: ldap.Op, how: dir.How) -> ldap.Outcome needs { Store, std.sys.Random } fails { dir.Fault } {
+/// Make changes that all succeed or all fail, and note them in the log as `who`'s.
+pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, how: dir.How) needs { Store, std.sys.Random } fails { dir.Fault } {
     c.dit.begin()
-    let r: Result<(), dir.Fault> = match op {
-        .Modify { dn, mods } => {
-            if dn.is_empty() {
-                try c.root_operation(s.viewer, mods)
-            } else {
-                match (try c.dit.resolve(dn)) {
-                    .Ok(id) => try c.dit.modify(s.viewer, id, mods, how)
+    for op in ops {
+        let r: Result<(), dir.Fault> = match op {
+            .Modify { dn, mods } => {
+                if dn.is_empty() {
+                    try c.root_operation(v, mods)
+                } else {
+                    match (try c.dit.resolve(dn)) {
+                        .Ok(id) => try c.dit.modify(v, id, mods, how)
+                        .Err(f) => .Err(f.clone())
+                    }
+                }
+            }
+            .Add { dn, attrs } => {
+                match (try c.dit.add(v, dn, attrs, how)) {
+                    .Ok(_) => .Ok(())
                     .Err(f) => .Err(f.clone())
                 }
             }
-        }
-        .Add { dn, attrs } => {
-            match (try c.dit.add(s.viewer, dn, attrs, how)) {
-                .Ok(_) => .Ok(())
-                .Err(f) => .Err(f.clone())
+            .Delete { dn } => {
+                match (try c.dit.resolve(dn)) {
+                    .Ok(id) => try c.dit.delete(v, id, how)
+                    .Err(f) => .Err(f.clone())
+                }
             }
-        }
-        .Delete { dn } => {
-            match (try c.dit.resolve(dn)) {
-                .Ok(id) => try c.dit.delete(s.viewer, id, how)
-                .Err(f) => .Err(f.clone())
+            .ModifyDn { dn, rdn, parent, .. } => {
+                match (try c.dit.resolve(dn)) {
+                    .Ok(id) => try c.dit.rename(v, id, rdn, parent, how)
+                    .Err(f) => .Err(f.clone())
+                }
             }
+            _ => .Ok(())
         }
-        .ModifyDn { dn, rdn, parent, .. } => {
-            match (try c.dit.resolve(dn)) {
-                .Ok(id) => try c.dit.rename(s.viewer, id, rdn, parent, how)
-                .Err(f) => .Err(f.clone())
-            }
-        }
-        _ => .Ok(())
-    }
-    match r {
-        .Ok(_) => {
-            c.finish(true)?
-            c.log("change by ${s.who}: ${describe(op)}")
-            ldap.Outcome {}
-        }
-        .Err(f) => {
+        if r is .Err(f) {
             c.finish(false)?
-            ldap.Outcome.from_fault(f)
+            fail f.clone()
         }
     }
+    c.finish(true)?
+    for op in ops { c.log("change by $who: ${describe(op)}") }
 }
 
 /// One line about a change, without any values.

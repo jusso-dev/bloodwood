@@ -1,0 +1,252 @@
+/// Searching (WS-Enumeration with MS-WSDS). A search is a cursor that the client pulls pages from.
+namespace dc
+
+priv const WSEN: str = "http://schemas.xmlsoap.org/ws/2004/09/enumeration"
+priv const LDAP_QUERY: str = "http://schemas.microsoft.com/2008/1/ActiveDirectory/Dialect/LdapQuery"
+/// The limits Windows has: searches open at once, seconds a search lives, and the longest it can.
+priv const MAX_CURSORS: u64 = 5
+priv const CURSOR_LIFE: i64 = 300
+priv const CURSOR_MOST: i64 = 1800
+/// Most objects in one answer.
+priv const MAX_PULL: u64 = 1000
+
+pub struct Cursor {
+    pub id: str
+    priv query: dir.Query
+    priv made: Vec<Made>
+    priv until: i64
+    /// The base does not resolve. Clients hear of it when they pull.
+    priv broken: Option<dir.Fault> = .None
+}
+
+priv fn no_cursor() -> web.Fault {
+    web.Fault { space: WSEN, code: "InvalidEnumerationContext", action: "$WSEN/fault", reason: "Invalid enumeration context specified in the request." }
+}
+
+/// A moment in the form XML uses.
+priv fn moment(unix: i64) -> str {
+    let t = dir.format_time(unix)
+    "${t[0..4]}-${t[4..6]}-${t[6..8]}T${t[8..10]}:${t[10..12]}:${t[12..14]}Z"
+}
+
+/// Seconds in a duration such as `PT5M`, or `None` for anything else. Years and months are refused.
+priv fn duration(t: str) -> Option<i64> {
+    let b = dir.text_bytes(t)
+    if b.len() < 3 || b[0] != 'P' { return .None }
+    let total: i64 = 0
+    let n: i64 = 0
+    let digits = false
+    let in_time = false
+    let in_fraction = false
+    for i in 1..b.len() {
+        let x = b[i]
+        if x >= '0' && x <= '9' {
+            if !in_fraction {
+                if n > 1_000_000_000 { return .None }
+                n = n * 10 + (x - '0').to_i64()
+            }
+            digits = true
+            continue
+        }
+        if x == 'T' {
+            if in_time || digits { return .None }
+            in_time = true
+            continue
+        }
+        if !digits { return .None }
+        if x == '.' {
+            in_fraction = true
+            continue
+        }
+        let unit: i64 = match x { 'D' => 86400, 'H' => 3600, 'M' => 60, 'S' => 1, _ => return .None }
+        if (x == 'D') == in_time { return .None }
+        total += n * unit
+        n = 0
+        digits = false
+        in_fraction = false
+    }
+    if digits { .None } else { .Some(total) }
+}
+
+/// When a search should end: the client's wish, which is a duration or a moment, within limits.
+priv fn search_end(now: i64, wish: Option<str>) -> i64 fails { web.Fault } {
+    let .Some(t) = wish else { return now + CURSOR_LIFE }
+    let bad = web.Fault { space: WSEN, code: "InvalidExpirationTime", action: "$WSEN/fault", reason: "The expiration time is not valid." }
+    if duration(t) is .Some(n) {
+        if n == 0 { fail bad }
+        return now + std.num.min(n, CURSOR_MOST)
+    }
+    // A moment in UTC: keep its digits.
+    let digits: Vec<u8> = []
+    for b in dir.text_bytes(t) {
+        if b == '.' || b == 'Z' { break }
+        if b >= '0' && b <= '9' { digits.push(b) }
+    }
+    digits.push_bytes(b".0Z")
+    let .Some(at) = dir.parse_time(digits) else { fail bad }
+    if at <= now { fail bad }
+    std.num.min(at, now + CURSOR_MOST)
+}
+
+pub fn WebSession.enumeration(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { std.sys.Random } fails { web.Fault } {
+    let now = c.dit.now
+    s.cursors.retain({ x => x.until > now })
+    let .Some(body) = q.body else { fail bad_request("The request is empty") }
+    match q.action {
+        "http://schemas.xmlsoap.org/ws/2004/09/enumeration/Enumerate" => s.enumerate(c, q, body)?
+        "http://schemas.xmlsoap.org/ws/2004/09/enumeration/Pull" => s.pull(mut c, q, body)?
+        "http://schemas.xmlsoap.org/ws/2004/09/enumeration/Renew" => {
+            let i = s.cursor_of(body)?
+            s.cursors[i].until = search_end(now, body.child_text(WSEN, "Expires"))?
+            s.expires(q, "Renew", i)
+        }
+        "http://schemas.xmlsoap.org/ws/2004/09/enumeration/GetStatus" => {
+            let i = s.cursor_of(body)?
+            s.expires(q, "GetStatus", i)
+        }
+        "http://schemas.xmlsoap.org/ws/2004/09/enumeration/Release" => {
+            let i = s.cursor_of(body)?
+            let _ = try s.cursors.remove(i)
+            let w = web.start("$WSEN/ReleaseResponse", q.id)
+            web.finish(mut w)
+        }
+        _ => fail unsupported(q.action)
+    }
+}
+
+priv fn WebSession.cursor_of(s: WebSession, body: web.Node) -> u64 fails { web.Fault } {
+    let id = body.child_text(WSEN, "EnumerationContext") ?? ""
+    for i in 0..s.cursors.len() { if s.cursors[i].id == id { return i } }
+    fail no_cursor()
+}
+
+/// The answer to Renew and GetStatus.
+priv fn WebSession.expires(s: WebSession, q: web.Request, verb: str, i: u64) -> Vec<u8> {
+    let w = web.start("$WSEN/${verb}Response", q.id)
+    w.open("e", "${verb}Response")
+    w.space("e", WSEN)
+    w.leaf("e", "Expires", moment(s.cursors[i].until))
+    if verb == "Renew" { w.leaf("e", "EnumerationContext", s.cursors[i].id) }
+    w.close()
+    web.finish(mut w)
+}
+
+/// Start a search (MS-WSDS section 3.1.4.1).
+priv fn WebSession.enumerate(mut s: WebSession, c: Core, q: web.Request, body: web.Node) -> Vec<u8> needs { std.sys.Random } fails { web.Fault } {
+    if s.cursors.len() >= MAX_CURSORS {
+        fail web.Fault { space: AD, code: "EnumerationContextLimitExceeded", action: AD_FAULT, reason: "Too many enumeration contexts open." }
+    }
+    let global = c.web_is_global(q)?
+    let until = search_end(c.dit.now, body.child_text(WSEN, "Expires"))?
+    let base = c.dit.dn(c.dit.heads.domain)
+    let filter: dir.Filter = .Present("objectClass")
+    let scope: dir.Scope = .Subtree
+    let broken: Option<dir.Fault> = .None
+    let wrong = web.Fault { space: WSEN, code: "CannotProcessFilter", action: "$WSEN/fault", reason: "Invalid query language expression." }
+    if body.child(WSEN, "Filter") is .Some(f) {
+        if (f.attribute("Dialect") ?? LDAP_QUERY) != LDAP_QUERY {
+            fail web.Fault { space: WSEN, code: "FilterDialectRequestedUnavailable", action: "$WSEN/fault", reason: "The requested filtering dialect is not supported." }
+        }
+        if f.child(LDAP_QUERY, "LdapQuery") is .Some(x) {
+            filter = ldap.parse_filter(x.child_text(LDAP_QUERY, "Filter") ?? "(objectClass=*)") catch { _ => fail wrong }
+            scope = match dir.fold(x.child_text(LDAP_QUERY, "Scope") ?? "subtree") {
+                "base" => .Base
+                "onelevel" => .One
+                "subtree" => .Subtree
+                _ => fail wrong
+            }
+            let name = x.child_text(LDAP_QUERY, "BaseObject") ?? base
+            base = web_name(name)
+            // An empty base stands for the whole forest, which only the global catalog has.
+            if name.is_empty() && !global { broken = .Some(dir.no_object("")) }
+        }
+    }
+    let wanted = Wanted {}
+    if body.child(AD, "Selection") is .Some(x) {
+        if x.attribute("Dialect") != .Some(XPATH_1) { fail bad_selection() }
+        for p in x.children { if p.is(AD, "SelectionProperty") { wanted.add(c.dit, p)? } }
+        if !wanted.made.contains(.Reference) { wanted.made.insert(0, .Reference) catch { _ => {} } }
+        if wanted.attrs.is_empty() { wanted.attrs.push("1.1") }
+    } else {
+        wanted = Wanted.all()
+    }
+    let sort: Vec<dir.SortKey> = []
+    if body.child(AD, "Sorting") is .Some(x) {
+        if x.attribute("Dialect") != .Some(XPATH_1) { fail bad_selection() }
+        if x.children.len() != 1 { fail bad_sort() }
+        let p = x.children[0]
+        let (space, name) = p.text_name()
+        if space != AD_DATA { fail bad_sort() }
+        if c.dit.schema.attr_id(name).is_none() { fail not_an_attribute(p.text.trim().clone()) }
+        sort.push(dir.SortKey { attr: name, reverse: dir.fold(p.attribute("Ascending") ?? "true") is "false" | "0" })
+    }
+    let raw = std.sys.Random.bytes(16) catch { _ => fail unavailable("There are no random numbers") }
+    let guid = sec.Guid.from_bytes(raw) catch { _ => fail unavailable("There are no random numbers") }
+    let id = guid.text()
+    let view = dir.View { global, no_referrals: true }
+    s.cursors.push(Cursor { id: id.clone(), query: dir.Query { base, scope, filter, attrs: wanted.attrs, view, sort }, made: wanted.made, until, broken })
+    let w = web.start("$WSEN/EnumerateResponse", q.id)
+    w.open("e", "EnumerateResponse")
+    w.space("e", WSEN)
+    w.leaf("e", "Expires", moment(until))
+    w.leaf("e", "EnumerationContext", id)
+    w.close()
+    web.finish(mut w)
+}
+
+priv fn bad_selection() -> web.Fault {
+    let w = web.Writer {}
+    w.open("ad", "SupportedSelectOrSortDialect")
+    w.space("ad", AD)
+    w.text(XPATH_1)
+    w.close()
+    web.Fault { space: AD, code: "UnsupportedSelectOrSortDialectFault", action: AD_FAULT, reason: "Specified dialect for Selection properties (or Sorting property) is not supported.", detail: w.b }
+}
+
+priv fn bad_sort() -> web.Fault { web.Fault { space: AD, code: "InvalidSortKey", action: AD_FAULT, reason: "Invalid sorting property." } }
+
+/// Read the next page (MS-WSDS section 3.1.4.2).
+priv fn WebSession.pull(mut s: WebSession, mut c: Core, q: web.Request, body: web.Node) -> Vec<u8> fails { web.Fault } {
+    let i = s.cursor_of(body)?
+    if body.child(WSEN, "MaxCharacters").is_some() {
+        fail web.Fault { space: AD, code: "MaxCharsNotSupported", action: AD_FAULT, reason: "MaxChars specified in the request." }
+    }
+    // One element is the default in WS-Enumeration.
+    let most = dir.parse_u64(body.child_text(WSEN, "MaxElements") ?? "1") ?? 0
+    if most == 0 { fail bad_request("MaxElements is not valid") }
+    if s.cursors[i].broken is .Some(f) { fail directory_fault(f) }
+    let opts = web_controls(body)?
+    let ask = s.cursors[i].query.clone()
+    ask.limit = std.num.min(most, MAX_PULL)
+    ask.view = dir.View { global: ask.view.global || opts.view.global, no_referrals: true, ..opts.view.clone() }
+    let found = c.dit.search(mut s.viewer, ask) catch {
+        dir.Fault { code, win, text, matched } => fail directory_fault(dir.Fault { code, win, text, matched })
+    }
+    let w = web.start("$WSEN/PullResponse", q.id)
+    w.open("e", "PullResponse")
+    w.space("e", WSEN)
+    declare(mut w)
+    if found.next != 0 { w.leaf("e", "EnumerationContext", s.cursors[i].id) }
+    w.open("e", "Items")
+    for e in found.entries { c.put_object(mut s.viewer, mut w, e, s.cursors[i].made) }
+    w.close()
+    if found.next == 0 {
+        // Nothing is left, so the search is over.
+        w.open("e", "EndOfSequence")
+        w.close()
+        let _ = try s.cursors.remove(i)
+    } else {
+        s.cursors[i].query.after = found.next
+    }
+    w.close()
+    web.finish(mut w)
+}
+
+test "durations and moments decide when a search ends" {
+    assert duration("PT5M") == .Some(300) && duration("P1DT1H") == .Some(90000) && duration("PT10.5S") == .Some(10)
+    for t in ["", "P", "PT", "5M", "P5M", "PT5", "PT5X", "P1Y", "PTT5M"] { assert duration(t).is_none() }
+    assert moment(1230000000) == "2008-12-23T02:40:00Z"
+    assert search_end(1230000000, .None)? == 1230000300 && search_end(1230000000, .Some("P9D"))? == 1230001800
+    assert search_end(1230000000, .Some("2008-12-23T02:41:00.5Z"))? == 1230000060
+    assert (try search_end(1230000000, .Some("2001-01-01T00:00:00Z"))).is_err() && (try search_end(0, .Some("soon"))).is_err()
+}

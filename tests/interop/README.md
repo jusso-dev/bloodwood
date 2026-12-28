@@ -43,5 +43,9 @@ side. `LAB_OFFSET` moves a lab's ports up to make that possible, and
 is `linux-winbind.sh` with `KERBEROS_CHANNEL=1`, against a lab with
 `LAB_SETTINGS=netlogon_kerberos=true`.
 
+The `web` suite needs a client built on Microsoft's WCF libraries for .NET. Build it
+once with `tests/interop/adws/build.sh`, which needs the .NET 10 SDK. It is a test tool,
+and the only thing here that is not Blood, shell or Python.
+
 Each run of `linux-join.sh`, `linux-kerberos.sh` or `linux-winbind.sh` joins a
 machine called `CLIENT1`, so start a fresh lab before each one.

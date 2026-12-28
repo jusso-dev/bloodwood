@@ -17,5 +17,6 @@ Package {
         Dep { name: "rpc", caps: [] }
         Dep { name: "sec", caps: [] }
         Dep { name: "smb", caps: [] }
+        Dep { name: "web", caps: [] }
     ]
 }

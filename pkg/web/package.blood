@@ -1,0 +1,11 @@
+/// SOAP over .NET message framing: records (MC-NMF), binary XML (MC-NBFX, MC-NBFS, MC-NBFSE) and
+/// envelopes. Pure functions: no host access.
+Package {
+    name: "web"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "ndr", caps: [] }
+        Dep { name: "sec", caps: [] }
+    ]
+}
