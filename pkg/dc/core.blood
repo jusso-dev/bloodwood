@@ -55,6 +55,8 @@ pub struct Core {
     pub events: Vec<str>
     /// Servers that joined through this one, for the server program to start pulling from.
     pub joined: Vec<Partner> = []
+    /// Servers that have something this one should pull at once.
+    pub nudged: Vec<str> = []
     /// One line about each partner, kept by the server program.
     pub pulls: Vec<str> = []
 }

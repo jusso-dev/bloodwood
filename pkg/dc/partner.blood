@@ -11,6 +11,8 @@ pub const OP_FILES: str = "2.25.226789364328980999206227386426424181753.5"
 pub const OP_TRUST: str = "2.25.226789364328980999206227386426424181753.6"
 pub const OP_ROLE: str = "2.25.226789364328980999206227386426424181753.7"
 pub const OP_CONTACT: str = "2.25.226789364328980999206227386426424181753.8"
+/// "Pull from me now."
+pub const OP_NUDGE: str = "2.25.226789364328980999206227386426424181753.9"
 pub const OP_STATUS: str = "2.25.226789364328980999206227386426424181753.4"
 
 /// Replicating Directory Changes, and the right that adds secrets.
@@ -150,6 +152,12 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             if dsa == 0 { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may say where it is") }
             let p = Partner.decode(value) catch { _ => fail bad }
             if !c.keep_contact(dsa, p.address, p.ca_pem) { fail refuse(dir.UNAVAILABLE, 0x1d, "The address could not be saved") }
+            []
+        }
+        _ if oid == OP_NUDGE => {
+            let dsa = c.dsa_of(v.account)
+            if dsa == 0 { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for this") }
+            c.nudged.push(c.server_host(dsa))
             []
         }
         _ if oid == OP_TRUST => {

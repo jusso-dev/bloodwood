@@ -163,6 +163,8 @@ pub struct Dit {
     priv undo: Map<u64, Option<Obj>>
     /// Someone wants to know what changes, and what has changed since the last time it was told.
     pub watched: bool = false
+    /// A change made here should reach the other servers at once.
+    pub urgent: bool = false
     pub changed: Vec<Changed> = []
     priv in_tx: bool = false
     priv old_heads: Heads = Heads {}
@@ -460,6 +462,7 @@ pub fn Dit.schema_changed(d: Dit) -> bool { d.schema_dirty }
 /// Make the open transaction permanent. Returns whether the schema has to be rebuilt.
 pub fn Dit.commit(mut d: Dit) -> bool {
     if d.undo.len() > 0 { d.usn += 1 }
+    if !d.urgent { for id in d.undo.keys_view() { if d.get(id) is .Some(o) { if d.is_urgent(o) { d.urgent = true; break } } } }
     if d.watched {
         let ids = d.undo.keys()
         ids.sort()
@@ -492,6 +495,17 @@ pub fn Dit.commit(mut d: Dit) -> bool {
     d.in_tx = false
     d.schema_dirty
 }
+
+/// Whether the latest change was made here, and is one that cannot wait for the next regular pull
+/// (MS-ADTS section 3.1.1.5.1.7).
+priv fn Dit.is_urgent(d: Dit, o: Obj) -> bool {
+    for a in [A_PWD_LAST_SET, A_LOCKOUT_TIME, A_USER_ACCOUNT_CONTROL] { if o.find(a) is .Some(x) { if d.is_latest(x.stamp) { return true } } }
+    if !o.attrs.any({ x => d.is_latest(x.stamp) }) { return false }
+    for c in ["attributeSchema", "classSchema", "crossRef", "nTDSDSA", "rIDManager", "secret"] { if d.is_a(o, c) { return true } }
+    false
+}
+
+priv fn Dit.is_latest(d: Dit, s: Stamp) -> bool { s.origin_usn == d.usn && s.origin == d.invocation }
 
 /// The next object id.
 pub fn Dit.take_id(mut d: Dit) -> u64 {

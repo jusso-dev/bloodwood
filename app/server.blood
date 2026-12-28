@@ -36,6 +36,8 @@ pub struct Conn {
     /// The address and certificate authority in use, for a connection to a partner.
     route: Option<dc.Partner> = .None
     fetched: bool = false
+    /// This connection only tells the partner that there are changes.
+    nudge: bool = false
 }
 
 @derive(Copy, Eq)
@@ -55,6 +57,13 @@ pub struct Pull {
     /// Since the start: whether a connection was tried, and whether its changes arrived.
     tried: bool = false
     heard: bool = false
+    /// The partner has news. Pull again, even if a pull is under way.
+    again: bool = false
+    /// This server has news for the partner: whether it still has to be told, whether that is under
+    /// way, and when it was last done.
+    tell: bool = false
+    telling: bool = false
+    told: i64 = 0
 }
 
 pub struct Listener {
@@ -229,6 +238,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
         if l.core.dit.changed.len() > 0 { l.tell_watchers(mut poller, server) }
         l.settle()
         l.adopt_partners()
+        l.pass_news(mut poller)
         l.start_pulls(mut poller)
         for line in l.core.events { std.sys.Stdio.eprintln(line) }
         l.core.events.clear()

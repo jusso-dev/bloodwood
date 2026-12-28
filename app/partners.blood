@@ -102,7 +102,7 @@ priv const WORK_NS: u64 = 300_000_000_000
 priv const MAX_ROUNDS: u64 = 64
 
 /// Start connecting to partner number `i`. Returns false when that fails at once.
-priv fn Loop.dial(mut l: Loop, mut poller: std.sys.Poller, i: u64, errand: Option<Errand>) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn Loop.dial(mut l: Loop, mut poller: std.sys.Poller, i: u64, errand: Option<Errand>, nudge: bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let by_file = l.pulls[i].by_file
     if errand is .Some(e) { if e.second { by_file = !by_file } }
     let route = l.pulls[i].route(by_file)
@@ -115,7 +115,7 @@ priv fn Loop.dial(mut l: Loop, mut poller: std.sys.Poller, i: u64, errand: Optio
         std.sys.Net.close_quiet(move fd)
         return false
     }
-    l.put_conn(mut poller, slot, Conn { kind: .Partner, wire: Wire { fd: .Some(fd) }, session: .None, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now(), writable: true, partner: i, route: .Some(route), errand: errand.clone() })
+    l.put_conn(mut poller, slot, Conn { kind: .Partner, wire: Wire { fd: .Some(fd) }, session: .None, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now(), writable: true, partner: i, route: .Some(route), errand: errand.clone(), nudge })
     true
 }
 
@@ -124,7 +124,7 @@ pub fn Loop.fetch_role(mut l: Loop, mut poller: std.sys.Poller, slot: u64, age: 
     let host = if l.core.dit.role_owner(role) is .Some(id) { l.core.server_host(id) } else { "" }
     for i in 0..l.pulls.len() {
         if dir.fold(l.pulls[i].partner.host) != dir.fold(host) { continue }
-        if l.dial(mut poller, i, .Some(Errand { role, slot, age, until_ns: std.sys.Clock.now() + ERRAND_NS, second })) { return }
+        if l.dial(mut poller, i, .Some(Errand { role, slot, age, until_ns: std.sys.Clock.now() + ERRAND_NS, second }), false) { return }
         l.no_contact(i, slot, age, role, second)
         return
     }
@@ -157,12 +157,38 @@ pub fn Loop.tend_partners(mut l: Loop, mut poller: std.sys.Poller) needs { std.s
     }
 }
 
+/// Urgent replication: tell every partner when something changed here that cannot wait, and pull at
+/// once from those that say so themselves. Whoever cannot be told finds out at its next pull.
+pub fn Loop.pass_news(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = l.core.dit.now
+    for host in std.mem.replace(mut l.core.nudged, []) {
+        for i in 0..l.pulls.len() {
+            if dir.fold(l.pulls[i].partner.host) != dir.fold(host) { continue }
+            l.pulls[i].next = now
+            l.pulls[i].again = l.pulls[i].busy
+        }
+    }
+    if l.core.dit.urgent {
+        l.core.dit.urgent = false
+        for i in 0..l.pulls.len() { l.pulls[i].tell = true }
+    }
+    for i in 0..l.pulls.len() {
+        let p = l.pulls[i]
+        // Many changes in a row make one message a second.
+        if !p.tell || p.telling || p.retired || p.told == now { continue }
+        l.pulls[i].tell = false
+        l.pulls[i].told = now
+        l.pulls[i].telling = l.dial(mut poller, i, .None, true)
+    }
+}
+
 pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = l.core.dit.now
     for i in 0..l.pulls.len() {
         if l.pulls[i].busy || l.pulls[i].retired || l.pulls[i].next > now { continue }
         l.pulls[i].next = now + l.interval
-        if l.dial(mut poller, i, .None) {
+        l.pulls[i].again = false
+        if l.dial(mut poller, i, .None, false) {
             l.pulls[i].busy = true
         } else {
             l.pulls[i].last = "cannot connect"
@@ -217,6 +243,16 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             l.errand_reply(mut c, next, outcome, value)
             if c.closing { return }
             continue
+        }
+        if c.nudge {
+            // An older server does not know the message, which does no harm.
+            if c.step is .SigningIn && outcome.code == 0 {
+                c.step = .Telling
+                queue(mut c, 6, .Extended { oid: dc.OP_NUDGE, value: [] })
+                continue
+            }
+            c.closing = true
+            return
         }
         if outcome.code != 0 && !(c.step is .Telling | .AskingRids) {
             l.pulls[c.partner].last = "refused: ${outcome.text}"
@@ -345,9 +381,14 @@ pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
         }
         return
     }
+    if c.nudge {
+        l.pulls[c.partner].telling = false
+        return
+    }
     // An errand that is done has nothing to do with the regular pulls.
     if c.fetched { return }
     l.pulls[c.partner].busy = false
+    if l.pulls[c.partner].again { l.pulls[c.partner].next = l.core.dit.now }
     l.pulls[c.partner].tried = true
     // Not even a sign-in: the address or the certificate may be wrong.
     if c.step is .Connecting | .SigningIn { l.pulls[c.partner].missed() }
