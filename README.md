@@ -29,8 +29,10 @@ Everything here has been used by software that Bloodwood did not write.
 | LDAPS and StartTLS (TLS 1.3) | OpenLDAP, OpenSSL |
 | Signed and encrypted LDAP with Kerberos (GSSAPI, SPNEGO) | OpenLDAP, `adcli`, SSSD, Impacket |
 | Kerberos tickets with AES-256 and AES-128 | MIT Kerberos, macOS Heimdal |
+| Kerberos armoring (FAST), which hides sign-ins and can be required | MIT Kerberos |
+| Following changes with DirSync and change notifications | ldap3 |
 | PAC with user, group and signature data | Samba `net ads kerberos pac dump` |
-| Constrained delegation and protocol transition | MIT `kvno` |
+| Constrained and resource-based delegation, and protocol transition | MIT `kvno` |
 | Password changes that explain which rule failed | MIT `kpasswd`, `adcli` |
 | SYSVOL and NETLOGON shares over SMB 2.1 to 3.1.1, always signed | Samba `smbclient` |
 | Remote procedure calls for users, groups, names and shares (SAMR, LSA, SRVSVC) | Samba `rpcclient` and `net rpc`, Impacket |
@@ -46,18 +48,19 @@ Everything here has been used by software that Bloodwood did not write.
 | DNS updates signed with Kerberos | BIND `nsupdate -g` |
 
 Several servers can share a domain. Each takes changes and pulls the others'
-changes over TLS, and conflicts settle the same way everywhere. SYSVOL files are
+changes over TLS, and conflicts settle the same way everywhere. Password changes
+and lockouts are passed on at once. SYSVOL files are
 changed on the PDC emulator and copied to the rest. The operations master roles
 move between servers with `bloodwood roles take` or `samba-tool`. This uses
 Bloodwood's own protocol, so a Windows domain controller cannot take part.
 
 It also has password and lockout policies, fine-grained password policies,
 access control lists with inheritance, AdminSDHolder protection, Protected
-Users, tombstones, restoring deleted objects, and schema extension over LDAP.
+Users, tombstones, a recycle bin that restores group membership, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 680 work and
-have tests, about 720 are partial, and **the rest are not started**. The large
+with sources and an honest status for each. Of 6,342 items, about 860 work and
+have tests, about 600 are partial, and **the rest are not started**. The large
 missing pieces are trusts with Windows domains, replication with Windows servers,
 NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
