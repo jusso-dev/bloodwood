@@ -96,4 +96,15 @@ expect "until an administrator says so" $bw roles take rid schema --seize --home
 expect "then it does" $bw set 'CN=Common-Name,CN=Schema,CN=Configuration,DC=corp,DC=example,DC=test' adminDescription=x --home "$A"
 serve "$B"
 expect "hearing from the other server settles the rest" soon $bw roles take pdc --home "$A"
+
+# The other server is gone for good, and is removed while the holder waits for it.
+halt "$B"
+halt "$A"
+serve "$A"
+expect "a lone holder waits again" no $bw roles take pdc --home "$A"
+OL=${OPENLDAP_BIN:-/opt/homebrew/opt/openldap/bin}; [ -d "$OL" ] || OL=/usr/bin
+for dn in "CN=DC2,CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration" "CN=DC3,CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration"; do
+    LDAPTLS_CACERT="$A/tls/ca.pem" LDAPTLS_REQCERT=allow "$OL/ldapdelete" -r -x -H "ldaps://127.0.0.1:$((10636 + OA))" -D administrator@corp.example.test -w Red-Gum-Sap-2027 "$dn,DC=corp,DC=example,DC=test"
+done
+expect "it stops waiting once the others are removed" soon $bw roles take pdc --home "$A"
 exit $bad

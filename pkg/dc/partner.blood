@@ -150,7 +150,7 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             let dsa = c.dsa_of(v.account)
             if dsa == 0 { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may say where it is") }
             let p = Partner.decode(value) catch { _ => fail bad }
-            c.keep_contact(dsa, p.address, p.ca_pem)
+            if !c.keep_contact(dsa, p.address, p.ca_pem) { fail refuse(dir.UNAVAILABLE, 0x1d, "The address could not be saved") }
             []
         }
         _ if oid == OP_TRUST => {

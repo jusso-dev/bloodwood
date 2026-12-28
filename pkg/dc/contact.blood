@@ -18,12 +18,13 @@ pub fn Core.write_contact(mut c: Core, dsa: u64, address: str, ca_pem: [u8]) nee
     let _ = c.dit.add(sys, "CN=$ENTRY,${c.dit.dn(k.server)}", [dir.put("objectClass", "serviceConnectionPoint"), dir.Mod { kind: .Add, attr: "serviceBindingInformation", values }], dir.How {})?
 }
 
-/// Keep a server's entry right. It changes when the server's settings or certificate do.
-pub fn Core.keep_contact(mut c: Core, dsa: u64, address: str, ca_pem: [u8]) needs { Store, std.sys.Random } {
-    if c.contact_of(dsa) is .Some(p) { if p.address == address && p.ca_pem == ca_pem.to_vec() { return } }
+/// Keep a server's entry right. It changes when the server's settings or certificate do. Returns
+/// whether it is right now.
+pub fn Core.keep_contact(mut c: Core, dsa: u64, address: str, ca_pem: [u8]) -> bool needs { Store, std.sys.Random } {
+    if c.contact_of(dsa) is .Some(p) { if p.address == address && p.ca_pem == ca_pem.to_vec() { return true } }
     c.dit.begin()
     let ok = (try c.write_contact(dsa, address, ca_pem)).is_ok()
-    let _ = try c.finish(ok)
+    (try c.finish(ok)).is_ok() && ok
 }
 
 priv fn Core.contact_of(c: Core, dsa: u64) -> Option<Partner> {
