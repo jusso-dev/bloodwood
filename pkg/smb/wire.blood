@@ -1,0 +1,143 @@
+/// The SMB2 header, signatures and key derivation.
+namespace smb
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+// Commands.
+pub const NEGOTIATE: u16 = 0
+pub const SESSION_SETUP: u16 = 1
+pub const LOGOFF: u16 = 2
+pub const TREE_CONNECT: u16 = 3
+pub const TREE_DISCONNECT: u16 = 4
+pub const CREATE: u16 = 5
+pub const CLOSE: u16 = 6
+pub const FLUSH: u16 = 7
+pub const READ: u16 = 8
+pub const WRITE: u16 = 9
+pub const LOCK: u16 = 10
+pub const IOCTL: u16 = 11
+pub const CANCEL: u16 = 12
+pub const ECHO: u16 = 13
+pub const QUERY_DIRECTORY: u16 = 14
+pub const CHANGE_NOTIFY: u16 = 15
+pub const QUERY_INFO: u16 = 16
+pub const SET_INFO: u16 = 17
+
+// Header flags.
+pub const F_RESPONSE: u32 = 1
+pub const F_RELATED: u32 = 4
+pub const F_SIGNED: u32 = 8
+
+// Status codes (MS-ERREF section 2.3).
+pub const OK: u32 = 0
+pub const NO_MORE_FILES: u32 = 0x8000_0006
+pub const BUFFER_OVERFLOW: u32 = 0x8000_0005
+pub const INVALID_INFO_CLASS: u32 = 0xc000_0003
+pub const INVALID_HANDLE: u32 = 0xc000_0008
+pub const INVALID_PARAMETER: u32 = 0xc000_000d
+pub const NO_SUCH_FILE: u32 = 0xc000_000f
+pub const END_OF_FILE: u32 = 0xc000_0011
+pub const MORE_PROCESSING: u32 = 0xc000_0016
+pub const ACCESS_DENIED: u32 = 0xc000_0022
+pub const NAME_NOT_FOUND: u32 = 0xc000_0034
+pub const NAME_COLLISION: u32 = 0xc000_0035
+pub const LOGON_FAILURE: u32 = 0xc000_006d
+pub const INSUFFICIENT_RESOURCES: u32 = 0xc000_009a
+pub const PIPE_EMPTY: u32 = 0xc000_00d9
+pub const MEDIA_WRITE_PROTECTED: u32 = 0xc000_00a2
+pub const FILE_IS_A_DIRECTORY: u32 = 0xc000_00ba
+pub const NOT_SUPPORTED: u32 = 0xc000_00bb
+pub const BAD_NETWORK_NAME: u32 = 0xc000_00cc
+pub const NOT_A_DIRECTORY: u32 = 0xc000_0103
+pub const FILE_CLOSED: u32 = 0xc000_0128
+pub const USER_SESSION_DELETED: u32 = 0xc000_0203
+pub const FS_DRIVER_REQUIRED: u32 = 0xc000_019c
+pub const NOT_FOUND: u32 = 0xc000_0225
+
+pub struct Header {
+    pub charge: u16 = 0
+    pub status: u32 = 0
+    pub command: u16
+    pub credits: u16
+    pub flags: u32 = 0
+    pub next: u32 = 0
+    pub message_id: u64
+    pub tree: u32 = 0
+    pub session: u64 = 0
+}
+
+pub fn le64(b: [u8], at: u64) -> u64 { sec.le32(b, at).to_u64() | (sec.le32(b, at + 4).to_u64() << 32) }
+
+pub fn Header.decode(b: [u8]) -> Header fails { Bad } {
+    if b.len() < 64 || b[0] != 0xfe || b[1] != 'S' || b[2] != 'M' || b[3] != 'B' || sec.le16(b, 4) != 64 { fail Bad { at: 0 } }
+    Header {
+        charge: sec.le16(b, 6), status: sec.le32(b, 8), command: sec.le16(b, 12), credits: sec.le16(b, 14), flags: sec.le32(b, 16),
+        next: sec.le32(b, 20), message_id: le64(b, 24), tree: sec.le32(b, 36), session: le64(b, 40),
+    }
+}
+
+/// The 64 header bytes, with a zero signature.
+pub fn Header.encode(h: Header) -> Vec<u8> {
+    let b: Vec<u8> = [0xfe, 'S', 'M', 'B', 64, 0]
+    b.push_u16_le(h.charge)
+    b.push_u32_le(h.status)
+    b.push_u16_le(h.command)
+    b.push_u16_le(h.credits)
+    b.push_u32_le(h.flags)
+    b.push_u32_le(h.next)
+    b.push_u64_le(h.message_id)
+    b.push_u32_le(0xfeff)
+    b.push_u32_le(h.tree)
+    b.push_u64_le(h.session)
+    for _i in 0u64..16 { b.push(0) }
+    b
+}
+
+/// Keys of a signed-in session (MS-SMB2 section 3.1.4.2).
+pub struct Keys {
+    pub signing: Vec<u8>
+    /// What RPC interfaces use to protect passwords.
+    pub application: Vec<u8>
+    pub dialect: u16
+}
+
+/// `session` is the first 16 bytes of the Kerberos key. `preauth` is the hash of the messages so
+/// far, which dialect 3.1.1 mixes in so that tampering with them breaks every signature.
+pub fn Keys.derive(dialect: u16, session: [u8], preauth: [u8]) -> Keys {
+    if dialect == 0x311 {
+        return Keys {
+            signing: crypt.sp800_108(session, b"SMBSigningKey\x00", preauth),
+            application: crypt.sp800_108(session, b"SMBAppKey\x00", preauth), dialect,
+        }
+    }
+    if dialect >= 0x300 {
+        return Keys {
+            signing: crypt.sp800_108(session, b"SMB2AESCMAC\x00", b"SmbSign\x00"),
+            application: crypt.sp800_108(session, b"SMB2APP\x00", b"SmbRpc\x00"), dialect,
+        }
+    }
+    Keys { signing: session.to_vec(), application: session.to_vec(), dialect }
+}
+
+/// The signature of a message whose signature field is zero.
+pub fn Keys.signature(k: Keys, message: [u8]) -> Vec<u8> {
+    if k.dialect >= 0x300 { return crypt.aes_cmac(k.signing, message) ?? [] }
+    let s = std.crypto.hmac_sha256(k.signing, message).to_vec()
+    s.truncate(16)
+    s
+}
+
+/// Mark a finished message as signed and fill in the signature.
+pub fn Keys.sign(k: Keys, mut message: Vec<u8>) {
+    message[16] = message[16] | F_SIGNED.to_u8()
+    let s = k.signature(message)
+    for i in 0..s.len() { message[48 + i] = s[i] }
+}
+
+pub fn Keys.verify(k: Keys, message: [u8]) -> bool {
+    if message.len() < 64 { return false }
+    let copy = message.to_vec()
+    for i in 48u64..64 { copy[i] = 0 }
+    std.crypto.ct_eq(k.signature(copy), message[48..64])
+}

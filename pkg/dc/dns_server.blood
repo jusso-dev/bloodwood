@@ -231,29 +231,8 @@ priv fn Core.dns_tkey(mut c: Core, mut keys: DnsKeys, q: dns.Message, move r: dn
 }
 
 priv fn Core.dns_context(mut c: Core, token: Vec<u8>) -> (DnsKey, Vec<u8>) needs { std.sys.Random } fails { Refused } {
-    let bad = Refused { code: krb.E_GENERIC }
-    let framed = gss.unframe(token) catch { _ => fail bad }
-    let inner: Vec<u8> = framed.1.clone()
-    let negotiated = framed.0 == gss.SPNEGO.to_vec()
-    let mech: Vec<u8> = framed.0.clone()
-    if negotiated {
-        let init = gss.decode_init(inner) catch { _ => fail bad }
-        let k = gss.unframe(init.token) catch { _ => fail bad }
-        mech = init.mechs[0].clone()
-        inner = k.1.clone()
-    }
-    if inner.len() < 3 { fail bad }
-    let ap = krb.decode_ap_request(inner.view_of()[2..]) catch { _ => fail bad }
-    let a = c.accept(ap, "dns", krb.U_AP_REQ_AUTH)?
-    let r = std.sys.Random.bytes(24) catch { _ => fail bad }
-    let seq = sec.le32(r, 0) & 0x3fff_ffff
-    let body = krb.encode_ap_reply_body(a.auth.time, a.auth.usec, .None, .Some(seq))
-    let conf = r.slice(4, 4 + crypt.confounder_len(a.ticket.key.etype))
-    let cipher = crypt.encrypt(a.ticket.key, krb.U_AP_REP, conf, body) catch { _ => fail bad }
-    let reply = gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), krb.encode_ap_reply(krb.Sealed { etype: a.ticket.key.etype, cipher }))
-    if negotiated { reply = gss.encode_resp(0, .Some(mech), reply, .None) }
-    let context = gss.Context { key: a.key.clone(), acceptor_key: false, is_acceptor: true, send_seq: seq.to_u64(), recv_seq: (a.auth.seq ?? 0).to_u64() }
-    (DnsKey { context, account: a.account, expires: c.dit.now + 3600 }, reply)
+    let .Accepted(w) = c.greet(token, "dns")? else { fail Refused { code: krb.E_GENERIC } }
+    (DnsKey { context: w.context.clone(), account: w.account, expires: c.dit.now + 3600 }, w.reply.clone())
 }
 
 /// The fields of a TSIG record that its signature covers (RFC 8945 section 4.3.3).

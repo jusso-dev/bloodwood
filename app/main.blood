@@ -191,7 +191,7 @@ priv fn run(home: str)
             defer server.close()
             let watcher = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
             defer { watcher.close() ?? () }
-            provide { DiskStore(shared) } { serve(move core, s, server, home, machine, partners, watcher)? }
+            provide { DiskStore(shared), SysvolFiles("$home/sysvol") } { serve(move core, s, server, home, machine, partners, watcher)? }
         }
     }
     std.sync.Shared.release_mutex_with(move shared) { move db => db.close_quiet() }

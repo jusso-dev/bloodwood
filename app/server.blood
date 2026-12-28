@@ -2,7 +2,7 @@
 namespace bloodwood
 
 @derive(Copy, Eq)
-pub enum Kind { Ldap, Ldaps, Catalog, Local, Kerberos, Kpasswd, Dns, Partner }
+pub enum Kind { Ldap, Ldaps, Catalog, Local, Kerberos, Kpasswd, Dns, Smb, Partner }
 
 /// A connection's transport. Exactly one of the three is set.
 pub struct Wire {
@@ -15,6 +15,7 @@ pub struct Conn {
     kind: Kind
     wire: Wire
     session: Option<dc.Session>
+    smb: Option<dc.SmbSession> = .None
     /// Bytes of a length-prefixed message that is not complete yet.
     rx: Vec<u8> = []
     tx: std.bytes.Bytes
@@ -63,6 +64,8 @@ pub struct Loop {
     home: str
     machine_password: str
     interval: i64
+    /// The change number when policy folders were last checked.
+    policies_at: u64 = 0
 }
 
 priv const MAX_CONNS: u64 = 4000
@@ -97,7 +100,7 @@ priv fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fai
 
 /// Open every socket and start watching it. The caller closes `l` if this fails.
 priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_path: str) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll } fails { Failure } {
-    let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port)]
+    let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port)]
     for t in tcp { l.listeners.push(Listener { kind: t.0, fd: listen_on(s.listen, t.1)? }) }
     let udp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port)]
     for t in udp { l.datagrams.push(Datagram { kind: t.0, fd: datagram_on(s.listen, t.1)? }) }
@@ -116,7 +119,7 @@ priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_pa
 
 /// Serve until SIGINT or SIGTERM.
 pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, machine_password: str, partners: Vec<dc.Partner>, signals: std.sys.SignalWatcher)
-    needs { dc.Store, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals }
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals }
     fails { Failure }
 {
     let ip = std.sys.Ipv4Addr.parse(s.listen) catch { _ => fail failure("listen must be an IPv4 address") }
@@ -131,7 +134,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     if std.sys.Signals.poll_fd(signals) is .Some(fd) {
         let _ = try std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: T_SIGNAL }, std.sys.Interest.of(.Readable))
     }
-    std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port})")
+    std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port}, SMB ${s.smb_port})")
 
     let events: Vec<std.sys.PollEvent> = []
     let next_chore: i64 = 0
@@ -157,6 +160,10 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
             l.sweep(mut poller)
             l.chores()
             next_chore = l.core.dit.now + 60
+        }
+        if l.core.dit.usn != l.policies_at {
+            l.policies_at = l.core.dit.usn
+            make_policy_folders(home, l.core)
         }
         l.adopt_partners()
         l.start_pulls(mut poller)
@@ -233,13 +240,14 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
             .Local => .Some(dc.Session.new(l.core, .Local, false))
             _ => .None
         }
-        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
+        let smb: Option<dc.SmbSession> = if kind is .Smb { .Some(dc.SmbSession.new()) } else { .None }
+        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
     }
 }
 
 /// Move one connection along as far as it will go.
 priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, slot: u64)
-    needs { dc.Store, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     let taken = std.mem.replace(mut l.conns[slot], .None)
     let .Some(c) = taken else { return }
@@ -405,12 +413,18 @@ priv fn Wire.close(move w: Wire, mut poller: std.sys.Poller) needs { std.sys.Net
 }
 
 /// Hand new bytes to the service this connection belongs to.
-priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, std.sys.Random } {
+priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random } {
     let out: Vec<u8> = []
     if c.session is .Some(s) {
         let x = s.clone()
         if !x.feed(mut l.core, l.data, mut out) { c.closing = true }
         c.session = .Some(x)
+        c.tx.push_bytes(out)
+        return
+    }
+    if std.mem.replace(mut c.smb, .None) is .Some(x) {
+        if !x.feed(mut l.core, l.data, mut out) { c.closing = true }
+        c.smb = .Some(x)
         c.tx.push_bytes(out)
         return
     }
@@ -438,7 +452,7 @@ priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, std.sys.Random 
     }
 }
 
-priv fn Loop.answer(mut l: Loop, kind: Kind, q: [u8], max: u64) -> Vec<u8> needs { dc.Store, std.sys.Random } {
+priv fn Loop.answer(mut l: Loop, kind: Kind, q: [u8], max: u64) -> Vec<u8> needs { dc.Store, dc.Files, std.sys.Random } {
     match kind {
         .Kerberos => l.core.kdc(q)
         .Kpasswd => l.core.kpasswd(q, l.address)
@@ -447,12 +461,12 @@ priv fn Loop.answer(mut l: Loop, kind: Kind, q: [u8], max: u64) -> Vec<u8> needs
     }
 }
 
-priv fn Loop.datagram(mut l: Loop, index: u64) needs { dc.Store, std.sys.Net, std.sys.Random } {
+priv fn Loop.datagram(mut l: Loop, index: u64) needs { dc.Store, dc.Files, std.sys.Net, std.sys.Random } {
     for _i in 0u64..64 { if !l.one_datagram(index) { return } }
 }
 
 /// Answer one datagram. Returns false when none is waiting.
-priv fn Loop.one_datagram(mut l: Loop, index: u64) -> bool needs { dc.Store, std.sys.Net, std.sys.Random } {
+priv fn Loop.one_datagram(mut l: Loop, index: u64) -> bool needs { dc.Store, dc.Files, std.sys.Net, std.sys.Random } {
     let kind = l.datagrams[index].kind
     let data: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
     let info = std.sys.Net.recv_from(l.datagrams[index].fd, mut data, 65535) catch { _ => return false }
@@ -479,7 +493,7 @@ priv fn Loop.sweep(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net,
 }
 
 /// Regular upkeep: protect privileged accounts hourly and remove old tombstones twice a day.
-priv fn Loop.chores(mut l: Loop) needs { dc.Store, std.sys.Random } {
+priv fn Loop.chores(mut l: Loop) needs { dc.Store, dc.Files, std.sys.Random } {
     let minute = l.core.dit.now / 60
     if minute % 60 == 0 {
         l.core.dit.begin()

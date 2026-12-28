@@ -1,0 +1,104 @@
+/// The server and workstation services: share lists and version answers (MS-SRVS, MS-WKST).
+namespace dc
+
+priv const SHARES: [(str, u32, str); 3] = [
+    ("SYSVOL", 0, "Group Policy files"),
+    ("NETLOGON", 0, "Sign-in scripts"),
+    ("IPC$$", 0x8000_0003, "Remote procedure calls"),
+]
+
+/// The short name of this server.
+pub fn Core.server_name(c: Core) -> str {
+    let .Some(o) = c.dit.get(c.dit.heads.computer) else { return "" }
+    o.text(dir.A_SAM_ACCOUNT_NAME).replace("$$", "")
+}
+
+pub fn RpcSession.srvsvc(mut s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 fails { ndr.Bad, Stop, Status } {
+    let _ = s
+    let _ = r.optional_string()?
+    match op {
+        // NetrShareEnum
+        15 => {
+            let level = r.u32()?
+            if level > 1 { fail Status { code: 124 } }
+            w.u32(level)
+            w.u32(level)
+            w.pointer(true)
+            w.u32(SHARES.len().to_u32())
+            w.pointer(true)
+            w.u32(SHARES.len().to_u32())
+            for x in SHARES {
+                w.pointer(true)
+                if level == 1 {
+                    w.u32(x.1)
+                    w.pointer(true)
+                }
+            }
+            for x in SHARES {
+                w.wide_string(x.0)
+                if level == 1 { w.wide_string(x.2) }
+            }
+            w.u32(SHARES.len().to_u32())
+            w.pointer(false)
+            0
+        }
+        // NetrShareGetInfo
+        16 => {
+            let name = dir.fold(r.wide_string()?)
+            let level = r.u32()?
+            if level > 1 { fail Status { code: 124 } }
+            for x in SHARES {
+                if dir.fold(x.0) != name { continue }
+                w.u32(level)
+                w.pointer(true)
+                w.pointer(true)
+                if level == 1 {
+                    w.u32(x.1)
+                    w.pointer(true)
+                }
+                w.wide_string(x.0)
+                if level == 1 { w.wide_string(x.2) }
+                return 0
+            }
+            fail Status { code: 2310 }
+        }
+        // NetrServerGetInfo
+        21 => {
+            let level = r.u32()?
+            if level != 100 && level != 101 { fail Status { code: 124 } }
+            w.u32(level)
+            w.pointer(true)
+            w.u32(500)
+            w.pointer(true)
+            if level == 101 {
+                w.u32(10)
+                w.u32(0)
+                // A server and domain controller.
+                w.u32(0x8_100b)
+                w.pointer(true)
+            }
+            w.wide_string(c.server_name())
+            if level == 101 { w.wide_string("Bloodwood") }
+            0
+        }
+        _ => fail Stop { code: rpc.F_OP_RANGE }
+    }
+}
+
+pub fn RpcSession.wkssvc(mut s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 fails { ndr.Bad, Stop, Status } {
+    let _ = s
+    if op != 0 { fail Stop { code: rpc.F_OP_RANGE } }
+    let _ = r.optional_string()?
+    let level = r.u32()?
+    if level != 100 { fail Status { code: 124 } }
+    w.u32(level)
+    w.pointer(true)
+    w.u32(500)
+    w.pointer(true)
+    w.pointer(true)
+    w.u32(10)
+    w.u32(0)
+    w.wide_string(c.server_name())
+    w.wide_string(c.dit.netbios_name())
+    0
+}

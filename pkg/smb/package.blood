@@ -1,0 +1,10 @@
+/// SMB 2 and 3 messages, signing and keys (MS-SMB2). Pure functions: no host access.
+Package {
+    name: "smb"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "crypt", caps: [] }
+        Dep { name: "sec", caps: [] }
+    ]
+}

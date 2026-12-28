@@ -1,0 +1,16 @@
+namespace smb
+
+test "headers and signatures survive a round trip, and changes are caught" {
+    for dialect in [0x210u16, 0x300, 0x311] {
+        let k = Keys.derive(dialect, [7u8; 16], [1u8; 64])
+        let m = Header { command: READ, credits: 1, message_id: 9, tree: 3, session: 77 }.encode()
+        m.push_bytes(b"payload")
+        k.sign(mut m)
+        assert k.verify(m)
+        let h = Header.decode(m)?
+        assert h.command == READ && h.message_id == 9 && h.tree == 3 && h.session == 77 && h.flags & F_SIGNED != 0
+        m[70] = m[70] ^ 1
+        assert !k.verify(m)
+    }
+    assert (try Header.decode([1u8; 64])).is_err()
+}

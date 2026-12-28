@@ -9,6 +9,7 @@ pub struct Settings {
     pub kerberos_port: u16 = 10088
     pub kpasswd_port: u16 = 10464
     pub dns_port: u16 = 10053
+    pub smb_port: u16 = 10445
     pub addresses: Vec<[u8; 4]> = [[127, 0, 0, 1]]
     pub allow_cleartext_bind: bool = false
     pub allow_unsigned: bool = false
@@ -30,6 +31,8 @@ gc_port = 13268
 kerberos_port = 10088
 kpasswd_port = 10464
 dns_port = 10053
+# File sharing: Group Policy files, and the remote procedure calls that Windows clients make.
+smb_port = 10445
 
 # IPv4 addresses that DNS gives for this server, separated by spaces.
 addresses = 127.0.0.1
@@ -70,6 +73,7 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "kerberos_port" => s.kerberos_port = port(name, value)?
             "kpasswd_port" => s.kpasswd_port = port(name, value)?
             "dns_port" => s.dns_port = port(name, value)?
+            "smb_port" => s.smb_port = port(name, value)?
             "addresses" => {
                 s.addresses = []
                 for a in value.split(" ") {

@@ -1,0 +1,99 @@
+/// A little-endian NDR reader. Every read checks the bytes that remain.
+namespace ndr
+
+pub struct Reader {
+    pub d: Vec<u8>
+    pub at: u64 = 0
+}
+
+pub fn Reader.new(d: [u8]) -> Reader { Reader { d: d.to_vec() } }
+
+pub fn Reader.align(mut r: Reader, n: u64) { while r.at % n != 0 { r.at += 1 } }
+
+pub fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { Bad } {
+    if r.at > r.d.len() || n > r.d.len() - r.at { fail Bad { at: r.at } }
+    r.at += n
+    r.d.slice(r.at - n, r.at)
+}
+
+pub fn Reader.byte(mut r: Reader) -> u8 fails { Bad } { r.take(1)?[0] }
+
+pub fn Reader.u16(mut r: Reader) -> u16 fails { Bad } {
+    r.align(2)
+    sec.le16(r.take(2)?, 0)
+}
+
+pub fn Reader.u32(mut r: Reader) -> u32 fails { Bad } {
+    r.align(4)
+    sec.le32(r.take(4)?, 0)
+}
+
+/// Whether a pointer is set. Its data comes later.
+pub fn Reader.pointer(mut r: Reader) -> bool fails { Bad } { r.u32()? != 0 }
+
+/// The number of elements in a conformant array, refused when the input cannot hold them.
+pub fn Reader.count(mut r: Reader, size: u64) -> u64 fails { Bad } {
+    let n = r.u32()?.to_u64()
+    if n * size > r.d.len() { fail Bad { at: r.at } }
+    n
+}
+
+/// A conformant varying string of 16-bit units, without a final null.
+pub fn Reader.wide_string(mut r: Reader) -> str fails { Bad } {
+    let _ = r.u32()?
+    let offset = r.u32()?
+    let n = r.u32()?.to_u64()
+    if offset != 0 || n > 65536 { fail Bad { at: r.at } }
+    let s = from_utf16(r.take(n * 2)?)
+    if s.ends_with("\0") { s[..s.len() - 1].clone() } else { s }
+}
+
+/// A whole RPC_UNICODE_STRING that stands alone as an argument.
+pub fn Reader.unicode_string(mut r: Reader) -> str fails { Bad } { if r.string_head()? { r.wide_string()? } else { "" } }
+
+/// An optional string, as `[unique, string] wchar_t *` is sent.
+pub fn Reader.optional_string(mut r: Reader) -> str fails { Bad } { if r.pointer()? { r.wide_string()? } else { "" } }
+
+/// The fixed part of RPC_UNICODE_STRING: whether text follows.
+pub fn Reader.string_head(mut r: Reader) -> bool fails { Bad } {
+    r.align(4)
+    let _ = r.u16()?
+    let _ = r.u16()?
+    r.pointer()?
+}
+
+pub fn Reader.sid(mut r: Reader) -> sec.Sid fails { Bad } {
+    let n = r.u32()?.to_u64()
+    if n > 15 { fail Bad { at: r.at } }
+    let at = r.at
+    let b = r.take(8 + 4 * n)?
+    sec.Sid.from_bytes(b) catch { _ => fail Bad { at } }
+}
+
+pub fn Reader.guid(mut r: Reader) -> sec.Guid fails { Bad } {
+    r.align(4)
+    let at = r.at
+    let b = r.take(16)?
+    sec.Guid.from_bytes(b) catch { _ => fail Bad { at } }
+}
+
+/// UTF-16LE to text. Unpaired surrogates become U+FFFD.
+pub fn from_utf16(b: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = b.len() / 2
+    while i < n {
+        let u = sec.le16(b, i * 2).to_u32()
+        i += 1
+        if u >= 0xd800 && u < 0xdc00 && i < n {
+            let low = sec.le16(b, i * 2).to_u32()
+            if low >= 0xdc00 && low < 0xe000 {
+                i += 1
+                let _ = out.push_scalar(0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00))
+                continue
+            }
+        }
+        let _ = out.push_scalar(if u >= 0xd800 && u < 0xe000 { 0xfffd } else { u })
+    }
+    out.to_str() ?? ""
+}

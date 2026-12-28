@@ -1,0 +1,760 @@
+/// The account database: domains, users and groups (MS-SAMR).
+///
+/// Every read goes through the caller's directory rights, and every write is an ordinary directory
+/// change, so the same rules apply here as over LDAP.
+namespace dc
+
+priv const NO_SUCH_USER: u32 = 0xc000_0064
+priv const MORE_ENTRIES: u32 = 0x105
+
+// The usual containers, in wellKnownObjects byte order.
+priv const COMPUTERS: [u8; 16] = [0xaa, 0x31, 0x28, 0x25, 0x76, 0x88, 0x11, 0xd1, 0xad, 0xed, 0x00, 0xc0, 0x4f, 0xd8, 0xd5, 0xcd]
+priv const USERS: [u8; 16] = [0xa9, 0xd1, 0xca, 0x15, 0x76, 0x88, 0x11, 0xd1, 0xad, 0xed, 0x00, 0xc0, 0x4f, 0xd8, 0xd5, 0xcd]
+
+/// userAccountControl flags and their SAM numbers (MS-SAMR section 2.2.1.12).
+priv const ACCOUNT_FLAGS: [(i64, u32); 19] = [
+    (0x2, 0x1), (0x8, 0x2), (0x20, 0x4), (0x100, 0x8), (0x200, 0x10), (0x2_0000, 0x20), (0x800, 0x40), (0x1000, 0x80), (0x2000, 0x100),
+    (0x1_0000, 0x200), (0x80, 0x800), (0x4_0000, 0x1000), (0x8_0000, 0x2000), (0x10_0000, 0x4000), (0x20_0000, 0x8000), (0x40_0000, 0x1_0000),
+    (0x80_0000, 0x2_0000), (0x100_0000, 0x4_0000), (0x200_0000, 0x8_0000),
+]
+
+/// userAccountControl in SAM numbering, which RPC and the PAC use.
+pub fn sam_control(uac: i64) -> u32 {
+    let out: u32 = 0
+    for p in ACCOUNT_FLAGS { if uac & p.0 != 0 { out = out | p.1 } }
+    out
+}
+
+/// SAM numbering back to userAccountControl.
+pub fn user_control(sam: u32) -> i64 {
+    let out: i64 = 0
+    for p in ACCOUNT_FLAGS { if sam & p.1 != 0 { out = out | p.0 } }
+    out
+}
+
+/// The status for a directory change that was refused.
+pub fn status_of(f: dir.Fault) -> Status {
+    let code: u32 = match f.code {
+        dir.INSUFFICIENT_ACCESS => smb.ACCESS_DENIED
+        dir.ALREADY_EXISTS | dir.VALUE_EXISTS => 0xc000_0063
+        dir.NO_SUCH_OBJECT => NO_SUCH_USER
+        dir.CONSTRAINT | dir.UNWILLING => 0xc000_006c
+        _ => 0xc000_000d
+    }
+    Status { code }
+}
+
+/// Finish a change, or report why it was refused.
+priv fn Core.settle(mut c: Core, done: Result<(), dir.Fault>) needs { Store, std.sys.Random } fails { Status } {
+    if done is .Err(f) {
+        let _ = try c.finish(false)
+        fail status_of(f)
+    }
+    c.finish(true) catch { dir.Fault { code, win, text, matched } => fail status_of(dir.Fault { code, win, text, matched }) }
+}
+
+/// The accounts of one domain that the caller can see, by RID.
+priv fn RpcSession.accounts(mut s: RpcSession, c: Core, domain: sec.Sid, kind: u16) -> Vec<(u32, u64)> {
+    let out: Vec<(u32, u64)> = []
+    for id in c.dit.all_ids() {
+        let .Some(o) = c.dit.get(id) else { continue }
+        if o.is_deleted() || kind_of(c, o) != kind { continue }
+        let .Some(sid) = o.sid() else { continue }
+        if sid.domain() != domain || !s.viewer.can_see(c.dit, o) || !s.viewer.can_read(c.dit, o, dir.A_SAM_ACCOUNT_NAME) { continue }
+        out.push((sid.rid(), id))
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+priv fn object_sid(c: Core, id: u64) -> sec.Sid fails { Status } {
+    let .Some(o) = c.dit.get(id) else { fail Status { code: NO_SUCH_USER } }
+    let .Some(sid) = o.sid() else { fail Status { code: NO_SUCH_USER } }
+    sid
+}
+
+/// A list of RIDs and names: the answer of the three enumerations.
+priv fn RpcSession.enumerate(mut s: RpcSession, c: Core, h: Handle, kind: u16, after: u32, control: u32, room: u64, mut w: ndr.Writer) -> u32 fails { Status } {
+    let rows: Vec<(u32, str)> = []
+    let used: u64 = 0
+    let status: u32 = 0
+    for a in s.accounts(c, object_sid(c, h.object)?, kind) {
+        if a.0 <= after { continue }
+        let .Some(o) = c.dit.get(a.1) else { continue }
+        if control != 0 && sam_control(o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & control == 0 { continue }
+        let name = o.text(dir.A_SAM_ACCOUNT_NAME)
+        used += 26 + name.len() * 2
+        if rows.len() > 0 && used > std.num.min(room, 1048576) {
+            status = MORE_ENTRIES
+            break
+        }
+        rows.push((a.0, name))
+    }
+    w.u32(if rows.is_empty() { after } else { rows[rows.len() - 1].0 })
+    put_rows(mut w, rows)
+    w.u32(rows.len().to_u32())
+    status
+}
+
+/// A page of accounts with their descriptions: 1 users, 2 computers, 3 groups.
+priv fn RpcSession.display(mut s: RpcSession, c: Core, h: Handle, class: u16, from: u64, most: u64, room: u64, mut w: ndr.Writer) -> u32 fails { Status } {
+    if !(class is 1 | 2 | 3) { fail Status { code: smb.INVALID_INFO_CLASS } }
+    let rows: Vec<(u64, u32, u32, str, str, str)> = []
+    let used: u64 = 0
+    let seen: u64 = 0
+    let status: u32 = 0
+    for a in s.accounts(c, object_sid(c, h.object)?, if class == 3 { 2 } else { 1 }) {
+        let .Some(o) = c.dit.get(a.1) else { continue }
+        let control = sam_control(o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0)
+        let machine = control & 0x180 != 0
+        if class != 3 && machine != (class == 2) { continue }
+        seen += 1
+        if seen <= from { continue }
+        let row = (seen, a.0, if class == 3 { 7 } else { control }, o.text(dir.A_SAM_ACCOUNT_NAME), s.text(c, o, dir.A_DESCRIPTION), s.text(c, o, dir.A_DISPLAY_NAME))
+        used += 80 + (row.3.len() + row.4.len() + row.5.len()) * 2
+        if rows.len() >= most || (rows.len() > 0 && used > std.num.min(room, 1048576)) {
+            status = MORE_ENTRIES
+            break
+        }
+        rows.push(row)
+    }
+    w.u32(used.to_u32())
+    w.u32(used.to_u32())
+    w.u16(class)
+    w.u32(rows.len().to_u32())
+    w.pointer(rows.len() > 0)
+    if rows.is_empty() { return status }
+    w.u32(rows.len().to_u32())
+    for x in rows {
+        w.u32(x.0.to_u32())
+        w.u32(x.1)
+        w.u32(x.2)
+        w.string_head(x.3)
+        w.string_head(x.4)
+        if class == 1 { w.string_head(x.5) }
+    }
+    for x in rows {
+        w.string_body(x.3)
+        w.string_body(x.4)
+        if class == 1 { w.string_body(x.5) }
+    }
+    status
+}
+
+priv fn put_rows(mut w: ndr.Writer, rows: Vec<(u32, str)>) {
+    w.pointer(true)
+    w.u32(rows.len().to_u32())
+    w.pointer(rows.len() > 0)
+    if rows.is_empty() { return }
+    w.u32(rows.len().to_u32())
+    for x in rows {
+        w.u32(x.0)
+        w.string_head(x.1)
+    }
+    for x in rows { w.string_body(x.1) }
+}
+
+/// `count`, then a pointer to that many 32-bit numbers.
+priv fn put_numbers(mut w: ndr.Writer, list: Vec<u32>) {
+    w.u32(list.len().to_u32())
+    w.pointer(true)
+    w.u32(list.len().to_u32())
+    for x in list { w.u32(x) }
+}
+
+/// Find a principal of a domain by RID and open a handle to it.
+priv fn RpcSession.open_account(mut s: RpcSession, c: Core, mut r: ndr.Reader, mut w: ndr.Writer, kind: HandleKind, use_: u16, missing: u32) needs { std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    let h = s.handle_of(mut r, .Domain)?
+    let _ = r.u32()?
+    let sid = object_sid(c, h.object)?.child(r.u32()?)
+    let .Some(id) = c.dit.by_sid(sid) else { fail Status { code: missing } }
+    let .Some(o) = c.dit.get(id) else { fail Status { code: missing } }
+    if o.is_deleted() || kind_of(c, o) != use_ || !s.viewer.can_see(c.dit, o) { fail Status { code: missing } }
+    s.open(mut w, kind, id)?
+}
+
+priv fn u16_and(mut w: ndr.Writer, a: u16, b: u16) {
+    w.u16(a)
+    w.u16(b)
+}
+
+priv fn domain_information(c: Core, h: Handle, class: u16, mut w: ndr.Writer) fails { Status } {
+    let p = c.dit.domain_policy()
+    if !(class is 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 12 | 13) { fail Status { code: smb.INVALID_INFO_CLASS } }
+    let flags: u32 = (if p.complex { 1 } else { 0 })
+    let name = if h.object == c.dit.heads.domain { c.dit.netbios_name() } else { "Builtin" }
+    w.pointer(true)
+    w.u16(class)
+    // The arm aligns as its strictest member: 8 for these two, which hold whole 64-bit numbers.
+    w.align(if class is 8 | 13 | 12 { 8 } else { 4 })
+    match class {
+        1 => {
+            u16_and(mut w, p.min_length.to_u16(), p.history.to_u16())
+            w.u32(flags)
+            w.filetime(-p.max_age)
+            w.filetime(-p.min_age)
+        }
+        2 => {
+            w.filetime(std.i64.MIN)
+            w.string_head("")
+            w.string_head(name)
+            w.string_head(c.server_name())
+            w.filetime(1)
+            w.u32(1)
+            w.u32(3)
+            w.u32(1)
+            let users: u32 = 0
+            let groups: u32 = 0
+            let aliases: u32 = 0
+            for id in c.dit.all_ids() {
+                let .Some(o) = c.dit.get(id) else { continue }
+                if o.is_deleted() || !c.dit.is_under(id, h.object) { continue }
+                match kind_of(c, o) { 1 => users += 1, 2 => groups += 1, 4 => aliases += 1, _ => {} }
+            }
+            w.u32(users)
+            w.u32(groups)
+            w.u32(aliases)
+            w.string_body("")
+            w.string_body(name)
+            w.string_body(c.server_name())
+        }
+        3 => w.filetime(std.i64.MIN)
+        4 | 5 | 6 => {
+            let t: str = match class { 5 => name, 6 => c.server_name(), _ => "" }
+            w.string_head(t)
+            w.string_body(t)
+        }
+        7 => w.u32(3)
+        8 | 13 => {
+            w.u64(1)
+            w.u64(0)
+            if class == 13 { w.u64(0) }
+        }
+        9 => w.u32(1)
+        _ => {
+            w.u64((-p.lock_for).to_u64())
+            w.u64((-p.lock_window).to_u64())
+            w.u16(p.lock_after.to_u16())
+        }
+    }
+}
+
+priv fn RpcSession.user_information(mut s: RpcSession, c: Core, id: u64, class: u16, mut w: ndr.Writer) fails { Status } {
+    let .Some(o) = c.dit.get(id) else { fail Status { code: NO_SUCH_USER } }
+    if !(class is 1 | 6 | 7 | 8 | 9 | 13 | 16 | 17 | 21) { fail Status { code: smb.INVALID_INFO_CLASS } }
+    let rid = object_sid(c, id)?.rid()
+    let sam = s.text(c, o, dir.A_SAM_ACCOUNT_NAME)
+    let full = s.text(c, o, dir.A_DISPLAY_NAME)
+    let about = s.text(c, o, dir.A_DESCRIPTION)
+    let group = s.int(c, o, dir.A_PRIMARY_GROUP_ID).to_u32()
+    let uac = sam_control(s.int(c, o, dir.A_USER_ACCOUNT_CONTROL))
+    if c.dit.is_locked(o) { uac = uac | 0x400 }
+    w.pointer(true)
+    w.u16(class)
+    w.align(4)
+    match class {
+        1 => {
+            w.string_head(sam)
+            w.string_head(full)
+            w.u32(group)
+            w.string_head(about)
+            w.string_head("")
+            for t in [sam, full, about, ""] { w.string_body(t) }
+        }
+        6 => {
+            w.string_head(sam)
+            w.string_head(full)
+            w.string_body(sam)
+            w.string_body(full)
+        }
+        7 | 8 | 13 => {
+            let t = match class { 7 => sam, 8 => full, _ => about }
+            w.string_head(t)
+            w.string_body(t)
+        }
+        9 => w.u32(group)
+        16 => w.u32(uac)
+        17 => w.filetime(s.int(c, o, dir.A_ACCOUNT_EXPIRES))
+        _ => {
+            let policy = c.dit.policy_for(id)
+            let set_at = s.int(c, o, dir.A_PWD_LAST_SET)
+            w.filetime(s.int(c, o, dir.A_LAST_LOGON))
+            w.filetime(0)
+            w.filetime(set_at)
+            w.filetime(s.int(c, o, dir.A_ACCOUNT_EXPIRES))
+            w.filetime(if set_at == 0 { 0 } else { set_at + policy.min_age })
+            w.filetime(c.dit.password_expiry(o))
+            let texts = [sam, full, s.text(c, o, dir.A_HOME_DIRECTORY), s.text(c, o, dir.A_HOME_DRIVE), s.text(c, o, dir.A_SCRIPT_PATH),
+                s.text(c, o, dir.A_PROFILE_PATH), about, s.text(c, o, dir.A_USER_WORKSTATIONS), "", ""]
+            for t in texts { w.string_head(t) }
+            // The two password hashes never leave the server.
+            for _i in 0u64..2 {
+                u16_and(mut w, 0, 0)
+                w.pointer(false)
+            }
+            u16_and(mut w, 0, 0)
+            w.pointer(false)
+            w.u32(0)
+            w.pointer(false)
+            w.u32(rid)
+            w.u32(group)
+            w.u32(uac)
+            // Every field but the passwords.
+            w.u32(0x00ff_ffff)
+            w.u16(168)
+            w.pointer(true)
+            u16_and(mut w, s.int(c, o, dir.A_BAD_PWD_COUNT).to_u16(), s.int(c, o, dir.A_LOGON_COUNT).to_u16())
+            u16_and(mut w, 0, 0)
+            w.b.push_bytes([0, 0, if set_at == 0 { 1 } else { 0 }, 0])
+            for t in texts { w.string_body(t) }
+            w.u32(1260)
+            w.u32(0)
+            w.u32(21)
+            let hours = o.first(dir.A_LOGON_HOURS) ?? []
+            if hours.len() != 21 { hours = Vec.filled(21, 0xff) }
+            w.b.push_bytes(hours)
+        }
+    }
+}
+
+/// The direct members of a group that are in the directory.
+priv fn members(c: Core, id: u64) -> Vec<sec.Sid> {
+    let out: Vec<sec.Sid> = []
+    let .Some(o) = c.dit.get(id) else { return out }
+    for v in o.values(dir.A_MEMBER) {
+        if c.dit.get(dir.value_id(v)) is .Some(m) { if m.sid() is .Some(sid) { out.push(sid) } }
+    }
+    // Accounts also belong to the group that their primaryGroupID names.
+    let .Some(me) = o.sid() else { return out }
+    for u in c.dit.all_ids() {
+        let .Some(m) = c.dit.get(u) else { continue }
+        if m.is_deleted() || m.int(dir.A_PRIMARY_GROUP_ID) != .Some(me.rid().to_i64()) { continue }
+        if m.sid() is .Some(sid) { if sid.domain() == me.domain() { out.push(sid) } }
+    }
+    out
+}
+
+priv fn RpcSession.may_see_members(mut s: RpcSession, c: Core, id: u64) fails { Status } {
+    let .Some(o) = c.dit.get(id) else { fail Status { code: NO_SUCH_USER } }
+    if !s.viewer.can_read(c.dit, o, dir.A_MEMBER) { fail Status { code: smb.ACCESS_DENIED } }
+}
+
+/// Make an account or group in its usual container.
+priv fn RpcSession.create(mut s: RpcSession, mut c: Core, h: Handle, name: str, class: str, extra: Vec<dir.Mod>) -> u64 needs { Store, std.sys.Random } fails { Status } {
+    if h.object != c.dit.heads.domain { fail Status { code: smb.ACCESS_DENIED } }
+    if name.is_empty() || name.len() > 256 { fail Status { code: 0xc000_0062 } }
+    if c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(name)).is_some() { fail Status { code: if class == "group" { 0xc000_0065 } else { 0xc000_0063 } } }
+    let cn = if name.ends_with("$$") { name[..name.len() - 1].clone() } else { name.clone() }
+    let home = c.dit.well_known(c.dit.heads.domain, if class == "computer" { COMPUTERS } else { USERS }) ?? 0
+    if home == 0 { fail Status { code: smb.ACCESS_DENIED } }
+    let attrs: Vec<dir.Mod> = [dir.put("objectClass", class), dir.put("sAMAccountName", name)]
+    for x in extra { attrs.push(x.clone()) }
+    c.dit.begin()
+    let made = try c.dit.add(s.viewer, "CN=${dir.escape_rdn(cn)},${c.dit.dn(home)}", attrs, dir.How { legacy: c.config.legacy })
+    match made {
+        .Ok(id) => {
+            c.settle(.Ok(()))?
+            id
+        }
+        .Err(f) => {
+            c.settle(.Err(f.clone()))?
+            0
+        }
+    }
+}
+
+priv fn RpcSession.change(mut s: RpcSession, mut c: Core, id: u64, mods: Vec<dir.Mod>, how: dir.How) needs { Store, std.sys.Random } fails { Status } {
+    c.dit.begin()
+    let done = try c.dit.modify(s.viewer, id, mods, how)
+    c.settle(done)?
+}
+
+/// Add or remove one member.
+priv fn RpcSession.member(mut s: RpcSession, mut c: Core, group: u64, sid: sec.Sid, add: bool) needs { Store, std.sys.Random } fails { Status } {
+    let .Some(m) = c.dit.by_sid(sid) else { fail Status { code: NO_SUCH_USER } }
+    let dn = dir.text_bytes(c.dit.dn(m))
+    s.change(mut c, group, [dir.Mod { kind: if add { .Add } else { .Delete }, attr: "member", values: [dn] }], dir.How {})?
+}
+
+/// Open a password that a client sealed with the session key and AES (MS-SAMR section 3.2.2.4).
+pub fn open_password(key: [u8], auth: [u8], salt: [u8], cipher: [u8]) -> Option<Vec<u8>> {
+    let mac_key = std.crypto.hmac_sha512(key, b"Microsoft SAM MAC key AEAD-AES-256-CBC-HMAC-SHA512 16\x00")
+    let data: Vec<u8> = [1]
+    data.push_bytes(salt)
+    data.push_bytes(cipher)
+    data.push(1)
+    if salt.len() != 16 || !std.crypto.ct_eq(std.crypto.hmac_sha512(mac_key, data), auth) { return .None }
+    let enc = std.crypto.hmac_sha512(key, b"Microsoft SAM encryption key AEAD-AES-256-CBC-HMAC-SHA512 16\x00").to_vec()
+    let k = crypt.AesKey.new(enc.slice(0, 32)) catch { _ => return .None }
+    crypt.cbc_decrypt(k, salt, cipher)
+}
+
+/// The password inside SAMPR_USER_PASSWORD_AES: a length, then UTF-16 text in a 512-byte buffer.
+priv fn sealed_password(key: [u8], mut r: ndr.Reader) -> str fails { ndr.Bad, Status } {
+    let auth = r.take(64)?
+    let salt = r.take(16)?
+    let len = r.u32()?.to_u64()
+    if !r.pointer()? { fail Status { code: smb.INVALID_PARAMETER } }
+    r.align(8)
+    let _ = r.take(8)?
+    // Whether the password starts out expired.
+    let _ = r.byte()?
+    if r.count(1)? != len { fail Status { code: smb.INVALID_PARAMETER } }
+    let cipher = r.take(len)?
+    let .Some(p) = open_password(key, auth, salt, cipher) else { fail Status { code: 0xc000_006a } }
+    if p.len() < 2 { fail Status { code: 0xc000_006a } }
+    let n = sec.le16(p, 0).to_u64()
+    if n + 2 > p.len() || n % 2 != 0 { fail Status { code: 0xc000_006a } }
+    ndr.from_utf16(p.slice(2, 2 + n))
+}
+
+priv fn RpcSession.set_user(mut s: RpcSession, mut c: Core, mut r: ndr.Reader) needs { Store, std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    let h = s.handle_of(mut r, .User)?
+    let class = r.u16()?
+    let _ = r.u16()?
+    match class {
+        // Account control.
+        16 => {
+            let uac = user_control(r.u32()?)
+            s.change(mut c, h.object, [dir.put("userAccountControl", "$uac")], dir.How {})?
+        }
+        // A password sealed with AES, alone.
+        31 => {
+            r.align(8)
+            let password = sealed_password(s.key, mut r)?
+            s.change(mut c, h.object, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$password\"")] }], dir.How { is_private: true, legacy: c.config.legacy })?
+        }
+        // The older classes seal passwords with RC4 or DES.
+        18 | 23 | 24 | 25 | 26 => fail Status { code: smb.NOT_SUPPORTED }
+        _ => fail Status { code: smb.INVALID_INFO_CLASS }
+    }
+}
+
+pub fn RpcSession.samr(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { Store, std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    match op {
+        // SamrConnect, SamrConnect2, SamrConnect4
+        0 | 57 | 62 => s.open(mut w, .Server, 0)?
+        // SamrConnect5
+        64 => {
+            w.u32(1)
+            w.u32(1)
+            // Revision 3. Feature 0x10: passwords can be sealed with AES.
+            w.u32(3)
+            w.u32(0x10)
+            s.open(mut w, .Server, 0)?
+        }
+        1 => s.close_handle(mut r, mut w)?
+        // SamrLookupDomainInSamServer
+        5 => {
+            let _ = s.handle_of(mut r, .Server)?
+            let name = dir.fold(r.unicode_string()?)
+            let sid = c.dit.sid_realm().domain
+            if name == "builtin" {
+                sid = sec.Sid.from_parts(5, [32])
+            } else if name != dir.fold(c.dit.netbios_name()) && name != c.dit.dns_domain() {
+                fail Status { code: 0xc000_00df }
+            }
+            w.pointer(true)
+            w.sid(sid)
+        }
+        // SamrEnumerateDomainsInSamServer
+        6 => {
+            let _ = s.handle_of(mut r, .Server)?
+            w.u32(0)
+            put_rows(mut w, [(0, c.dit.netbios_name()), (1, "Builtin")])
+            w.u32(2)
+        }
+        // SamrOpenDomain
+        7 => {
+            let _ = s.handle_of(mut r, .Server)?
+            let _ = r.u32()?
+            let sid = r.sid()?
+            let .Some(id) = c.dit.by_sid(sid) else { fail Status { code: 0xc000_00df } }
+            let known = sid == c.dit.sid_realm().domain || sid == sec.Sid.from_parts(5, [32])
+            if !known { fail Status { code: 0xc000_00df } }
+            s.open(mut w, .Domain, id)?
+        }
+        // SamrQueryInformationDomain and its second form
+        8 | 46 => {
+            let h = s.handle_of(mut r, .Domain)?
+            domain_information(c, h, r.u16()?, mut w)?
+        }
+        // SamrEnumerateGroupsInDomain, UsersInDomain and AliasesInDomain
+        11 | 13 | 15 => {
+            let h = s.handle_of(mut r, .Domain)?
+            let after = r.u32()?
+            let control = if op == 13 { r.u32()? } else { 0 }
+            let room = r.u32()?.to_u64()
+            return s.enumerate(c, h, match op { 13 => 1, 11 => 2, _ => 4 }, after, control, room, mut w)?
+        }
+        // SamrGetAliasMembership
+        16 => {
+            let h = s.handle_of(mut r, .Domain)?
+            let domain = object_sid(c, h.object)?
+            let n = r.u32()?.to_u64()
+            let rids: Set<u32> = Set.new()
+            if r.pointer()? && r.count(4)? == n {
+                for _i in 0..n { let _ = r.u32()? }
+                for _i in 0..n {
+                    let sid = r.sid()?
+                    let .Some(id) = c.dit.by_sid(sid) else { continue }
+                    for g in c.dit.groups_of(id) {
+                        let .Some(o) = c.dit.get(g) else { continue }
+                        if o.sid() is .Some(x) { if kind_of(c, o) == 4 && x.domain() == domain { let _ = rids.insert(x.rid()) } }
+                    }
+                }
+            }
+            put_numbers(mut w, rids.items())
+        }
+        // SamrLookupNamesInDomain
+        17 => {
+            let h = s.handle_of(mut r, .Domain)?
+            let domain = object_sid(c, h.object)?
+            let n = r.u32()?.to_u64()
+            let _ = r.u32()?
+            let _ = r.u32()?
+            if n > 1000 || r.count(8)? != n { fail Status { code: smb.INVALID_PARAMETER } }
+            let has: Vec<bool> = []
+            for _i in 0..n { has.push(r.string_head()?) }
+            let rids: Vec<u32> = []
+            let kinds: Vec<u32> = []
+            let found: u64 = 0
+            for x in has {
+                let rid: u32 = 0
+                let kind: u32 = 8
+                if x {
+                    let name = r.wide_string()?
+                    if c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(name)) is .Some(id) {
+                        if c.dit.get(id) is .Some(o) {
+                            if o.sid() is .Some(sid) {
+                                if sid.domain() == domain && !o.is_deleted() {
+                                    rid = sid.rid()
+                                    kind = kind_of(c, o).to_u32()
+                                    found += 1
+                                }
+                            }
+                        }
+                    }
+                }
+                rids.push(rid)
+                kinds.push(kind)
+            }
+            if found == 0 { fail Status { code: 0xc000_0073 } }
+            put_numbers(mut w, rids)
+            put_numbers(mut w, kinds)
+            return if found == n { 0 } else { 0x107 }
+        }
+        // SamrLookupIdsInDomain
+        18 => {
+            let h = s.handle_of(mut r, .Domain)?
+            let domain = object_sid(c, h.object)?
+            let n = r.u32()?.to_u64()
+            let _ = r.u32()?
+            let _ = r.u32()?
+            if n > 1000 || r.count(4)? != n { fail Status { code: smb.INVALID_PARAMETER } }
+            let names: Vec<str> = []
+            let kinds: Vec<u32> = []
+            let found: u64 = 0
+            for _i in 0..n {
+                let sid = domain.child(r.u32()?)
+                if c.name_sid(sid) is .Some(x) {
+                    names.push(x.name)
+                    kinds.push(x.kind.to_u32())
+                    found += 1
+                } else {
+                    names.push("")
+                    kinds.push(8)
+                }
+            }
+            if found == 0 { fail Status { code: 0xc000_0073 } }
+            w.u32(n.to_u32())
+            w.pointer(true)
+            w.u32(n.to_u32())
+            for t in names { w.string_head(t) }
+            for t in names { w.string_body(t) }
+            put_numbers(mut w, kinds)
+            return if found == n { 0 } else { 0x107 }
+        }
+        19 => s.open_account(c, mut r, mut w, .Group, 2, 0xc000_0066)?
+        27 => s.open_account(c, mut r, mut w, .Alias, 4, 0xc000_0151)?
+        34 => s.open_account(c, mut r, mut w, .User, 1, NO_SUCH_USER)?
+        // SamrQueryInformationGroup
+        20 => {
+            let h = s.handle_of(mut r, .Group)?
+            let class = r.u16()?
+            let .Some(o) = c.dit.get(h.object) else { fail Status { code: NO_SUCH_USER } }
+            let name = s.text(c, o, dir.A_SAM_ACCOUNT_NAME)
+            let about = s.text(c, o, dir.A_DESCRIPTION)
+            if !(class is 1 | 2 | 3 | 4) { fail Status { code: smb.INVALID_INFO_CLASS } }
+            w.pointer(true)
+            w.u16(class)
+            w.align(4)
+            match class {
+                1 => {
+                    w.string_head(name)
+                    w.u32(7)
+                    w.u32(members(c, h.object).len().to_u32())
+                    w.string_head(about)
+                    w.string_body(name)
+                    w.string_body(about)
+                }
+                3 => w.u32(7)
+                _ => {
+                    let t = if class == 2 { name } else { about }
+                    w.string_head(t)
+                    w.string_body(t)
+                }
+            }
+        }
+        // SamrQueryInformationAlias
+        28 => {
+            let h = s.handle_of(mut r, .Alias)?
+            let class = r.u16()?
+            let .Some(o) = c.dit.get(h.object) else { fail Status { code: NO_SUCH_USER } }
+            let name = s.text(c, o, dir.A_SAM_ACCOUNT_NAME)
+            let about = s.text(c, o, dir.A_DESCRIPTION)
+            if !(class is 1 | 2 | 3) { fail Status { code: smb.INVALID_INFO_CLASS } }
+            w.pointer(true)
+            w.u16(class)
+            w.align(4)
+            if class == 1 {
+                w.string_head(name)
+                w.u32(members(c, h.object).len().to_u32())
+                w.string_head(about)
+                w.string_body(name)
+                w.string_body(about)
+            } else {
+                let t = if class == 2 { name } else { about }
+                w.string_head(t)
+                w.string_body(t)
+            }
+        }
+        // SamrGetMembersInGroup
+        25 => {
+            let h = s.handle_of(mut r, .Group)?
+            s.may_see_members(c, h.object)?
+            let rids: Vec<u32> = members(c, h.object).map({ x => x.rid() })
+            w.pointer(true)
+            w.u32(rids.len().to_u32())
+            w.pointer(true)
+            w.pointer(true)
+            w.u32(rids.len().to_u32())
+            for x in rids { w.u32(x) }
+            w.u32(rids.len().to_u32())
+            for _x in rids { w.u32(7) }
+        }
+        // SamrGetMembersInAlias
+        33 => {
+            let h = s.handle_of(mut r, .Alias)?
+            s.may_see_members(c, h.object)?
+            let list = members(c, h.object)
+            w.u32(list.len().to_u32())
+            w.pointer(list.len() > 0)
+            if list.len() > 0 {
+                w.u32(list.len().to_u32())
+                for _x in list { w.pointer(true) }
+                for x in list { w.sid(x) }
+            }
+        }
+        // SamrQueryInformationUser and its second form
+        36 | 47 => {
+            let h = s.handle_of(mut r, .User)?
+            s.user_information(c, h.object, r.u16()?, mut w)?
+        }
+        // SamrGetGroupsForUser: the domain's global and universal groups that hold the account.
+        39 => {
+            let h = s.handle_of(mut r, .User)?
+            let rids: Vec<u32> = []
+            let .Some(o) = c.dit.get(h.object) else { fail Status { code: NO_SUCH_USER } }
+            if !s.viewer.can_read(c.dit, o, dir.A_MEMBER_OF) { fail Status { code: smb.ACCESS_DENIED } }
+            let domain = c.dit.sid_realm().domain
+            if o.int(dir.A_PRIMARY_GROUP_ID) is .Some(p) { rids.push(p.to_u32()) }
+            for b in c.dit.backs(h.object) {
+                if b.attr != dir.A_MEMBER { continue }
+                let .Some(g) = c.dit.get(b.source) else { continue }
+                if g.sid() is .Some(sid) { if kind_of(c, g) == 2 && sid.domain() == domain { rids.push(sid.rid()) } }
+            }
+            w.pointer(true)
+            w.u32(rids.len().to_u32())
+            w.pointer(true)
+            w.u32(rids.len().to_u32())
+            for x in rids {
+                w.u32(x)
+                w.u32(7)
+            }
+        }
+        // SamrCreateGroupInDomain and SamrCreateAliasInDomain
+        10 | 14 => {
+            let h = s.handle_of(mut r, .Domain)?
+            let name = r.unicode_string()?
+            let kind = dir.GROUP_SECURITY | (if op == 10 { dir.GROUP_GLOBAL } else { dir.GROUP_LOCAL })
+            let id = s.create(mut c, h, name, "group", [dir.put("groupType", "$kind")])?
+            s.open(mut w, if op == 10 { .Group } else { .Alias }, id)?
+            w.u32(object_sid(c, id)?.rid())
+        }
+        // SamrCreateUser2InDomain
+        50 => {
+            let h = s.handle_of(mut r, .Domain)?
+            let name = r.unicode_string()?
+            let kind = r.u32()?
+            let (class, uac): (str, i64) = match kind {
+                0x10 => ("user", dir.UAC_NORMAL)
+                0x80 => ("computer", dir.UAC_WORKSTATION)
+                0x100 => ("computer", dir.UAC_SERVER)
+                _ => fail Status { code: smb.INVALID_PARAMETER }
+            }
+            // A new account cannot sign in until it has a password and is enabled.
+            let id = s.create(mut c, h, name, class, [dir.put("userAccountControl", "${uac | dir.UAC_DISABLED | dir.UAC_NO_PASSWORD}")])?
+            s.open(mut w, .User, id)?
+            w.u32(0xf_07ff)
+            w.u32(object_sid(c, id)?.rid())
+        }
+        // SamrAddMemberToGroup and SamrRemoveMemberFromGroup
+        22 | 24 => {
+            let h = s.handle_of(mut r, .Group)?
+            let sid = object_sid(c, h.object)?.domain().child(r.u32()?)
+            s.member(mut c, h.object, sid, op == 22)?
+        }
+        // SamrAddMemberToAlias and SamrRemoveMemberFromAlias
+        31 | 32 => {
+            let h = s.handle_of(mut r, .Alias)?
+            let sid = r.sid()?
+            s.member(mut c, h.object, sid, op == 31)?
+        }
+        // SamrDeleteGroup, SamrDeleteAlias and SamrDeleteUser
+        23 | 30 | 35 => {
+            let h = s.handle_of(mut r, match op { 23 => .Group, 30 => .Alias, _ => .User })?
+            c.dit.begin()
+            let done = try c.dit.delete(s.viewer, h.object, dir.How {})
+            c.settle(done)?
+            s.handles.retain({ x => x.guid != h.guid })
+            for _i in 0u64..5 { w.u32(0) }
+        }
+        // SamrSetInformationUser and its second form
+        37 | 58 => s.set_user(mut c, mut r)?
+        // SamrQueryDisplayInformation and its later forms
+        40 | 48 | 51 => {
+            let h = s.handle_of(mut r, .Domain)?
+            let class = r.u16()?
+            let from = r.u32()?.to_u64()
+            let most = r.u32()?.to_u64()
+            let room = r.u32()?.to_u64()
+            return s.display(c, h, class, from, most, room, mut w)?
+        }
+        // SamrGetUserDomainPasswordInformation
+        44 => {
+            let h = s.handle_of(mut r, .User)?
+            let p = c.dit.policy_for(h.object)
+            w.u16(p.min_length.to_u16())
+            w.u32(if p.complex { 1 } else { 0 })
+        }
+        // SamrGetDomainPasswordInformation
+        56 => {
+            let p = c.dit.domain_policy()
+            w.u16(p.min_length.to_u16())
+            w.u32(if p.complex { 1 } else { 0 })
+        }
+        _ => fail Stop { code: rpc.F_OP_RANGE }
+    }
+    0
+}

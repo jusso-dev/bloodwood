@@ -1,0 +1,251 @@
+/// The local security authority: domain facts, and names to SIDs and back (MS-LSAD, MS-LSAT).
+namespace dc
+
+/// A name and SID that belong together.
+pub struct Named {
+    pub name: str
+    /// SID_NAME_USE: 1 user, 2 group, 3 domain, 4 local group, 5 well known, 8 unknown.
+    pub kind: u16
+    pub sid: sec.Sid
+    pub domain: str
+    pub domain_sid: sec.Sid
+}
+
+priv const NT: str = "NT AUTHORITY"
+
+/// SIDs that no object holds.
+priv const WELL_KNOWN: [(str, str, str); 12] = [
+    ("S-1-1-0", "", "Everyone"), ("S-1-3-0", "", "CREATOR OWNER"), ("S-1-3-1", "", "CREATOR GROUP"), ("S-1-3-4", "", "OWNER RIGHTS"),
+    ("S-1-5-2", "NT AUTHORITY", "NETWORK"), ("S-1-5-4", "NT AUTHORITY", "INTERACTIVE"), ("S-1-5-7", "NT AUTHORITY", "ANONYMOUS LOGON"),
+    ("S-1-5-9", "NT AUTHORITY", "ENTERPRISE DOMAIN CONTROLLERS"), ("S-1-5-10", "NT AUTHORITY", "SELF"),
+    ("S-1-5-11", "NT AUTHORITY", "Authenticated Users"), ("S-1-5-15", "NT AUTHORITY", "This Organization"), ("S-1-5-18", "NT AUTHORITY", "SYSTEM"),
+]
+
+priv fn well_known(x: (str, str, str)) -> Named {
+    let sid = sec.Sid.parse(x.0) ?? sec.everyone()
+    Named { name: x.2.clone(), kind: 5, domain: x.1.clone(), domain_sid: sid.domain(), sid }
+}
+
+/// What SID_NAME_USE a principal has, or 8 when it is not one.
+pub fn kind_of(c: Core, o: dir.Obj) -> u16 {
+    if c.dit.is_a(o, "user") { return 1 }
+    if !c.dit.is_a(o, "group") { return 8 }
+    if (o.int(dir.A_GROUP_TYPE) ?? 0) & 4 != 0 { 4 } else { 2 }
+}
+
+/// Describe a principal's object.
+priv fn Core.describe(c: Core, o: dir.Obj) -> Option<Named> {
+    let .Some(sid) = o.sid() else { return .None }
+    let kind = kind_of(c, o)
+    let base = c.dit.sid_realm().domain
+    if o.is_deleted() || kind == 8 { return .None }
+    let builtin = sid.domain() == sec.Sid.from_parts(5, [32])
+    if !builtin && sid.domain() != base { return .None }
+    .Some(Named { name: o.text(dir.A_SAM_ACCOUNT_NAME), kind, domain: if builtin { "BUILTIN" } else { c.dit.netbios_name() }, domain_sid: sid.domain(), sid })
+}
+
+pub fn Core.name_sid(c: Core, sid: sec.Sid) -> Option<Named> {
+    for x in WELL_KNOWN { if x.0 == sid.text() { return .Some(well_known(x)) } }
+    let base = c.dit.sid_realm().domain
+    if sid == base { return .Some(Named { name: "", kind: 3, sid: base.clone(), domain: c.dit.netbios_name(), domain_sid: base }) }
+    let builtin = sec.Sid.from_parts(5, [32])
+    if sid == builtin { return .Some(Named { name: "", kind: 3, sid: builtin.clone(), domain: "BUILTIN", domain_sid: builtin }) }
+    let .Some(id) = c.dit.by_sid(sid) else { return .None }
+    let .Some(o) = c.dit.get(id) else { return .None }
+    c.describe(o)
+}
+
+/// Look up `name`, `DOMAIN\name`, `name@domain`, or a domain's own name.
+pub fn Core.sid_name(c: Core, name: str) -> Option<Named> {
+    let low = dir.fold(name)
+    for x in WELL_KNOWN { if low == dir.fold(x.2) || low == dir.fold("${x.1}\\${x.2}") { return .Some(well_known(x)) } }
+    let bare = if low.ends_with("\\") { low[..low.len() - 1].clone() } else { low.clone() }
+    if bare == dir.fold(c.dit.netbios_name()) || bare == c.dit.dns_domain() { return c.name_sid(c.dit.sid_realm().domain) }
+    if bare == "builtin" { return c.name_sid(sec.Sid.from_parts(5, [32])) }
+    let find = if low.starts_with("builtin\\") { low[8..].clone() } else { low.clone() }
+    if find.contains("=") || find.starts_with("s-1-") || find.starts_with("<") { return .None }
+    let .Some(id) = c.dit.find_account(find) else { return .None }
+    let .Some(o) = c.dit.get(id) else { return .None }
+    let .Some(n) = c.describe(o) else { return .None }
+    if low.starts_with("builtin\\") && n.domain != "BUILTIN" { return .None }
+    .Some(n)
+}
+
+/// The domains a list of answers refers to, and each answer's index into them.
+priv fn put_domains(mut w: ndr.Writer, found: Vec<Option<Named>>) -> Vec<u32> {
+    let domains: Vec<(str, sec.Sid)> = []
+    let index: Vec<u32> = []
+    for f in found {
+        let at: u32 = 0xffff_ffff
+        if f is .Some(n) {
+            for i in 0..domains.len() { if domains[i].1 == n.domain_sid { at = i.to_u32() } }
+            if at == 0xffff_ffff {
+                at = domains.len().to_u32()
+                domains.push((n.domain.clone(), n.domain_sid.clone()))
+            }
+        }
+        index.push(at)
+    }
+    w.pointer(true)
+    w.u32(domains.len().to_u32())
+    w.pointer(domains.len() > 0)
+    w.u32(32)
+    if domains.len() > 0 { w.u32(domains.len().to_u32()) }
+    for d in domains {
+        w.string_head(d.0)
+        w.pointer(true)
+    }
+    for d in domains {
+        w.string_body(d.0)
+        w.sid(d.1)
+    }
+    index
+}
+
+/// How many were found, and the status that goes with it.
+priv fn tally(found: Vec<Option<Named>>) -> (u32, u32) {
+    let n: u64 = 0
+    for f in found { if f.is_some() { n += 1 } }
+    (n.to_u32(), if n == found.len() { 0 } else if n == 0 { 0xc000_0073 } else { 0x107 })
+}
+
+priv fn policy_information(c: Core, class: u16, mut w: ndr.Writer) fails { Status } {
+    let me = c.dit.sid_realm().domain
+    if !(class is 3 | 5 | 6 | 12 | 13) { fail Status { code: smb.INVALID_PARAMETER } }
+    w.pointer(true)
+    w.u16(class)
+    w.align(4)
+    match class {
+        // Primary and account domain.
+        3 | 5 => {
+            w.string_head(c.dit.netbios_name())
+            w.pointer(true)
+            w.string_body(c.dit.netbios_name())
+            w.sid(me)
+        }
+        // Primary server role.
+        6 => w.u16(3)
+        _ => {
+            w.string_head(c.dit.netbios_name())
+            w.string_head(c.dit.dns_domain())
+            w.string_head(c.dit.dns_domain())
+            if c.dit.get(c.dit.heads.domain) is .Some(o) { w.guid(o.guid) }
+            w.pointer(true)
+            w.string_body(c.dit.netbios_name())
+            w.string_body(c.dit.dns_domain())
+            w.string_body(c.dit.dns_domain())
+            w.sid(me)
+        }
+    }
+}
+
+pub fn RpcSession.lsa(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    match op {
+        0 => {
+            s.close_handle(mut r, mut w)?
+            0
+        }
+        // LsarOpenPolicy and LsarOpenPolicy2
+        6 | 44 => {
+            s.open(mut w, .Policy, 0)?
+            0
+        }
+        // LsarQueryInformationPolicy and LsarQueryInformationPolicy2
+        7 | 46 => {
+            let _ = s.handle_of(mut r, .Policy)?
+            policy_information(c, r.u16()?, mut w)?
+            0
+        }
+        // LsarEnumerateTrustedDomains and its extended form: there are no trusts.
+        13 | 50 => {
+            let _ = s.handle_of(mut r, .Policy)?
+            for _i in 0u64..3 { w.u32(0) }
+            0x8000_001a
+        }
+        // LsarGetUserName
+        45 => {
+            let me: Option<Named> = if c.dit.get(s.viewer.account) is .Some(o) { c.describe(o) } else { .None }
+            let .Some(n) = me else { fail Status { code: smb.ACCESS_DENIED } }
+            for t in [n.name, n.domain] {
+                w.pointer(true)
+                w.string_head(t)
+                w.string_body(t)
+            }
+            0
+        }
+        // LsarLookupSids and LsarLookupSids2
+        15 | 57 => {
+            let _ = s.handle_of(mut r, .Policy)?
+            let n = r.u32()?.to_u64()
+            let found: Vec<Option<Named>> = []
+            let asked: Vec<sec.Sid> = []
+            if n > 20480 { fail Status { code: smb.INVALID_PARAMETER } }
+            if r.pointer()? {
+                let count = r.count(4)?
+                if count != n { fail Status { code: smb.INVALID_PARAMETER } }
+                for _i in 0..n { if !r.pointer()? { fail Status { code: smb.INVALID_PARAMETER } } }
+                for _i in 0..n {
+                    let sid = r.sid()?
+                    found.push(c.name_sid(sid))
+                    asked.push(sid)
+                }
+            }
+            let index = put_domains(mut w, found)
+            let names: Vec<str> = []
+            w.u32(found.len().to_u32())
+            w.pointer(found.len() > 0)
+            if found.len() > 0 { w.u32(found.len().to_u32()) }
+            for i in 0..found.len() {
+                let kind: u16 = 8
+                // An unknown SID comes back as its own text.
+                let name = asked[i].text()
+                if found[i] is .Some(f) {
+                    kind = f.kind
+                    name = f.name.clone()
+                }
+                w.align(4)
+                w.u16(kind)
+                w.string_head(name)
+                w.u32(index[i])
+                if op == 57 { w.u32(0) }
+                names.push(name)
+            }
+            for t in names { w.string_body(t) }
+            let (mapped, status) = tally(found)
+            w.u32(mapped)
+            status
+        }
+        // LsarLookupNames, LsarLookupNames2 and LsarLookupNames3
+        14 | 58 | 68 => {
+            let _ = s.handle_of(mut r, .Policy)?
+            let n = r.u32()?.to_u64()
+            if n > 1000 || r.count(8)? != n { fail Status { code: smb.INVALID_PARAMETER } }
+            let has: Vec<bool> = []
+            for _i in 0..n { has.push(r.string_head()?) }
+            let found: Vec<Option<Named>> = []
+            for h in has { found.push(if h { c.sid_name(r.wide_string()?) } else { .None }) }
+            let index = put_domains(mut w, found)
+            w.u32(n.to_u32())
+            w.pointer(n > 0)
+            if n > 0 { w.u32(n.to_u32()) }
+            for i in 0..n {
+                let kind: u16 = 8
+                let rid: u32 = 0
+                if found[i] is .Some(f) {
+                    kind = f.kind
+                    rid = if f.kind == 3 { 0xffff_ffff } else { f.sid.rid() }
+                }
+                w.align(4)
+                w.u16(kind)
+                if op == 68 { w.pointer(found[i].is_some()) } else { w.u32(rid) }
+                w.u32(index[i])
+                if op != 14 { w.u32(0) }
+            }
+            if op == 68 { for f in found { if f is .Some(x) { w.sid(x.sid) } } }
+            let (mapped, status) = tally(found)
+            w.u32(mapped)
+            status
+        }
+        _ => fail Stop { code: rpc.F_OP_RANGE }
+    }
+}

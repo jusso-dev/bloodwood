@@ -1,0 +1,856 @@
+/// One SMB connection: bytes in, bytes out (MS-SMB2).
+///
+/// It serves two folders, SYSVOL and NETLOGON, and the named pipes that carry RPC. Everyone who can
+/// sign in may read the folders. Only administrators may change them.
+/// Every session signs in with Kerberos, and every message after that must be signed. SMB 1 is
+/// used only to recognise a client that starts with it and wants to move to SMB 2.
+namespace dc
+
+pub struct FileInfo {
+    pub name: str
+    pub is_dir: bool
+    pub size: u64
+    /// Unix seconds.
+    pub modified: i64
+}
+
+/// The files behind SYSVOL. Paths use forward slashes and never contain `..`.
+pub service Files {
+    fn stat(path: str) -> Option<FileInfo>;
+    fn list(path: str) -> Vec<FileInfo>;
+    fn read(path: str, offset: u64, len: u64) -> Option<Vec<u8>>;
+    // Each of these returns whether it worked.
+    fn make(path: str, is_dir: bool) -> bool;
+    fn write(path: str, offset: u64, data: [u8]) -> bool;
+    fn resize(path: str, len: u64) -> bool;
+    /// Remove a file or an empty folder.
+    fn remove(path: str) -> bool;
+    /// Move to a name that is not in use.
+    fn rename(from: str, to: str) -> bool;
+}
+
+@derive(Copy, Eq)
+priv enum Share { Pipes, Sysvol, Netlogon }
+
+priv struct Logon {
+    id: u64
+    account: u64
+    viewer: dir.Viewer
+    keys: smb.Keys
+}
+
+priv struct Tree {
+    id: u32
+    share: Share
+    session: u64
+}
+
+priv struct Open {
+    id: u64
+    session: u64
+    path: str
+    info: FileInfo
+    share: Share
+    writable: bool = false
+    delete_on_close: bool = false
+    pipe: Option<RpcSession>
+    /// Directory listings: what is left to send, once a scan has started.
+    listing: Option<Vec<FileInfo>>
+    /// Pipe output that the client has not read yet.
+    waiting: Vec<u8> = []
+}
+
+pub struct SmbSession {
+    priv input: Vec<u8> = []
+    priv dialect: u16 = 0
+    /// SHA-512 chain over the negotiation, for dialect 3.1.1.
+    priv preauth: Vec<u8> = []
+    priv logons: Vec<Logon> = []
+    /// Sessions still signing in: the id and its hash chain.
+    priv starting: Vec<(u64, Vec<u8>)> = []
+    priv trees: Vec<Tree> = []
+    priv opens: Vec<Open> = []
+    priv next: u64 = 1
+}
+
+pub fn SmbSession.new() -> SmbSession { SmbSession {} }
+
+priv const MAX_IO: u64 = 1048576
+/// Policy files are small. This keeps one client from filling the disk with a single file.
+priv const MAX_FILE: u64 = 67108864
+
+/// Handle bytes from the client. Returns false when the connection should close.
+pub fn SmbSession.feed(mut s: SmbSession, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
+    s.input.push_bytes(data)
+    loop {
+        if s.input.len() < 4 { return true }
+        // A zero byte, then a 24-bit length (MS-SMB2 section 2.1).
+        let n = (s.input[1].to_u64() << 16) | (s.input[2].to_u64() << 8) | s.input[3].to_u64()
+        if s.input[0] != 0 || n > MAX_IO + 65536 { return false }
+        if s.input.len() < 4 + n { return true }
+        let one = s.input.slice(4, 4 + n)
+        s.input = s.input.slice(4 + n, s.input.len())
+        let reply = if one.len() > 4 && one[0] == 0xff { s.old_negotiate(c, one) } else { s.messages(mut c, one) }
+        if reply.is_empty() { return false }
+        out.push(0)
+        out.push_bytes([(reply.len() >> 16).to_u8(), (reply.len() >> 8).to_u8(), reply.len().to_u8()])
+        out.push_bytes(reply)
+    }
+}
+
+/// An SMB 1 negotiation that offers SMB 2: invite the client to negotiate again.
+priv fn SmbSession.old_negotiate(mut s: SmbSession, c: Core, m: Vec<u8>) -> Vec<u8> {
+    let text = dir.bytes_text(m)
+    if s.dialect != 0 || !text.contains("SMB 2.???") { return [] }
+    let h = smb.Header { command: smb.NEGOTIATE, credits: 1, flags: smb.F_RESPONSE, message_id: 0 }.encode()
+    h.push_bytes(s.negotiate_body(c, 0x2ff, []))
+    h
+}
+
+priv fn hash_chain(prior: Vec<u8>, message: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = if prior.is_empty() { Vec.filled(64, 0) } else { prior.clone() }
+    b.push_bytes(message)
+    std.crypto.sha512(b).to_vec()
+}
+
+/// The result of one command: a status and its body. An empty body becomes an error response.
+priv struct Reply {
+    status: u32
+    body: Vec<u8> = []
+}
+
+priv fn failed(status: u32) -> Reply { Reply { status } }
+
+/// What a chain of related requests passes along.
+priv struct Chain {
+    session: u64 = 0
+    tree: u32 = 0
+    file: u64 = 0
+}
+
+priv fn SmbSession.messages(mut s: SmbSession, mut c: Core, data: Vec<u8>) -> Vec<u8> needs { Store, Files, std.sys.Random } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let chain = Chain {}
+    let last_start: u64 = 0
+    let sign_last: Option<smb.Keys> = .None
+    loop {
+        let h = smb.Header.decode(data.view_of()[at..]) catch { _ => return [] }
+        let end = if h.next == 0 { data.len() } else { at + h.next.to_u64() }
+        if end > data.len() || end < at + 64 { return [] }
+        let one = data.slice(at, end)
+        if h.flags & smb.F_RELATED == 0 { chain = Chain { session: h.session, tree: h.tree } }
+        let logon = s.logon(chain.session)
+        let r: Reply = match h.command {
+            smb.NEGOTIATE => s.negotiate(c, h, one)
+            smb.SESSION_SETUP => return s.session_setup(mut c, h, one)
+            _ => {
+                if logon is .Some(l) {
+                    // Every session was told that signing is required.
+                    if h.flags & smb.F_SIGNED == 0 || !l.keys.verify(one) { failed(smb.ACCESS_DENIED) } else { s.command(mut c, h, one, l, mut chain) }
+                } else {
+                    failed(smb.USER_SESSION_DELETED)
+                }
+            }
+        }
+        if r.status == smb.INVALID_PARAMETER && h.command == smb.NEGOTIATE { return [] }
+        let body: Vec<u8> = if r.body.is_empty() { [9, 0, 0, 0, 0, 0, 0, 0, 0] } else { r.body.clone() }
+        // Close off the message before this one, now that its length is known.
+        if out.len() > 0 {
+            while out.len() % 8 != 0 { out.push(0) }
+            let gap = (out.len() - last_start).to_u32()
+            for i in 0u64..4 { out[last_start + 20 + i] = (gap >> (8 * i.to_u32())).to_u8() }
+            finish_message(mut out, last_start, sign_last)
+        }
+        last_start = out.len()
+        let granted = std.num.min(std.num.max(h.credits, 1), 256)
+        out.push_bytes(smb.Header {
+            charge: h.charge, status: r.status, command: h.command, credits: granted, flags: smb.F_RESPONSE | (h.flags & smb.F_RELATED),
+            message_id: h.message_id, tree: chain.tree, session: chain.session,
+        }.encode())
+        out.push_bytes(body)
+        sign_last = .None
+        if logon is .Some(l) { sign_last = .Some(l.keys.clone()) }
+        if h.command == smb.NEGOTIATE && s.dialect == 0x311 { s.preauth = hash_chain(hash_chain([], one), out) }
+        if h.next == 0 { break }
+        at = end
+    }
+    finish_message(mut out, last_start, sign_last)
+    out
+}
+
+priv fn finish_message(mut out: Vec<u8>, from: u64, keys: Option<smb.Keys>) {
+    let .Some(k) = keys else { return }
+    let one = out.slice(from, out.len())
+    k.sign(mut one)
+    for i in 0..one.len() { out[from + i] = one[i] }
+}
+
+priv fn SmbSession.logon(s: SmbSession, id: u64) -> Option<Logon> {
+    for l in s.logons { if l.id == id { return .Some(l.clone()) } }
+    .None
+}
+
+priv fn u16s(b: Vec<u8>, at: u64) -> u64 { if at + 2 > b.len() { 0 } else { sec.le16(b, at).to_u64() } }
+
+priv fn u32s(b: Vec<u8>, at: u64) -> u64 { if at + 4 > b.len() { 0 } else { sec.le32(b, at).to_u64() } }
+
+/// A variable part that a request names by its offset and length.
+priv fn part(b: Vec<u8>, at: u64, len: u64) -> Option<Vec<u8>> {
+    if len == 0 { return .Some([]) }
+    if at < 64 || at > b.len() || len > b.len() - at { return .None }
+    .Some(b.slice(at, at + len))
+}
+
+priv fn SmbSession.negotiate(mut s: SmbSession, c: Core, h: smb.Header, m: Vec<u8>) -> Reply needs { std.sys.Random } {
+    let _ = h
+    if s.dialect != 0 || u16s(m, 64) != 36 { return failed(smb.INVALID_PARAMETER) }
+    let best: u16 = 0
+    for i in 0..u16s(m, 66) {
+        let d = u16s(m, 100 + i * 2).to_u16()
+        if (d is 0x202 | 0x210 | 0x300 | 0x302 | 0x311) && d > best { best = d }
+    }
+    if best == 0 { return failed(smb.NOT_SUPPORTED) }
+    s.dialect = best
+    let salt: Vec<u8> = if best == 0x311 { std.sys.Random.bytes(32) catch { _ => return failed(smb.INSUFFICIENT_RESOURCES) } } else { [] }
+    Reply { status: smb.OK, body: s.negotiate_body(c, best, salt) }
+}
+
+priv fn server_guid(c: Core) -> Vec<u8> { if c.dit.get(c.dit.heads.computer) is .Some(o) { o.guid.b.to_vec() } else { Vec.filled(16, 0) } }
+
+priv fn SmbSession.negotiate_body(s: SmbSession, c: Core, dialect: u16, salt: Vec<u8>) -> Vec<u8> {
+    let _ = s
+    let hint = spnego_hint()
+    let b: Vec<u8> = []
+    b.push_u16_le(65)
+    // Signing is enabled and required.
+    b.push_u16_le(3)
+    b.push_u16_le(dialect)
+    b.push_u16_le(if dialect == 0x311 { 2 } else { 0 })
+    b.push_bytes(server_guid(c))
+    // Large reads and writes, from dialect 2.1 on.
+    b.push_u32_le(if dialect >= 0x210 && dialect != 0x2ff { 4 } else { 0 })
+    let most = if dialect >= 0x210 && dialect != 0x2ff { MAX_IO } else { 65536 }
+    for _i in 0u64..3 { b.push_u32_le(most.to_u32()) }
+    b.push_u64_le(dir.filetime(c.dit.now).to_u64())
+    b.push_u64_le(0)
+    b.push_u16_le(128)
+    b.push_u16_le(hint.len().to_u16())
+    let contexts = (128 + hint.len() + 7) / 8 * 8
+    b.push_u32_le(if dialect == 0x311 { contexts.to_u32() } else { 0 })
+    b.push_bytes(hint)
+    if dialect == 0x311 {
+        while (b.len() + 64) % 8 != 0 { b.push(0) }
+        // Pre-authentication integrity with SHA-512.
+        b.push_u16_le(1)
+        b.push_u16_le((6 + salt.len()).to_u16())
+        b.push_u32_le(0)
+        b.push_u16_le(1)
+        b.push_u16_le(salt.len().to_u16())
+        b.push_u16_le(1)
+        b.push_bytes(salt)
+        while (b.len() + 64) % 8 != 0 { b.push(0) }
+        // Signing with AES-CMAC.
+        b.push_u16_le(8)
+        b.push_u16_le(4)
+        b.push_u32_le(0)
+        b.push_u16_le(1)
+        b.push_u16_le(1)
+    }
+    b
+}
+
+priv fn SmbSession.session_setup(mut s: SmbSession, mut c: Core, h: smb.Header, m: Vec<u8>) -> Vec<u8> needs { std.sys.Random } {
+    if s.dialect == 0 || h.next != 0 { return [] }
+    let id = h.session
+    if id == 0 {
+        id = 0x1000_0000 + s.next
+        s.next += 1
+        s.starting.push((id, s.preauth.clone()))
+    }
+    let chain: Vec<u8> = []
+    let known = false
+    for x in s.starting {
+        if x.0 != id { continue }
+        chain = x.1.clone()
+        known = true
+    }
+    let status = smb.LOGON_FAILURE
+    let token: Vec<u8> = []
+    let done: Option<Logon> = .None
+    if known {
+        if s.dialect == 0x311 { chain = hash_chain(chain, m) }
+        let blob = part(m, u16s(m, 76), u16s(m, 78)) ?? []
+        match (try c.greet(blob, "cifs")) {
+            .Ok(.TryKerberos(t)) => {
+                status = smb.MORE_PROCESSING
+                token = t.clone()
+            }
+            .Ok(.Accepted(w)) => {
+                status = smb.OK
+                token = w.reply.clone()
+                let key: Vec<u8> = w.context.key.bytes.slice(0, 16)
+                done = .Some(Logon { id, account: w.account, viewer: dir.Viewer.new(c.dit.token_for(w.account), w.account), keys: smb.Keys.derive(s.dialect, key, chain) })
+                c.log("SMB sign-in by ${c.dit.dn(w.account)}")
+            }
+            .Err(r) => c.log("SMB sign-in refused with Kerberos error ${r.code}")
+        }
+    } else {
+        status = smb.USER_SESSION_DELETED
+    }
+    let out = smb.Header { charge: h.charge, status, command: h.command, credits: std.num.min(std.num.max(h.credits, 1), 256), flags: smb.F_RESPONSE, message_id: h.message_id, session: id }.encode()
+    if status == smb.OK || status == smb.MORE_PROCESSING {
+        out.push_u16_le(9)
+        out.push_u16_le(0)
+        out.push_u16_le(72)
+        out.push_u16_le(token.len().to_u16())
+        out.push_bytes(token)
+    } else {
+        out.push_bytes([9, 0, 0, 0, 0, 0, 0, 0, 0])
+    }
+    if done is .Some(l) {
+        l.keys.sign(mut out)
+        s.logons.push(l.clone())
+    }
+    if status == smb.MORE_PROCESSING {
+        if s.dialect == 0x311 { chain = hash_chain(chain, out) }
+        for i in 0..s.starting.len() { if s.starting[i].0 == id { s.starting[i] = (id, chain.clone()) } }
+    } else {
+        s.starting.retain({ x => x.0 != id })
+    }
+    out
+}
+
+priv fn SmbSession.command(mut s: SmbSession, mut c: Core, h: smb.Header, m: Vec<u8>, l: Logon, mut chain: Chain) -> Reply needs { Store, Files, std.sys.Random } {
+    match h.command {
+        smb.ECHO => return Reply { status: smb.OK, body: [4, 0, 0, 0] }
+        smb.LOGOFF => {
+            s.logons.retain({ x => x.id != l.id })
+            s.opens.retain({ x => x.session != l.id })
+            s.trees.retain({ x => x.session != l.id })
+            return Reply { status: smb.OK, body: [4, 0, 0, 0] }
+        }
+        smb.TREE_CONNECT => return s.tree_connect(c, m, l, mut chain)
+        _ => {}
+    }
+    let share: Option<Share> = .None
+    for t in s.trees { if t.id == chain.tree && t.session == l.id { share = .Some(t.share) } }
+    let .Some(on) = share else { return failed(0xc000_00c9) }
+    match h.command {
+        smb.TREE_DISCONNECT => {
+            let id = chain.tree
+            s.trees.retain({ x => x.id != id })
+            return Reply { status: smb.OK, body: [4, 0, 0, 0] }
+        }
+        smb.CREATE => return s.create(c, m, l, on, mut chain)
+        smb.IOCTL => return s.ioctl(mut c, m, l, chain)
+        // Nothing here changes while a client watches it, so notifications are not offered.
+        smb.CHANGE_NOTIFY => return failed(smb.NOT_SUPPORTED)
+        _ => {}
+    }
+    // The rest name an open file, at a different place in each request.
+    let at: u64 = match h.command { smb.CLOSE | smb.FLUSH => 72, smb.READ | smb.WRITE | smb.SET_INFO => 80, smb.QUERY_DIRECTORY => 72, smb.QUERY_INFO => 88, _ => return failed(smb.NOT_SUPPORTED) }
+    let .Some(i) = s.find_open(m, at, l, chain) else { return failed(smb.FILE_CLOSED) }
+    match h.command {
+        smb.CLOSE => {
+            let o: Open = s.opens[i].clone()
+            let _ = try s.opens.swap_remove(i)
+            if o.delete_on_close { let _ = Files.remove(o.path) }
+            let b: Vec<u8> = []
+            b.push_u16_le(60)
+            let wants = u16s(m, 66) & 1 != 0
+            b.push_u16_le(if wants { 1 } else { 0 })
+            b.push_u32_le(0)
+            if wants { put_times(mut b, o.info) } else { for _k in 0u64..52 { b.push(0) } }
+            Reply { status: smb.OK, body: b }
+        }
+        smb.FLUSH => Reply { status: smb.OK, body: [4, 0, 0, 0] }
+        smb.READ => s.read(m, i)
+        smb.WRITE => s.write(mut c, m, i)
+        smb.SET_INFO => s.set_info(c, m, i)
+        smb.QUERY_DIRECTORY => s.query_directory(m, i)
+        smb.QUERY_INFO => s.query_info(c, m, i, l)
+        _ => failed(smb.NOT_SUPPORTED)
+    }
+}
+
+priv fn SmbSession.find_open(s: SmbSession, m: Vec<u8>, at: u64, l: Logon, chain: Chain) -> Option<u64> {
+    if at + 16 > m.len() { return .None }
+    let id = smb.le64(m, at)
+    if id == std.u64.MAX { id = chain.file }
+    for i in 0..s.opens.len() { if s.opens[i].id == id && s.opens[i].session == l.id { return .Some(i) } }
+    .None
+}
+
+priv fn SmbSession.tree_connect(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, mut chain: Chain) -> Reply {
+    let .Some(raw) = part(m, u16s(m, 68), u16s(m, 70)) else { return failed(smb.INVALID_PARAMETER) }
+    let path = dir.fold(ndr.from_utf16(raw))
+    let _ = c
+    let name = path.split("\\")
+    let share: Share = match name[name.len() - 1] {
+        "ipc$" => .Pipes
+        "sysvol" => .Sysvol
+        "netlogon" => .Netlogon
+        _ => return failed(smb.BAD_NETWORK_NAME)
+    }
+    let id = s.next.to_u32()
+    s.next += 1
+    s.trees.push(Tree { id, share, session: l.id })
+    chain.tree = id
+    let b: Vec<u8> = []
+    b.push_u16_le(16)
+    b.push(if share is .Pipes { 2 } else { 1 })
+    b.push(0)
+    // No client-side caching.
+    b.push_u32_le(0x30)
+    b.push_u32_le(0)
+    b.push_u32_le(if share is .Pipes || l.viewer.is_admin() { 0x1f_01ff } else { 0x12_00a9 })
+    Reply { status: smb.OK, body: b }
+}
+
+/// Turn a client's path into one below the share, or refuse it.
+priv fn clean_path(c: Core, share: Share, text: str) -> Option<str> {
+    let out: Vec<str> = if share is .Netlogon { [c.dit.dns_domain(), "scripts"] } else { [] }
+    for p in text.split("\\") {
+        if p.is_empty() { continue }
+        if p == "." || p == ".." { return .None }
+        for b in dir.text_bytes(p) { if b < 0x20 || b is '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' { return .None } }
+        out.push(p.clone())
+    }
+    .Some(std.text.join(out, "/"))
+}
+
+/// Change, append, delete, or change permissions or owner.
+priv const WRITE_RIGHTS: u64 = 0x2 | 0x4 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000
+
+priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, share: Share, mut chain: Chain) -> Reply needs { Files } {
+    let .Some(raw) = part(m, u16s(m, 108), u16s(m, 110)) else { return failed(smb.INVALID_PARAMETER) }
+    if s.opens.len() >= 1000 { return failed(smb.INSUFFICIENT_RESOURCES) }
+    let text = ndr.from_utf16(raw)
+    let id = 0x100 + s.next
+    let info = FileInfo { name: text.clone(), is_dir: false, size: 0, modified: c.dit.now }
+    let pipe: Option<RpcSession> = .None
+    let path: str = ""
+    let action: u32 = 1
+    let writable = false
+    let doomed = false
+    if share is .Pipes {
+        let name = dir.fold(text.replace("\\", ""))
+        if !(name is "srvsvc" | "wkssvc" | "lsarpc" | "samr" | "netlogon" | "lsass") { return failed(smb.NAME_NOT_FOUND) }
+        pipe = .Some(RpcSession.new(name, l.viewer.clone(), l.keys.application.clone()))
+    } else {
+        let .Some(p) = clean_path(c, share, text) else { return failed(smb.NAME_NOT_FOUND) }
+        let access = u32s(m, 88)
+        let disposition = u32s(m, 100)
+        let options = u32s(m, 104)
+        if disposition > 5 { return failed(smb.INVALID_PARAMETER) }
+        let admin = l.viewer.is_admin()
+        let at = Files.stat(p)
+        if at is .Some(f) {
+            if disposition == 2 { return failed(smb.NAME_COLLISION) }
+            if options & 1 != 0 && !f.is_dir { return failed(smb.NOT_A_DIRECTORY) }
+            if options & 0x40 != 0 && f.is_dir { return failed(smb.FILE_IS_A_DIRECTORY) }
+            let replace = disposition is 0 | 4 | 5
+            if (access & WRITE_RIGHTS != 0 || replace || options & 0x1000 != 0) && !admin { return failed(smb.ACCESS_DENIED) }
+            if replace && (f.is_dir || !Files.resize(p, 0)) { return failed(smb.ACCESS_DENIED) }
+            action = if replace { 3 } else { 1 }
+        } else {
+            if disposition is 1 | 4 { return failed(smb.NAME_NOT_FOUND) }
+            if !admin || !Files.make(p, options & 1 != 0) { return failed(smb.ACCESS_DENIED) }
+            action = 2
+        }
+        let .Some(now) = Files.stat(p) else { return failed(smb.NAME_NOT_FOUND) }
+        info = now
+        path = p
+        writable = admin && access & WRITE_RIGHTS != 0
+        doomed = options & 0x1000 != 0
+        // "Whatever I am allowed" is not a request to write.
+        if admin && access & 0x200_0000 != 0 { writable = true }
+    }
+    s.next += 1
+    s.opens.push(Open { id, session: l.id, path, info: info.clone(), share, writable, delete_on_close: doomed, pipe, listing: .None })
+    chain.file = id
+    let b: Vec<u8> = []
+    b.push_u16_le(89)
+    b.push(0)
+    b.push(0)
+    b.push_u32_le(action)
+    put_times(mut b, info)
+    b.push_u32_le(0)
+    b.push_u64_le(id)
+    b.push_u64_le(id)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    Reply { status: smb.OK, body: b }
+}
+
+priv fn attributes_of(f: FileInfo) -> u32 { if f.is_dir { 0x10 } else { 0x20 } }
+
+/// Four times, allocation, size and attributes: the 52 bytes that several replies share.
+priv fn put_times(mut b: Vec<u8>, f: FileInfo) {
+    for _i in 0u64..4 { b.push_u64_le(dir.filetime(f.modified).to_u64()) }
+    b.push_u64_le((f.size + 4095) / 4096 * 4096)
+    b.push_u64_le(f.size)
+    b.push_u32_le(attributes_of(f))
+}
+
+priv fn SmbSession.read(mut s: SmbSession, m: Vec<u8>, i: u64) -> Reply needs { Files } {
+    let len = std.num.min(u32s(m, 68), MAX_IO)
+    let data: Vec<u8> = []
+    let status = smb.OK
+    if s.opens[i].pipe.is_some() {
+        let have = s.opens[i].waiting.len()
+        if have == 0 { return failed(smb.PIPE_EMPTY) }
+        let n = std.num.min(len, have)
+        data = s.opens[i].waiting.slice(0, n)
+        s.opens[i].waiting = s.opens[i].waiting.slice(n, have)
+        if n < have { status = smb.BUFFER_OVERFLOW }
+    } else {
+        if s.opens[i].info.is_dir { return failed(smb.FILE_IS_A_DIRECTORY) }
+        let .Some(got) = Files.read(s.opens[i].path, smb.le64(m, 72), len) else { return failed(smb.ACCESS_DENIED) }
+        if got.is_empty() && len > 0 { return failed(smb.END_OF_FILE) }
+        data = got
+    }
+    let b: Vec<u8> = []
+    b.push_u16_le(17)
+    b.push(80)
+    b.push(0)
+    b.push_u32_le(data.len().to_u32())
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_bytes(data)
+    Reply { status, body: b }
+}
+
+/// Give bytes to a pipe's RPC session and keep what it answers.
+priv fn SmbSession.pipe_in(mut s: SmbSession, mut c: Core, i: u64, data: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    let .Some(p) = s.opens[i].pipe.clone() else { return false }
+    let out: Vec<u8> = []
+    let ok = p.feed(mut c, data, mut out)
+    s.opens[i].pipe = .Some(p)
+    s.opens[i].waiting.push_bytes(out)
+    ok
+}
+
+priv fn SmbSession.write(mut s: SmbSession, mut c: Core, m: Vec<u8>, i: u64) -> Reply needs { Store, Files, std.sys.Random } {
+    let .Some(data) = part(m, u16s(m, 66), u32s(m, 68)) else { return failed(smb.INVALID_PARAMETER) }
+    let n = data.len()
+    if s.opens[i].pipe.is_some() {
+        if !s.pipe_in(mut c, i, data) { return failed(0xc000_014b) }
+    } else {
+        let at = smb.le64(m, 72)
+        if !s.opens[i].writable || s.opens[i].info.is_dir { return failed(smb.ACCESS_DENIED) }
+        if at > MAX_FILE || n > MAX_FILE - at { return failed(0xc000_007f) }
+        if !Files.write(s.opens[i].path, at, data) { return failed(smb.ACCESS_DENIED) }
+        s.refresh(i)
+    }
+    let b: Vec<u8> = []
+    b.push_u16_le(17)
+    b.push_u16_le(0)
+    b.push_u32_le(n.to_u32())
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    Reply { status: smb.OK, body: b }
+}
+
+/// Read a file's size and time again after a change.
+priv fn SmbSession.refresh(mut s: SmbSession, i: u64) needs { Files } {
+    if Files.stat(s.opens[i].path) is .Some(f) { s.opens[i].info = f }
+}
+
+/// Resize, rename or mark for deletion.
+priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64) -> Reply needs { Files } {
+    let done = Reply { status: smb.OK, body: [2, 0] }
+    let class = u16s(m, 66) >> 8
+    let .Some(d) = part(m, u16s(m, 72), u32s(m, 68)) else { return failed(smb.INVALID_PARAMETER) }
+    if !s.opens[i].writable || s.opens[i].path.is_empty() { return failed(smb.ACCESS_DENIED) }
+    // Permissions belong to the share as a whole.
+    if u16s(m, 66) & 0xff != 1 { return failed(smb.NOT_SUPPORTED) }
+    match class {
+        // Times come from the disk, and a request to change them does nothing.
+        4 | 19 => done
+        10 => {
+            let n = u32s(d, 16)
+            if d.len() < 20 || n > d.len() - 20 { return failed(smb.INVALID_PARAMETER) }
+            let .Some(to) = clean_path(c, s.opens[i].share, ndr.from_utf16(d.slice(20, 20 + n))) else { return failed(smb.NAME_NOT_FOUND) }
+            if Files.stat(to) is .Some(f) {
+                if d[0] == 0 || f.is_dir { return failed(smb.NAME_COLLISION) }
+                if !Files.remove(to) { return failed(smb.ACCESS_DENIED) }
+            }
+            if !Files.rename(s.opens[i].path, to) { return failed(smb.ACCESS_DENIED) }
+            s.opens[i].path = to
+            s.refresh(i)
+            done
+        }
+        13 | 64 => {
+            if d.is_empty() { return failed(smb.INVALID_PARAMETER) }
+            let doomed = d[0] & 1 != 0
+            if doomed && s.opens[i].info.is_dir && Files.list(s.opens[i].path).len() > 0 { return failed(0xc000_0101) }
+            s.opens[i].delete_on_close = doomed
+            done
+        }
+        20 => {
+            if d.len() < 8 || smb.le64(d, 0) > MAX_FILE { return failed(smb.INVALID_PARAMETER) }
+            if s.opens[i].info.is_dir || !Files.resize(s.opens[i].path, smb.le64(d, 0)) { return failed(smb.ACCESS_DENIED) }
+            s.refresh(i)
+            done
+        }
+        _ => failed(smb.INVALID_INFO_CLASS)
+    }
+}
+
+priv fn SmbSession.ioctl(mut s: SmbSession, mut c: Core, m: Vec<u8>, l: Logon, chain: Chain) -> Reply needs { Store, std.sys.Random } {
+    let code = u32s(m, 68)
+    let .Some(input) = part(m, u32s(m, 88), u32s(m, 92)) else { return failed(smb.INVALID_PARAMETER) }
+    let most = u32s(m, 108)
+    let data: Vec<u8> = []
+    let status = smb.OK
+    match code {
+        // FSCTL_VALIDATE_NEGOTIATE_INFO: repeat what was negotiated, under a signature.
+        0x14_0204 => {
+            data.push_u32_le(if s.dialect >= 0x210 { 4 } else { 0 })
+            data.push_bytes(server_guid(c))
+            data.push_u16_le(3)
+            data.push_u16_le(s.dialect)
+        }
+        // FSCTL_PIPE_TRANSCEIVE: write a request and read its answer.
+        0x11_c017 => {
+            let .Some(i) = s.find_open(m, 72, l, chain) else { return failed(smb.FILE_CLOSED) }
+            if !s.pipe_in(mut c, i, input) { return failed(0xc000_014b) }
+            let have = s.opens[i].waiting.len()
+            let n = std.num.min(most, have)
+            data = s.opens[i].waiting.slice(0, n)
+            s.opens[i].waiting = s.opens[i].waiting.slice(n, have)
+            if n < have { status = smb.BUFFER_OVERFLOW }
+        }
+        // There are no DFS namespaces.
+        0x6_0194 | 0x6_01b0 => return failed(smb.NOT_FOUND)
+        _ => return failed(smb.NOT_SUPPORTED)
+    }
+    let b: Vec<u8> = []
+    b.push_u16_le(49)
+    b.push_u16_le(0)
+    b.push_u32_le(code.to_u32())
+    b.push_bytes(m.view_of()[72..88])
+    b.push_u32_le(112)
+    b.push_u32_le(0)
+    b.push_u32_le(112)
+    b.push_u32_le(data.len().to_u32())
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_bytes(data)
+    Reply { status, body: b }
+}
+
+/// A name pattern with `*` and `?`, ignoring case. Clients also send `<`, `>` and `"` for old rules.
+pub fn wildcard(pattern: str, name: str) -> bool {
+    let p = dir.text_bytes(dir.fold(pattern))
+    let n = dir.text_bytes(dir.fold(name))
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while j < n.len() {
+        if i < p.len() && (p[i] == '*' || p[i] == '<') {
+            star = .Some((i, j))
+            i += 1
+        } else if i < p.len() && (p[i] == n[j] || p[i] is '?' | '>' || (p[i] == '"' && n[j] == '.')) {
+            i += 1
+            j += 1
+        } else if star is .Some(at) {
+            star = .Some((at.0, at.1 + 1))
+            i = at.0 + 1
+            j = at.1 + 1
+        } else {
+            return false
+        }
+    }
+    while i < p.len() && p[i] is '*' | '<' | '"' { i += 1 }
+    i == p.len()
+}
+
+priv fn SmbSession.query_directory(mut s: SmbSession, m: Vec<u8>, i: u64) -> Reply needs { Files } {
+    let class = u16s(m, 66) & 0xff
+    let flags = u16s(m, 66) >> 8
+    if !s.opens[i].info.is_dir { return failed(smb.INVALID_PARAMETER) }
+    let .Some(raw) = part(m, u16s(m, 88), u16s(m, 90)) else { return failed(smb.INVALID_PARAMETER) }
+    let first = false
+    // Restart or reopen begins the scan again.
+    if flags & 0x11 != 0 || s.opens[i].listing.is_none() {
+        let pattern = ndr.from_utf16(raw)
+        if pattern.is_empty() { pattern = "*" }
+        let me = s.opens[i].info.clone()
+        let all: Vec<FileInfo> = [FileInfo { name: ".", ..me.clone() }, FileInfo { name: "..", ..me }]
+        all.append_move(Files.list(s.opens[i].path))
+        all.retain({ f => wildcard(pattern, f.name) })
+        s.opens[i].listing = .Some(all)
+        first = true
+    }
+    let left: Vec<FileInfo> = s.opens[i].listing.clone() ?? []
+    if left.is_empty() { return failed(if first { smb.NO_SUCH_FILE } else { smb.NO_MORE_FILES }) }
+    let room = std.num.min(u32s(m, 92), MAX_IO)
+    let data: Vec<u8> = []
+    let taken: u64 = 0
+    let last: u64 = 0
+    for f in left {
+        let e = directory_entry(class, f) catch { smb.Bad { .. } => return failed(smb.INVALID_INFO_CLASS) }
+        let start = (data.len() + 7) / 8 * 8
+        if start + e.len() > room { break }
+        while data.len() < start { data.push(0) }
+        if taken > 0 { let gap = start - last; for k in 0u64..4 { data[last + k] = (gap >> (8 * k)).to_u8() } }
+        last = start
+        data.push_bytes(e)
+        taken += 1
+        if flags & 2 != 0 { break }
+    }
+    if taken == 0 { return failed(smb.BUFFER_OVERFLOW) }
+    s.opens[i].listing = .Some(left.slice(taken, left.len()))
+    let b: Vec<u8> = []
+    b.push_u16_le(9)
+    b.push_u16_le(72)
+    b.push_u32_le(data.len().to_u32())
+    b.push_bytes(data)
+    Reply { status: smb.OK, body: b }
+}
+
+/// One entry of a listing (MS-FSCC section 2.4).
+priv fn directory_entry(class: u64, f: FileInfo) -> Vec<u8> fails { smb.Bad } {
+    let name = crypt.utf16le(f.name)
+    let b: Vec<u8> = []
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    if class == 12 {
+        b.push_u32_le(name.len().to_u32())
+        b.push_bytes(name)
+        return b
+    }
+    if !(class is 1 | 2 | 3 | 37 | 38) { fail smb.Bad { at: class } }
+    for _i in 0u64..4 { b.push_u64_le(dir.filetime(f.modified).to_u64()) }
+    b.push_u64_le(f.size)
+    b.push_u64_le((f.size + 4095) / 4096 * 4096)
+    b.push_u32_le(attributes_of(f))
+    b.push_u32_le(name.len().to_u32())
+    if class != 1 { b.push_u32_le(0) }
+    if class == 3 || class == 37 { for _i in 0u64..26 { b.push(0) } }
+    if class == 37 { b.push_u16_le(0) }
+    if class == 38 { b.push_u32_le(0) }
+    if class == 37 || class == 38 { b.push_u64_le(0) }
+    b.push_bytes(name)
+    b
+}
+
+priv fn SmbSession.query_info(s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: Logon) -> Reply {
+    let kind = u16s(m, 66) & 0xff
+    let class = u16s(m, 66) >> 8
+    let o: Open = s.opens[i].clone()
+    let f = o.info.clone()
+    let _ = l
+    let d: Vec<u8> = []
+    if kind == 1 {
+        let basic: Vec<u8> = []
+        for _k in 0u64..4 { basic.push_u64_le(dir.filetime(f.modified).to_u64()) }
+        basic.push_u32_le(attributes_of(f))
+        basic.push_u32_le(0)
+        let standard: Vec<u8> = []
+        standard.push_u64_le((f.size + 4095) / 4096 * 4096)
+        standard.push_u64_le(f.size)
+        standard.push_u32_le(1)
+        standard.push_bytes([0, if f.is_dir { 1 } else { 0 }, 0, 0])
+        match class {
+            4 => d = basic
+            5 => d = standard
+            6 => d.push_u64_le(o.id)
+            7 | 16 | 17 => d.push_u32_le(0)
+            8 => d.push_u32_le(0x12_00a9)
+            14 => d.push_u64_le(0)
+            18 => {
+                d = basic
+                d.push_bytes(standard)
+                d.push_u64_le(o.id)
+                d.push_u32_le(0)
+                d.push_u32_le(0x12_00a9)
+                d.push_u64_le(0)
+                d.push_u32_le(0)
+                d.push_u32_le(0)
+                let name = crypt.utf16le("\\${o.path.replace("/", "\\")}")
+                d.push_u32_le(name.len().to_u32())
+                d.push_bytes(name)
+            }
+            22 => {
+                if !f.is_dir {
+                    let name = crypt.utf16le("::$$DATA")
+                    d.push_u32_le(0)
+                    d.push_u32_le(name.len().to_u32())
+                    d.push_u64_le(f.size)
+                    d.push_u64_le((f.size + 4095) / 4096 * 4096)
+                    d.push_bytes(name)
+                }
+            }
+            34 => {
+                put_times(mut d, f)
+                d.push_u32_le(0)
+            }
+            35 => {
+                d.push_u32_le(attributes_of(f))
+                d.push_u32_le(0)
+            }
+            _ => return failed(smb.INVALID_INFO_CLASS)
+        }
+    } else if kind == 2 {
+        match class {
+            1 => {
+                d.push_u64_le(0)
+                d.push_u32_le(0xb100d)
+                d.push_u32_le(12)
+                d.push_u16_le(0)
+                d.push_bytes(crypt.utf16le("SYSVOL"))
+            }
+            3 | 7 => {
+                for _k in 0u64..(if class == 3 { 2 } else { 3 }) { d.push_u64_le(1048576) }
+                d.push_u32_le(8)
+                d.push_u32_le(512)
+            }
+            4 => {
+                d.push_u32_le(7)
+                d.push_u32_le(0x20)
+            }
+            5 => {
+                // Case kept, Unicode names.
+                d.push_u32_le(6)
+                d.push_u32_le(255)
+                d.push_u32_le(8)
+                d.push_bytes(crypt.utf16le("NTFS"))
+            }
+            _ => return failed(smb.INVALID_INFO_CLASS)
+        }
+    } else if kind == 3 {
+        let sd = sec.Descriptor.parse("O:BAG:SYD:P(A;OICI;0x001200a9;;;AU)(A;OICI;0x001200a9;;;SO)(A;OICI;0x001f01ff;;;BA)(A;OICI;0x001f01ff;;;SY)", c.dit.sid_realm()) catch { _ => return failed(smb.NOT_SUPPORTED) }
+        let want = u32s(m, 80)
+        if want & 1 == 0 { sd.owner = .None }
+        if want & 2 == 0 { sd.group = .None }
+        if want & 4 == 0 { sd.dacl = .None }
+        d = sd.to_bytes()
+    } else {
+        return failed(smb.NOT_SUPPORTED)
+    }
+    let room = u32s(m, 68)
+    if d.len() > room {
+        if kind == 3 {
+            // The client asks again with the size it is told.
+            let b: Vec<u8> = [9, 0, 0, 0, 4, 0, 0, 0]
+            b.push_u32_le(d.len().to_u32())
+            return Reply { status: 0xc000_0023, body: b }
+        }
+        d.truncate(room)
+        return info_reply(smb.BUFFER_OVERFLOW, d)
+    }
+    info_reply(smb.OK, d)
+}
+
+priv fn info_reply(status: u32, d: Vec<u8>) -> Reply {
+    let b: Vec<u8> = []
+    b.push_u16_le(9)
+    b.push_u16_le(72)
+    b.push_u32_le(d.len().to_u32())
+    b.push_bytes(d)
+    Reply { status, body: b }
+}

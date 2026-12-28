@@ -1,0 +1,87 @@
+/// Accepting a client's first GSS token, for every service that uses one: SMB, RPC, LDAP and DNS.
+namespace dc
+
+/// A signed-in GSS context and what to send back.
+pub struct Welcome {
+    pub account: u64
+    /// Context flags the client asked for.
+    pub flags: u32
+    pub context: gss.Context
+    pub reply: Vec<u8>
+    /// The authenticator carried the RFC 4121 checksum, so `flags` can be trusted.
+    pub has_flags: bool
+}
+
+/// What a first token led to.
+pub enum Greeting {
+    Accepted(Welcome)
+    /// The client guessed another mechanism. Send this to ask for Kerberos.
+    TryKerberos(Vec<u8>)
+}
+
+/// The SPNEGO hint a server sends first, listing Kerberos as its only mechanism.
+pub fn spnego_hint() -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let c = w.open(asn1.ctx(0))
+    let s = w.open(asn1.SEQ)
+    let m = w.open(asn1.ctx(0))
+    let q = w.open(asn1.SEQ)
+    w.bytes(asn1.OID, gss.MS_KRB5)
+    w.bytes(asn1.OID, gss.KRB5)
+    w.close(q)
+    w.close(m)
+    w.close(s)
+    w.close(c)
+    gss.frame(gss.SPNEGO, .None, w.finish())
+}
+
+/// Accept a token, bare or inside SPNEGO, for a ticket to this server's `class` service.
+pub fn Core.greet(mut c: Core, token: [u8], class: str) -> Greeting needs { std.sys.Random } fails { Refused } {
+    let bad = Refused { code: krb.E_GENERIC }
+    let framed = gss.unframe(token) catch { _ => fail bad }
+    let mech: Vec<u8> = framed.0.clone()
+    let inner: Vec<u8> = framed.1.clone()
+    let negotiated = mech == gss.SPNEGO.to_vec()
+    if negotiated {
+        let init = gss.decode_init(inner) catch { _ => fail bad }
+        let ours: Option<u64> = .None
+        for i in 0..init.mechs.len() {
+            if ours.is_none() && (init.mechs[i] == gss.KRB5.to_vec() || init.mechs[i] == gss.MS_KRB5.to_vec()) { ours = .Some(i) }
+        }
+        let .Some(n) = ours else { fail bad }
+        mech = init.mechs[n].clone()
+        if n != 0 || init.token.is_empty() { return .TryKerberos(gss.encode_resp(1, .Some(mech), [], .None)) }
+        inner = init.token.clone()
+        // Some clients leave out the GSS frame and send the AP-REQ (application tag 14) by itself.
+        if inner[0] != 0x6e {
+            let k = gss.unframe(init.token) catch { _ => fail bad }
+            inner = k.1.clone()
+        }
+    }
+    if inner.len() < 3 { fail bad }
+    if inner[0] != 0x6e { inner = inner.slice(2, inner.len()) }
+    let ap = krb.decode_ap_request(inner) catch { _ => fail Refused { code: krb.E_MODIFIED } }
+    let a = c.accept(ap, class, krb.U_AP_REQ_AUTH)?
+    let flags: u32 = 0
+    if a.auth.checksum is .Some(sum) {
+        if sum.kind != 0x8003 || sum.data.len() < 24 { fail Refused { code: krb.E_INAPP_CKSUM } }
+        flags = sec.le32(sum.data, 20)
+    }
+    let r = std.sys.Random.bytes(24) catch { _ => fail bad }
+    let theirs = (a.auth.seq ?? 0).to_u64()
+    let mutual = a.options & krb.AP_MUTUAL != 0
+    // Without mutual authentication the server's numbers start where the client's do.
+    let mine = if mutual { (sec.le32(r, 0) & 0x3fff_ffff).to_u64() } else { theirs }
+    let reply: Vec<u8> = []
+    if mutual {
+        let body = krb.encode_ap_reply_body(a.auth.time, a.auth.usec, .None, .Some(mine.to_u32()))
+        let conf = r.slice(4, 4 + crypt.confounder_len(a.ticket.key.etype))
+        let cipher = crypt.encrypt(a.ticket.key, krb.U_AP_REP, conf, body) catch { _ => fail bad }
+        reply = krb.encode_ap_reply(krb.Sealed { etype: a.ticket.key.etype, cipher })
+        // In DCE style the reply goes back without its frame.
+        if flags & gss.C_DCE_STYLE == 0 { reply = gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), reply) }
+    }
+    if negotiated { reply = gss.encode_resp(0, .Some(mech), reply, .None) }
+    let context = gss.Context { key: a.key.clone(), acceptor_key: false, is_acceptor: true, send_seq: mine, recv_seq: theirs }
+    .Accepted(Welcome { account: a.account, flags, context, reply, has_flags: a.auth.checksum.is_some() })
+}

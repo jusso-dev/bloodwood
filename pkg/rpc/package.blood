@@ -1,0 +1,7 @@
+/// Connection-oriented DCE/RPC packets (C706 chapter 12, MS-RPCE). No host access.
+Package {
+    name: "rpc"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "sec", caps: [] }]
+}

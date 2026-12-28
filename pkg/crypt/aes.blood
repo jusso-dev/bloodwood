@@ -150,6 +150,24 @@ pub fn AesKey.decrypt(k: AesKey, block: simd<u8, 16>) -> simd<u8, 16> {
     s ^ k.rk[0]
 }
 
+/// Plain CBC decryption with PKCS #7 padding, or `None` when the length or padding is wrong.
+pub fn cbc_decrypt(k: AesKey, iv: [u8], data: [u8]) -> Option<Vec<u8>> {
+    let n = data.len()
+    if iv.len() != BLOCK || n == 0 || n % BLOCK != 0 { return .None }
+    let out: Vec<u8> = Vec.filled(n, 0)
+    let prev = std.simd.u8x16.load(iv, 0)
+    for i in 0..n / BLOCK {
+        let c = std.simd.u8x16.load(data, i * BLOCK)
+        std.simd.u8x16.store(k.decrypt(c) ^ prev, mut out, i * BLOCK)
+        prev = c
+    }
+    let pad = out[n - 1].to_u64()
+    if pad == 0 || pad > BLOCK { return .None }
+    for i in n - pad..n { if out[i].to_u64() != pad { return .None } }
+    out.truncate(n - pad)
+    .Some(out)
+}
+
 /// CBC with ciphertext stealing and a zero initial vector. `data` must be at least one block.
 pub fn cts_encrypt(k: AesKey, data: [u8]) -> Vec<u8> fails { CryptError } {
     let n = data.len()

@@ -19,7 +19,7 @@ forward() { # standard port, server port, udp?
     [ "$1" = "$2" ] || true
     [ "${3:-}" = udp ] && socat -T5 "UDP4-LISTEN:$1,fork,reuseaddr" "UDP4:$HOST:$2" &
 }
-for p in "389 10389 udp" "10389 10389 udp" "636 10636" "3268 13268" "13268 13268" "88 10088 udp" "10088 10088 udp" "464 10464 udp" "10464 10464 udp" "53 10053 udp"; do
+for p in "389 10389 udp" "10389 10389 udp" "636 10636" "3268 13268" "13268 13268" "88 10088 udp" "10088 10088 udp" "464 10464 udp" "10464 10464 udp" "53 10053 udp" "445 10445"; do
     # shellcheck disable=SC2086
     forward $p
 done 2>/dev/null

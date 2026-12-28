@@ -1,0 +1,118 @@
+/// The files behind SYSVOL and NETLOGON: a folder in the server's home.
+namespace bloodwood
+
+/// Find `path` below `root`, ignoring case as Windows clients expect. Parts that do not exist keep
+/// the case they were asked for. Returns nothing when a symbolic link is in the way.
+priv fn find_path(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let at = root.clone()
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let next = "$at/$part"
+        let here = try std.sys.Fs.stat(next)
+        if here is .Ok(st) {
+            if st.kind is .Symlink { return .None }
+        } else {
+            for e in std.sys.Fs.list(at) ?? [] {
+                if dir.fold(e.name) != dir.fold(part) { continue }
+                if e.kind is .Symlink { return .None }
+                next = "$at/${e.name}"
+                break
+            }
+        }
+        at = next
+    }
+    .Some(at)
+}
+
+priv fn info_of(path: str) -> Option<dc.FileInfo> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return .None }
+    if !(st.kind is .File | .Dir) { return .None }
+    let is_dir = st.kind is .Dir
+    let parts = path.split("/")
+    .Some(dc.FileInfo { name: parts[parts.len() - 1].clone(), is_dir, size: if is_dir { 0 } else { st.len }, modified: st.modified.ns / 1_000_000_000 })
+}
+
+pub layer SysvolFiles(root: str): dc.Files needs { std.sys.Fs } {
+    fn stat(path: str) -> Option<dc.FileInfo> {
+        let .Some(p) = find_path(root, path) else { return .None }
+        info_of(p)
+    }
+    fn list(path: str) -> Vec<dc.FileInfo> {
+        let out: Vec<dc.FileInfo> = []
+        let .Some(p) = find_path(root, path) else { return out }
+        for e in std.sys.Fs.list(p) ?? [] { if info_of("$p/${e.name}") is .Some(f) { out.push(f) } }
+        out.sort_by { a, b => a.name.cmp(b.name) }
+        out
+    }
+    fn read(path: str, offset: u64, len: u64) -> Option<Vec<u8>> {
+        let .Some(p) = find_path(root, path) else { return .None }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), .ReadNonBlockNoFollow, 0) catch { _ => return .None }
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ok = (try std.sys.Fs.read_at(fd, offset, len, mut b)).is_ok()
+        std.sys.Fs.close_quiet(move fd)
+        if ok { .Some(b.into_vec()) } else { .None }
+    }
+    fn make(path: str, is_dir: bool) -> bool {
+        let .Some(p) = find_path(root, path) else { return false }
+        if is_dir { return (try std.sys.Fs.create_dir_mode(p, 0o700)).is_ok() }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), .CreateNew, 0o600) catch { _ => return false }
+        std.sys.Fs.close_quiet(move fd)
+        true
+    }
+    fn write(path: str, offset: u64, data: [u8]) -> bool {
+        let .Some(p) = find_path(root, path) else { return false }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), .WriteOnlyNoFollow, 0) catch { _ => return false }
+        let at: u64 = 0
+        let ok = true
+        while at < data.len() {
+            let n = std.sys.Fs.write_at(fd, offset + at, data[at..]) ?? 0
+            if n == 0 { ok = false; break }
+            at += n
+        }
+        std.sys.Fs.close_quiet(move fd)
+        ok
+    }
+    fn resize(path: str, len: u64) -> bool {
+        let .Some(p) = find_path(root, path) else { return false }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), .WriteOnlyNoFollow, 0) catch { _ => return false }
+        let ok = (try std.sys.Fs.truncate(fd, len)).is_ok()
+        std.sys.Fs.close_quiet(move fd)
+        ok
+    }
+    fn remove(path: str) -> bool {
+        let .Some(p) = find_path(root, path) else { return false }
+        let .Some(f) = info_of(p) else { return false }
+        if !f.is_dir { return (try std.sys.Fs.remove(p)).is_ok() }
+        if (std.sys.Fs.list(p) ?? []).len() > 0 { return false }
+        (try std.sys.Fs.remove_tree(p)).is_ok()
+    }
+    fn rename(from: str, to: str) -> bool {
+        let .Some(a) = find_path(root, from) else { return false }
+        let .Some(b) = find_path(root, to) else { return false }
+        if a == b || info_of(b).is_some() { return false }
+        (try std.sys.Fs.rename(a, b)).is_ok()
+    }
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { let _ = try std.sys.Fs.create_dir_mode(path, 0o700) }
+}
+
+/// Give every policy in the directory its folder, with the version file that clients read first.
+pub fn make_policy_folders(home: str, c: dc.Core) needs { std.sys.Fs } {
+    let base = "$home/sysvol/${c.dit.dns_domain()}"
+    for p in ["$home/sysvol", base.clone(), "$base/scripts", "$base/Policies"] { ensure_dir(p) }
+    let .Some(system) = c.dit.child_named(c.dit.heads.domain, "System") else { return }
+    let .Some(policies) = c.dit.child_named(system, "Policies") else { return }
+    for id in c.dit.child_ids(policies) {
+        let .Some(o) = c.dit.get(id) else { continue }
+        // The name becomes a folder name, so it must be a GUID in braces.
+        let name = o.rdn.clone()
+        if name.len() != 38 || !name.starts_with("{") || (try sec.Guid.parse(name[1..37].clone())).is_err() { continue }
+        let .Some(folder) = find_path("$base/Policies", name) else { continue }
+        for p in [folder.clone(), "$folder/Machine", "$folder/User"] { ensure_dir(p) }
+        if !(std.sys.Fs.exists("$folder/GPT.INI") ?? false) {
+            let _ = try std.sys.Fs.write("$folder/GPT.INI", dir.text_bytes("[General]\r\nVersion=0\r\n"))
+        }
+    }
+}

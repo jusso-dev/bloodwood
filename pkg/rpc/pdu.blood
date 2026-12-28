@@ -1,0 +1,153 @@
+/// Bind and call packets. Only little-endian data and NDR 2.0 are accepted.
+namespace rpc
+
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+pub const REQUEST: u8 = 0
+pub const RESPONSE: u8 = 2
+pub const FAULT: u8 = 3
+pub const BIND: u8 = 11
+pub const BIND_ACK: u8 = 12
+pub const BIND_NAK: u8 = 13
+pub const ALTER: u8 = 14
+pub const ALTER_RESP: u8 = 15
+pub const AUTH3: u8 = 16
+
+pub const FIRST: u8 = 1
+pub const LAST: u8 = 2
+
+// Fault codes.
+pub const F_ACCESS_DENIED: u32 = 5
+pub const F_OP_RANGE: u32 = 0x1c01_0002
+pub const F_UNKNOWN_IF: u32 = 0x1c01_0003
+pub const F_BAD_STUB: u32 = 0x6f7
+
+/// 8a885d04-1ceb-11c9-9fe8-08002b104860 version 2.
+pub const NDR32: [u8; 20] = [0x04, 0x5d, 0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11, 0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60, 2, 0, 0, 0]
+
+pub struct Packet {
+    pub kind: u8
+    pub flags: u8
+    pub call: u32
+    /// Everything between the common header and the authentication trailer.
+    pub body: Vec<u8>
+    /// The security trailer: type, level, pad length and context, then the token.
+    pub auth: Option<Trailer>
+}
+
+pub struct Trailer {
+    pub kind: u8
+    pub level: u8
+    pub pad: u8
+    pub context: u32
+    pub token: Vec<u8>
+}
+
+/// How long the packet at the front is, or `None` until its header has arrived.
+pub fn packet_len(b: [u8]) -> Option<u64> fails { Bad } {
+    if b.len() < 16 { return .None }
+    let n = sec.le16(b, 8).to_u64()
+    if b[0] != 5 || b[1] > 1 || b[4] != 0x10 || n < 16 { fail Bad { at: 0 } }
+    .Some(n)
+}
+
+pub fn Packet.decode(b: [u8]) -> Packet fails { Bad } {
+    let len = packet_len(b)?
+    if len != .Some(b.len()) { fail Bad { at: 0 } }
+    let auth_len = sec.le16(b, 10).to_u64()
+    let end = b.len()
+    let auth: Option<Trailer> = .None
+    if auth_len > 0 {
+        if auth_len + 24 > b.len() { fail Bad { at: 10 } }
+        let at = b.len() - auth_len - 8
+        auth = .Some(Trailer { kind: b[at], level: b[at + 1], pad: b[at + 2], context: sec.le32(b, at + 4), token: b[at + 8..].to_vec() })
+        end = at
+    }
+    Packet { kind: b[2], flags: b[3], call: sec.le32(b, 12), body: b[16..end].to_vec(), auth }
+}
+
+pub fn Packet.encode(p: Packet) -> Vec<u8> {
+    let b: Vec<u8> = [5, 0, p.kind, p.flags, 0x10, 0, 0, 0]
+    let auth_len: u64 = if p.auth is .Some(a) { a.token.len() } else { 0 }
+    let total = 16 + p.body.len() + (if p.auth.is_some() { 8 + auth_len } else { 0 })
+    b.push_u16_le(total.to_u16())
+    b.push_u16_le(auth_len.to_u16())
+    b.push_u32_le(p.call)
+    b.push_bytes(p.body)
+    if p.auth is .Some(a) {
+        b.push_bytes([a.kind, a.level, a.pad, 0])
+        b.push_u32_le(a.context)
+        b.push_bytes(a.token)
+    }
+    b
+}
+
+/// One interface a client wants to use on a connection.
+pub struct Context {
+    pub id: u16
+    pub interface: sec.Guid
+    pub version: u32
+    /// Transfer syntaxes on offer: a GUID and version each.
+    pub syntaxes: Vec<Vec<u8>>
+}
+
+pub struct Bind {
+    pub max_send: u16
+    pub max_receive: u16
+    pub group: u32
+    pub contexts: Vec<Context>
+}
+
+pub fn Bind.decode(b: [u8]) -> Bind fails { Bad } {
+    if b.len() < 12 { fail Bad { at: 0 } }
+    let out = Bind { max_send: sec.le16(b, 0), max_receive: sec.le16(b, 2), group: sec.le32(b, 4), contexts: [] }
+    let at: u64 = 12
+    for _i in 0..b[8] {
+        if at + 24 > b.len() { fail Bad { at } }
+        let n = b[at + 2].to_u64()
+        let interface = sec.Guid.from_bytes(b[at + 4..at + 20]) catch { _ => fail Bad { at } }
+        let c = Context { id: sec.le16(b, at), interface, version: sec.le32(b, at + 20), syntaxes: [] }
+        at += 24
+        if at + n * 20 > b.len() { fail Bad { at } }
+        for _j in 0..n {
+            c.syntaxes.push(b[at..at + 20].to_vec())
+            at += 20
+        }
+        out.contexts.push(c)
+    }
+    out
+}
+
+/// The answer to one [[Context]]: 0 accepts it, 2 rejects it, 3 answers feature negotiation.
+pub struct Answer {
+    pub result: u16
+    pub reason: u16 = 0
+}
+
+pub fn encode_bind_ack(b: Bind, port: str, answers: Vec<Answer>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u16_le(b.max_receive)
+    out.push_u16_le(b.max_send)
+    out.push_u32_le(if b.group == 0 { 0x1234 } else { b.group })
+    out.push_u16_le((port.len() + 1).to_u16())
+    out.push_str(port)
+    out.push(0)
+    while (out.len() + 16) % 4 != 0 { out.push(0) }
+    out.push_bytes([answers.len().to_u8(), 0, 0, 0])
+    for a in answers {
+        out.push_u16_le(a.result)
+        out.push_u16_le(a.reason)
+        if a.result == 0 { out.push_bytes(NDR32) } else { for _i in 0u64..20 { out.push(0) } }
+    }
+    out
+}
+
+test "packets survive encoding and decoding" {
+    let p = Packet { kind: REQUEST, flags: FIRST | LAST, call: 7, body: [1, 2, 3, 4], auth: .Some(Trailer { kind: 9, level: 6, pad: 0, context: 1, token: [9, 9] }) }
+    let b = p.encode()
+    assert packet_len(b)? == .Some(b.len())
+    let q = Packet.decode(b)?
+    assert q.encode() == b && q.call == 7 && q.body == [1, 2, 3, 4]
+    for n in 0..b.len() { assert (try Packet.decode(b.view_of()[..n])).is_err() }
+}

@@ -264,13 +264,6 @@ priv fn Core.pac_buffers(c: Core, o: dir.Obj, body: krb.TicketBody, with_local: 
     }
     for h in o.values(dir.A_SID_HISTORY) { extra.push(sec.Sid { b: h.clone() }) }
     let uac = o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
-    // The PAC uses the SAM numbering of these flags (MS-SAMR section 2.2.1.12).
-    let sam_uac: u32 = 0
-    for p in [(dir.UAC_DISABLED, 0x1u32), (dir.UAC_NO_PASSWORD, 0x4), (dir.UAC_NORMAL, 0x10), (dir.UAC_WORKSTATION, 0x80), (dir.UAC_SERVER, 0x100),
-        (dir.UAC_NEVER_EXPIRES, 0x200), (dir.UAC_SMARTCARD, 0x1000), (dir.UAC_DELEGATE, 0x2000), (dir.UAC_NOT_DELEGATED, 0x4000),
-        (dir.UAC_NO_PREAUTH, 0x1_0000), (dir.UAC_PROTOCOL_TRANSITION, 0x4_0000)] {
-        if uac & p.0 != 0 { sam_uac = sam_uac | p.1 }
-    }
     let set_at = o.int(dir.A_PWD_LAST_SET) ?? 0
     let policy = d.policy_for(o.id)
     let sam = o.text(dir.A_SAM_ACCOUNT_NAME)
@@ -280,7 +273,7 @@ priv fn Core.pac_buffers(c: Core, o: dir.Obj, body: krb.TicketBody, with_local: 
         profile: o.text(dir.A_PROFILE_PATH), home: o.text(dir.A_HOME_DIRECTORY), home_drive: o.text(dir.A_HOME_DRIVE),
         logon_count: ((o.int(dir.A_LOGON_COUNT) ?? 0) & 0xffff).to_u16(), bad_passwords: ((o.int(dir.A_BAD_PWD_COUNT) ?? 0) & 0xffff).to_u16(),
         user_rid: sid.rid(), primary_group: (o.int(dir.A_PRIMARY_GROUP_ID) ?? 513).to_u32(), groups, server: std.text.upper(c.host_name().split(".")[0]),
-        domain: d.netbios_name(), domain_sid: domain, account_control: sam_uac, extra_sids: extra, resource_groups: local,
+        domain: d.netbios_name(), domain_sid: domain, account_control: sam_control(uac), extra_sids: extra, resource_groups: local,
     }
     let upn = o.text(dir.A_USER_PRINCIPAL_NAME)
     let has_upn = upn.len() > 0

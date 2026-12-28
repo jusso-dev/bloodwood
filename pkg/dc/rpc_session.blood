@@ -1,0 +1,225 @@
+/// DCE/RPC over a byte stream (MS-RPCE): binding, fragments and dispatch.
+namespace dc
+
+/// Ends a call with an RPC fault.
+@derive(Copy, Show)
+pub struct Stop { code: u32 }
+
+/// Ends a call with a failure status and empty results.
+@derive(Copy, Show)
+pub struct Status { code: u32 }
+
+@derive(Copy, Eq, Show)
+pub enum Interface { Srvsvc, Wkssvc, Lsa, Samr }
+
+@derive(Copy, Eq)
+pub enum HandleKind { Policy, Server, Domain, User, Group, Alias }
+
+/// An open context handle. A GUID that the client cannot guess names it.
+pub struct Handle {
+    pub guid: sec.Guid
+    pub kind: HandleKind
+    /// The directory object, or 0 for the whole server.
+    pub object: u64
+}
+
+pub struct RpcSession {
+    pub viewer: dir.Viewer
+    /// The session key that protects passwords inside calls.
+    pub key: Vec<u8>
+    pub handles: Vec<Handle> = []
+    priv pipe: str
+    priv input: Vec<u8> = []
+    priv contexts: Vec<(u16, Interface)> = []
+    priv max_fragment: u64 = 4280
+    /// The arguments of a call whose last fragment has not arrived.
+    priv stub: Vec<u8> = []
+}
+
+priv const MAX_STUB: u64 = 4194304
+
+pub fn RpcSession.new(pipe: str, viewer: dir.Viewer, key: Vec<u8>) -> RpcSession { RpcSession { viewer: viewer.clone(), key: key.clone(), pipe: pipe.clone() } }
+
+/// Interfaces on offer, by GUID and major version.
+priv fn interface_of(g: sec.Guid, version: u32) -> Option<Interface> {
+    match "${dir.fold(g.text())} ${version & 0xffff}" {
+        "4b324fc8-1670-01d3-1278-5a47bf6ee188 3" => .Some(.Srvsvc)
+        "6bffd098-a112-3610-9833-46c3f87e345a 1" => .Some(.Wkssvc)
+        "12345778-1234-abcd-ef00-0123456789ab 0" => .Some(.Lsa)
+        "12345778-1234-abcd-ef00-0123456789ac 1" => .Some(.Samr)
+        _ => .None
+    }
+}
+
+/// Handle bytes from the client. Returns false when the connection should close.
+pub fn RpcSession.feed(mut s: RpcSession, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    s.input.push_bytes(data)
+    loop {
+        let have = rpc.packet_len(s.input) catch { _ => return false }
+        let .Some(n) = have else { return true }
+        if s.input.len() < n { return true }
+        let p = rpc.Packet.decode(s.input.slice(0, n)) catch { _ => return false }
+        s.input = s.input.slice(n, s.input.len())
+        match p.kind {
+            rpc.BIND | rpc.ALTER => { if !s.bind(p, mut out) { return false } }
+            rpc.REQUEST => { if !s.request(mut c, p, mut out) { return false } }
+            rpc.AUTH3 => {}
+            _ => return false
+        }
+    }
+}
+
+priv fn RpcSession.bind(mut s: RpcSession, p: rpc.Packet, mut out: Vec<u8>) -> bool {
+    let b = rpc.Bind.decode(p.body) catch { _ => return false }
+    if p.auth.is_some() {
+        // Reason 8: this authentication type is not known.
+        out.push_bytes(rpc.Packet { kind: rpc.BIND_NAK, flags: 3, call: p.call, body: [8, 0, 1, 5, 0], auth: .None }.encode())
+        return true
+    }
+    s.max_fragment = std.num.min(std.num.max(b.max_receive.to_u64(), 1024), 4280)
+    let answers: Vec<rpc.Answer> = []
+    for x in b.contexts {
+        let plain = x.syntaxes.any({ t => t == rpc.NDR32.to_vec() })
+        let features = x.syntaxes.any({ t => t.slice(0, 8) == [0x2c, 0x1c, 0xb7, 0x6c, 0x12, 0x98, 0x40, 0x45] })
+        if features {
+            answers.push(rpc.Answer { result: 3 })
+        } else if interface_of(x.interface, x.version) is .Some(i) {
+            if plain {
+                s.contexts.retain({ k => k.0 != x.id })
+                s.contexts.push((x.id, i))
+                answers.push(rpc.Answer { result: 0 })
+            } else {
+                answers.push(rpc.Answer { result: 2, reason: 2 })
+            }
+        } else {
+            answers.push(rpc.Answer { result: 2, reason: 1 })
+        }
+    }
+    let kind = if p.kind == rpc.BIND { rpc.BIND_ACK } else { rpc.ALTER_RESP }
+    out.push_bytes(rpc.Packet { kind, flags: 3, call: p.call, body: rpc.encode_bind_ack(b, "\\PIPE\\${s.pipe}", answers), auth: .None }.encode())
+    true
+}
+
+priv fn RpcSession.request(mut s: RpcSession, mut c: Core, p: rpc.Packet, mut out: Vec<u8>) -> bool needs { Store, std.sys.Random } {
+    // An object UUID (flag 0x80) sits between the header and the arguments.
+    let head: u64 = if p.flags & 0x80 != 0 { 24 } else { 8 }
+    if p.body.len() < head { return false }
+    if p.flags & rpc.FIRST != 0 { s.stub = [] }
+    if s.stub.len() + p.body.len() > MAX_STUB { return false }
+    s.stub.push_bytes(p.body.view_of()[head..])
+    if p.flags & rpc.LAST == 0 { return true }
+    let args = std.mem.replace(mut s.stub, [])
+    let id = sec.le16(p.body, 4)
+    let op = sec.le16(p.body, 6)
+    let on: Option<Interface> = .None
+    for k in s.contexts { if k.0 == id { on = .Some(k.1) } }
+    let result: Result<Vec<u8>, Stop> = if on is .Some(i) { try s.call(mut c, i, op, args) } else { .Err(Stop { code: rpc.F_UNKNOWN_IF }) }
+    match result {
+        .Ok(stub) => {
+            let room = (s.max_fragment - 24) / 8 * 8
+            let at: u64 = 0
+            loop {
+                let n = std.num.min(room, stub.len() - at)
+                let body: Vec<u8> = []
+                body.push_u32_le((stub.len() - at).to_u32())
+                body.push_u16_le(id)
+                body.push_u16_le(0)
+                body.push_bytes(stub.view_of()[at..at + n])
+                let flags = (if at == 0 { rpc.FIRST } else { 0 }) | (if at + n == stub.len() { rpc.LAST } else { 0 })
+                out.push_bytes(rpc.Packet { kind: rpc.RESPONSE, flags, call: p.call, body, auth: .None }.encode())
+                at += n
+                if at == stub.len() { break }
+            }
+        }
+        .Err(stop) => {
+            let body: Vec<u8> = []
+            body.push_u32_le(32)
+            body.push_u16_le(id)
+            body.push_u16_le(0)
+            body.push_u32_le(stop.code)
+            body.push_u32_le(0)
+            out.push_bytes(rpc.Packet { kind: rpc.FAULT, flags: 3, call: p.call, body, auth: .None }.encode())
+        }
+    }
+    true
+}
+
+/// How many empty 32-bit results come before the status when a call fails.
+priv fn blanks(i: Interface, op: u16) -> u64 {
+    match i {
+        .Srvsvc => if op == 15 { 5 } else { 2 }
+        .Wkssvc => 2
+        .Lsa => match op { 0 | 6 | 44 => 5, 14 | 15 | 57 | 58 | 68 | 76 | 77 => 4, 13 | 50 => 3, 45 => 2, _ => 1 }
+        .Samr => match op {
+            64 => 8
+            50 => 7
+            10 | 14 => 6
+            0 | 1 | 7 | 19 | 23 | 27 | 30 | 34 | 35 | 57 | 62 => 5
+            17 | 18 => 4
+            6 | 11 | 13 | 15 => 4
+            16 => 2
+            40 | 48 | 51 => 5
+            22 | 24 | 31 | 32 | 37 | 58 => 0
+            _ => 1
+        }
+    }
+}
+
+/// Run one call and return its results with the status at the end.
+priv fn RpcSession.call(mut s: RpcSession, mut c: Core, i: Interface, op: u16, args: Vec<u8>) -> Vec<u8> needs { Store, std.sys.Random } fails { Stop } {
+    let r = ndr.Reader.new(args)
+    let w = ndr.Writer.new()
+    let status = try {
+        match i {
+            .Srvsvc => s.srvsvc(c, op, mut r, mut w)?
+            .Wkssvc => s.wkssvc(c, op, mut r, mut w)?
+            .Lsa => s.lsa(mut c, op, mut r, mut w)?
+            .Samr => s.samr(mut c, op, mut r, mut w)?
+        }
+    } catch {
+        Stop { code } => fail Stop { code }
+        ndr.Bad { .. } => fail Stop { code: rpc.F_BAD_STUB }
+        Status { code } => {
+            w = ndr.Writer.new()
+            for _i in 0..blanks(i, op) { w.u32(0) }
+            code
+        }
+    }
+    w.u32(status)
+    w.b
+}
+
+/// Open a handle and write it.
+pub fn RpcSession.open(mut s: RpcSession, mut w: ndr.Writer, kind: HandleKind, object: u64) needs { std.sys.Random } fails { Status } {
+    if s.handles.len() >= 1000 { fail Status { code: smb.INSUFFICIENT_RESOURCES } }
+    let r = std.sys.Random.bytes(16) catch { _ => fail Status { code: smb.INSUFFICIENT_RESOURCES } }
+    let guid = sec.Guid.from_bytes(r) catch { _ => fail Status { code: smb.INSUFFICIENT_RESOURCES } }
+    s.handles.push(Handle { guid, kind, object })
+    w.handle(guid)
+}
+
+/// Read a handle. One that is not open is a fault, as in Windows.
+pub fn RpcSession.handle(s: RpcSession, mut r: ndr.Reader) -> Handle fails { ndr.Bad, Stop } {
+    let _ = r.u32()?
+    let g = r.guid()?
+    for h in s.handles { if h.guid == g { return h.clone() } }
+    fail Stop { code: 0x1c00_001a }
+}
+
+/// Read a handle of one kind.
+pub fn RpcSession.handle_of(s: RpcSession, mut r: ndr.Reader, kind: HandleKind) -> Handle fails { ndr.Bad, Stop, Status } {
+    let h = s.handle(mut r)?
+    if h.kind != kind { fail Status { code: 0xc000_0024 } }
+    h
+}
+
+pub fn RpcSession.close_handle(mut s: RpcSession, mut r: ndr.Reader, mut w: ndr.Writer) fails { ndr.Bad, Stop } {
+    let h = s.handle(mut r)?
+    s.handles.retain({ x => x.guid != h.guid })
+    for _i in 0u64..5 { w.u32(0) }
+}
+
+/// An attribute as text, or nothing when the caller may not read it.
+pub fn RpcSession.text(mut s: RpcSession, c: Core, o: dir.Obj, attr: u32) -> str { if s.viewer.can_read(c.dit, o, attr) { o.text(attr) } else { "" } }
+
+pub fn RpcSession.int(mut s: RpcSession, c: Core, o: dir.Obj, attr: u32) -> i64 { if s.viewer.can_read(c.dit, o, attr) { o.int(attr) ?? 0 } else { 0 } }

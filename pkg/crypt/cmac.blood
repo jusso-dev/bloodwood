@@ -1,0 +1,48 @@
+/// AES-CMAC (RFC 4493) and the counter-mode key derivation of SP800-108, which SMB 3 uses.
+namespace crypt
+
+/// Double a block in GF(2^128).
+priv fn cmac_double(b: [u8; 16]) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    let carry: u8 = 0
+    let i: u64 = 16
+    while i > 0 {
+        i -= 1
+        out[i] = (b[i] << 1) | carry
+        carry = b[i] >> 7
+    }
+    // Reduce without branching on the secret bit.
+    let mask: u8 = std.u8.MAX * carry
+    out[15] = out[15] ^ (0x87 & mask)
+    out
+}
+
+pub fn aes_cmac(key: [u8], data: [u8]) -> Vec<u8> fails { CryptError } {
+    let k = AesKey.new(key)?
+    let zero: [u8; 16] = [0; 16]
+    let k1 = cmac_double(k.encrypt(std.simd.u8x16.from_array(zero)).to_array())
+    let n = data.len()
+    let whole = n > 0 && n % BLOCK == 0
+    let blocks = if n == 0 { 1 } else { (n + BLOCK - 1) / BLOCK }
+    let last: [u8; 16] = [0; 16]
+    let from = (blocks - 1) * BLOCK
+    for i in from..n { last[i - from] = data[i] }
+    if !whole { last[n - from] = 0x80 }
+    let mask = if whole { k1 } else { cmac_double(k1) }
+    let x = std.simd.u8x16.from_array(zero)
+    for b in 0..blocks - 1 { x = k.encrypt(x ^ std.simd.u8x16.load(data, b * BLOCK)) }
+    x = k.encrypt(x ^ std.simd.u8x16.from_array(last) ^ std.simd.u8x16.from_array(mask))
+    x.to_array().to_vec()
+}
+
+/// 128 bits from HMAC-SHA256 in counter mode. `label` and `context` include their final zero.
+pub fn sp800_108(key: [u8], label: [u8], context: [u8]) -> Vec<u8> {
+    let m: Vec<u8> = [0, 0, 0, 1]
+    m.push_bytes(label)
+    m.push(0)
+    m.push_bytes(context)
+    m.push_u32_be(128)
+    let out = std.crypto.hmac_sha256(key, m).to_vec()
+    out.truncate(16)
+    out
+}

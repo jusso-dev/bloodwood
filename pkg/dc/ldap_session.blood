@@ -413,40 +413,6 @@ pub fn Core.check_password(mut c: Core, account: u64, password: str) -> Option<d
     .None
 }
 
-/// Check the ticket in a GSS token and set up the context. Returns the reply token.
-priv fn Session.accept_gss(mut s: Session, mut c: Core, ap_bytes: [u8]) -> (Vec<u8>, u32, u64) needs { std.sys.Random } fails { Refused } {
-    let ap = krb.decode_ap_request(ap_bytes) catch { _ => fail Refused { code: krb.E_MODIFIED } }
-    let a = c.accept(ap, "ldap", krb.U_AP_REQ_AUTH)?
-    let flags: u32 = 0
-    if a.auth.checksum is .Some(sum) {
-        if sum.kind != 0x8003 || sum.data.len() < 24 { fail Refused { code: krb.E_INAPP_CKSUM } }
-        flags = sec.le32(sum.data, 20)
-    } else if s.channel is .Clear {
-        // The checksum carries the context flags. Without it there can be no signing, so only a
-        // connection that TLS already protects may leave it out.
-        fail Refused { code: krb.E_INAPP_CKSUM }
-    }
-    let r = std.sys.Random.bytes(24) catch { _ => fail Refused { code: krb.E_GENERIC } }
-    let my_seq = sec.le32(r, 0) & 0x3fff_ffff
-    let their_seq: u32 = a.auth.seq ?? 0
-    s.context = .Some(gss.Context {
-        key: a.key.clone(), acceptor_key: false, is_acceptor: true, send_seq: my_seq.to_u64(), recv_seq: their_seq.to_u64(),
-    })
-    let reply: Vec<u8> = []
-    if a.options & krb.AP_MUTUAL != 0 {
-        let body = krb.encode_ap_reply_body(a.auth.time, a.auth.usec, .None, .Some(my_seq))
-        let conf = r.slice(4, 4 + crypt.confounder_len(a.ticket.key.etype))
-        let cipher = crypt.encrypt(a.ticket.key, krb.U_AP_REP, conf, body) catch { _ => fail Refused { code: krb.E_GENERIC } }
-        reply = krb.encode_ap_reply(krb.Sealed { etype: a.ticket.key.etype, cipher })
-    } else {
-        // Without mutual authentication the server's numbers start where the client's do.
-        s.context = .Some(gss.Context {
-            key: a.key.clone(), acceptor_key: false, is_acceptor: true, send_seq: their_seq.to_u64(), recv_seq: their_seq.to_u64(),
-        })
-    }
-    (reply, flags, a.account)
-}
-
 priv fn refused_outcome(r: Refused) -> ldap.Outcome {
     ldap.Outcome { code: dir.INVALID_CREDENTIALS, text: "80090308: LdapErr: DSID-0C090400, comment: AcceptSecurityContext error, Kerberos error ${r.code}" }
 }
@@ -456,19 +422,12 @@ priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
     match s.sasl {
         .Idle => {
             s.reset(c)
-            let ap: Vec<u8> = []
-            let t = try { gss.unframe(token)?.1 }
-            if t is .Ok(body) { if body.len() > 2 { ap = body.slice(2, body.len()) } }
-            let r = s.accept_gss(mut c, ap) catch { Refused { code } => {
-                c.log("Kerberos bind refused with error $code")
-                out.push_bytes(ldap.encode_bind(id, refused_outcome(Refused { code }), .None))
-                return
-            } }
-            s.sign_in(c, r.2)
+            let w = s.welcome(mut c, id, token, mut out)
+            let .Some(r) = w else { return }
             s.bound = false
-            if r.0.len() > 0 {
+            if r.reply.len() > 0 {
                 s.sasl = .WantEmpty
-                out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), r.0))))
+                out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(r.reply.clone())))
                 return
             }
             s.offer_layers(c, id, mut out)
@@ -518,69 +477,47 @@ priv fn Session.offer_layers(mut s: Session, c: Core, id: i64, mut out: Vec<u8>)
     out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(t)))
 }
 
+/// Sign in with a GSS token, or answer the bind with the reason it failed.
+priv fn Session.welcome(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut out: Vec<u8>) -> Option<Welcome> needs { std.sys.Random } {
+    let g = c.greet(token, "ldap") catch { Refused { code } => {
+        c.log("Kerberos bind refused with error $code")
+        out.push_bytes(ldap.encode_bind(id, refused_outcome(Refused { code }), .None))
+        return .None
+    } }
+    match g {
+        .TryKerberos(t) => {
+            out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(t.clone())))
+            .None
+        }
+        .Accepted(w) => {
+            if !w.has_flags && s.channel is .Clear {
+                // The checksum carries the context flags. Without it there can be no signing, so
+                // only a connection that TLS already protects may leave it out.
+                out.push_bytes(ldap.encode_bind(id, refused_outcome(Refused { code: krb.E_INAPP_CKSUM }), .None))
+                return .None
+            }
+            s.context = .Some(w.context.clone())
+            s.sign_in(c, w.account)
+            .Some(w.clone())
+        }
+    }
+}
+
 /// GSS-SPNEGO: one round trip, with the layer decided by the context flags.
 priv fn Session.spnego(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut out: Vec<u8>) needs { std.sys.Random } {
     s.reset(c)
     s.sasl = .Idle
-    let refuse: ldap.Outcome = result(dir.INVALID_CREDENTIALS, 0x80090308, "Only Kerberos is supported")
-    let .Ok(framed) = (try gss.unframe(token)) else {
-        out.push_bytes(ldap.encode_bind(id, refuse, .None))
-        return
-    }
-    let inner: Vec<u8> = framed.1.clone()
-    let mech: Vec<u8> = framed.0.clone()
-    let negotiated = framed.0 == gss.SPNEGO.to_vec()
-    if negotiated {
-        let .Ok(init) = (try gss.decode_init(inner)) else {
-            out.push_bytes(ldap.encode_bind(id, refuse, .None))
-            return
-        }
-        let ours: Option<u64> = .None
-        for i in 0..init.mechs.len() {
-            if ours.is_none() && (init.mechs[i] == gss.KRB5.to_vec() || init.mechs[i] == gss.MS_KRB5.to_vec()) { ours = .Some(i) }
-        }
-        let .Some(n) = ours else {
-            out.push_bytes(ldap.encode_bind(id, refuse, .Some(gss.encode_resp(2, .None, [], .None))))
-            return
-        }
-        mech = init.mechs[n].clone()
-        if n != 0 || init.token.is_empty() {
-            // The client guessed another mechanism first, so ask for a Kerberos token.
-            out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(gss.encode_resp(1, .Some(mech), [], .None))))
-            return
-        }
-        inner = init.token.clone()
-        // Some clients leave out the GSS frame and send the AP-REQ (application tag 14) by itself.
-        if inner[0] != 0x6e {
-            let .Ok(k) = (try gss.unframe(init.token)) else {
-                out.push_bytes(ldap.encode_bind(id, refuse, .None))
-                return
-            }
-            inner = k.1.clone()
-        }
-    }
-    let ap: Vec<u8> = if inner.len() > 2 { if inner[0] == 0x6e { inner.clone() } else { inner.slice(2, inner.len()) } } else { [] }
-    let r = s.accept_gss(mut c, ap) catch { Refused { code } => {
-        c.log("Kerberos bind refused with error $code")
-        out.push_bytes(ldap.encode_bind(id, refused_outcome(Refused { code }), .None))
-        return
-    } }
-    let private = r.1 & gss.C_CONF != 0
-    let signed = private || r.1 & gss.C_INTEG != 0
+    let .Some(w) = s.welcome(mut c, id, token, mut out) else { return }
+    let private = w.flags & gss.C_CONF != 0
+    let signed = private || w.flags & gss.C_INTEG != 0
     if s.channel is .Clear && !signed && !c.config.allow_unsigned {
+        s.reset(c)
         out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
         return
     }
-    s.sign_in(c, r.2)
     s.layered = signed && s.channel is .Clear
     s.sealed = private
-    let reply = if r.0.len() > 0 { gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), r.0) } else { [] }
-    if negotiated {
-        // The first mechanism was used as it was offered, so no signature over the list is needed
-        // (RFC 4178 section 5).
-        reply = gss.encode_resp(0, .Some(mech), reply, .None)
-    }
-    out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .Some(reply)))
+    out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .Some(w.reply.clone())))
 }
 
 priv fn Session.compare(mut s: Session, c: Core, dn: str, attr: str, value: Vec<u8>) -> ldap.Outcome {
