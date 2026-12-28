@@ -4,7 +4,7 @@
 # Signal the server of a lab folder, if the id in FOLDER.pid is still that server.
 signal_lab() { # folder, [signal]
     _pid=$(cat "$1.pid" 2>/dev/null) || return 1
-    case $(ps -o command= -p "$_pid" 2>/dev/null) in
+    case $(ps -ww -o command= -p "$_pid" 2>/dev/null) in
         *"bloodwood serve --home $1") kill "-${2:-TERM}" "$_pid" ;;
         *) return 1 ;;
     esac

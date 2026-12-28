@@ -28,22 +28,39 @@ priv const KERBEROS: u8 = 1
 priv const PASSWORD: u8 = 2
 
 /// How every question starts: its kind, the account, and since when this server has the account's
-/// password. A yes means something only when the PDC emulator has a newer one.
+/// password, and the order to change it. A yes means something only when the PDC emulator has a newer
+/// one of either.
 priv fn Core.question(c: Core, kind: u8, account: u64) -> Vec<u8> {
     let out: Vec<u8> = [kind]
     let .Some(o) = c.dit.get(account) else { return out }
-    let s = password_stamp(o)
     out.push_bytes(o.guid.b)
-    out.push_u32_le(s.version)
-    out.push_u64_le(s.when.to_u64())
-    out.push_bytes(s.origin.b)
-    out.push_u64_le(s.origin_usn)
+    for a in [dir.A_SUPPLEMENTAL_CREDENTIALS, dir.A_PWD_LAST_SET] {
+        let s = stamp_of(o, a)
+        out.push_u32_le(s.version)
+        out.push_u64_le(s.when.to_u64())
+        out.push_bytes(s.origin.b)
+        out.push_u64_le(s.origin_usn)
+    }
     out
 }
 
-/// When the password, or the order to change it, was last set. Both write this attribute.
-priv fn password_stamp(o: dir.Obj) -> dir.Stamp {
-    if o.find(dir.A_PWD_LAST_SET) is .Some(a) { a.stamp } else { dir.Stamp { version: 0, when: 0, origin: sec.Guid { b: [0; 16] }, origin_usn: 0, usn: 0 } }
+priv fn stamp_of(o: dir.Obj, attr: u32) -> dir.Stamp {
+    if o.find(attr) is .Some(a) { a.stamp } else { dir.Stamp { version: 0, when: 0, origin: sec.Guid { b: [0; 16] }, origin_usn: 0, usn: 0 } }
+}
+
+priv fn read_stamp(mut r: dir.Cursor) -> dir.Stamp fails { dir.Corrupt } {
+    let version = r.u32()?
+    let when = r.u64()?.to_i64()
+    let origin = r.guid()?
+    dir.Stamp { version, when, origin, origin_usn: r.u64()?, usn: 0 }
+}
+
+/// Whether this server knows better than the one that asks. The password itself decides. Only when both
+/// have the same one does the order to change it, which others can write as well, make a difference.
+priv fn knows_better(o: dir.Obj, keys: dir.Stamp, order: dir.Stamp) -> bool {
+    let mine = stamp_of(o, dir.A_SUPPLEMENTAL_CREDENTIALS)
+    if dir.newer(mine, keys) { return true }
+    !dir.newer(keys, mine) && dir.newer(stamp_of(o, dir.A_PWD_LAST_SET), order)
 }
 
 /// The question for a Kerberos request, which goes to the PDC emulator as it came.
@@ -102,10 +119,10 @@ pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> n
     let head = try {
         let kind = r.take(1)?[0]
         let g = r.guid()?
-        (kind, g, dir.Stamp { version: r.u32()?, when: r.u64()?.to_i64(), origin: r.guid()?, origin_usn: r.u64()?, usn: 0 })
+        (kind, g, read_stamp(mut r)?, read_stamp(mut r)?)
     } catch { _ => return [] }
     let .Some(id) = c.dit.by_guid(head.1) else { return [] }
-    let newer = if c.dit.get(id) is .Some(o) { dir.newer(password_stamp(o), head.2) } else { false }
+    let newer = if c.dit.get(id) is .Some(o) { knows_better(o, head.2, head.3) } else { false }
     // A wrong password is counted here either way. An old one that is still right here is no yes.
     let yes: Vec<u8> = []
     if head.0 == KERBEROS {

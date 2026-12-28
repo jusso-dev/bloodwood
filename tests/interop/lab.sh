@@ -28,7 +28,7 @@ start)
     $bin serve --home "$home" > "$home/server.log" 2>&1 &
     echo $! > "$home.pid"
     for _ in $(seq 1 60); do [ -S "$home/ldapi" ] && break; kill -0 $! 2>/dev/null || break; sleep 0.2; done
-    [ -S "$home/ldapi" ] || { echo "The server did not start:" >&2; tail -3 "$home/server.log" >&2; exit 1; }
+    [ -S "$home/ldapi" ] || { echo "The server did not start:" >&2; tail -3 "$home/server.log" >&2; stop; exit 1; }
     {
         echo 'New-Gum-Leaf-99' | $bin user add ann --name 'Ann Lee'
         echo 'Blue-Gum-Leaf-88' | $bin user add bob --name 'Bob Tan'

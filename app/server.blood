@@ -48,7 +48,9 @@ pub struct Conn {
     /// This connection asks the PDC emulator about sign-ins, and this client waits for such an answer.
     asks: bool = false
     checking: bool = false
-    doubts: Vec<(Vec<u8>, dc.Doubt, Vec<u8>)> = []
+    doubts: Vec<(Vec<u8>, Vec<u8>, dc.Doubt, Vec<u8>)> = []
+    /// A Kerberos request from here that is waiting for an answer already.
+    repeats: Vec<Vec<u8>> = []
     /// This connection only tells the partner that there are changes.
     nudge: bool = false
 }
@@ -444,9 +446,10 @@ pub fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer
         }
         // This connection's slot looks free until it is put back, so connecting has to wait.
         if c.bind_doubt(l.core) is .Some(q) {
-            l.check(q.0, .Bind { slot, age: l.ages[slot] }, q.1, [])
+            l.check(q.0, [], .Bind { slot, age: l.ages[slot] }, q.1, [])
         }
-        for q in std.mem.replace(mut c.doubts, []) { l.check(q.0, .Stream { slot, age: l.ages[slot] }, q.1, q.2) }
+        for q in std.mem.replace(mut c.doubts, []) { l.check(q.0, q.1, .Stream { slot, age: l.ages[slot] }, q.2, q.3) }
+        for q in std.mem.replace(mut c.repeats, []) { l.join_check(q, .Stream { slot, age: l.ages[slot] }) }
         if c.role_wanted() is .Some(r) { l.wanted.push((slot, l.ages[slot], r, false)) }
         let busy = c.has_work()
         if c.ended && !busy && !c.awaits_role() { c.closing = true }
@@ -783,9 +786,14 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
             c.questions.push(q)
             continue
         }
+        if c.kind is .Kerberos && l.is_waiting_for(q) {
+            c.repeats.push(q)
+            c.checking = true
+            return
+        }
         let a = l.answer(c.kind, q, 65535)
         if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
-            c.doubts.push((l.core.doubt_request(d.account, q), d, a))
+            c.doubts.push((l.core.doubt_request(d.account, q), q, d, a))
             c.checking = true
             return
         }
@@ -823,10 +831,14 @@ priv fn Loop.one_datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) -
             return true
         }
     }
+    if kind is .Kerberos && l.is_waiting_for(data) {
+        l.join_check(data, .Datagram { index, to: info.addr })
+        return true
+    }
     let from: Option<[u8; 4]> = if info.addr.ip() is .V4(ip) { .Some(ip.octets()) } else { .None }
     let a: Vec<u8> = if kind is .Ldap { l.core.ping(data, from) } else { l.answer(kind, data, 512) }
     if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
-        l.check(l.core.doubt_request(d.account, data), .Datagram { index, to: info.addr }, d, a)
+        l.check(l.core.doubt_request(d.account, data), data.view_of().to_vec(), .Datagram { index, to: info.addr }, d, a)
         return true
     }
     // A reply too big for one datagram sends the client to TCP instead.

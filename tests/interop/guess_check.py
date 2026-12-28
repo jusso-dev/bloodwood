@@ -66,4 +66,4 @@ for t in threads:
     t.join()
 tried, locked = sum(b"data 52e" in a for a in answers), sum(b"data 775" in a for a in answers)
 print(f"{tried} guesses were checked, {locked} met a locked account")
-sys.exit(not (tried <= int(sys.argv[4]) and tried + locked == 40))
+sys.exit(not (tried == int(sys.argv[4]) and tried + locked == 40))

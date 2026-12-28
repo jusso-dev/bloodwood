@@ -22,7 +22,7 @@ run() { # suite, offset
     LAB_FILES=$([ "$1" = ldap ] && echo 256) LAB_OFFSET=$2 LAB_SETTINGS=$settings tests/interop/lab.sh start "$lab" || return 1
     if [ "$1" = trust ]; then
         # A second forest, half a step up from the first.
-        LAB_DOMAIN=wattle.example.test LAB_NETBIOS=WATTLE LAB_OFFSET=$(($2 + 500)) tests/interop/lab.sh start "$lab-b" || return 1
+        LAB_DOMAIN=wattle.example.test LAB_NETBIOS=WATTLE LAB_OFFSET=$(($2 + 500)) tests/interop/lab.sh start "$lab-b" || { tests/interop/lab.sh stop "$lab"; return 1; }
         DOCKER=$docker tests/interop/trust.sh "$lab" "$2" "$lab-b" $(($2 + 500)); local r=$?
         tests/interop/lab.sh stop "$lab"; tests/interop/lab.sh stop "$lab-b"
         return $r

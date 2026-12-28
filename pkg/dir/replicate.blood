@@ -316,6 +316,7 @@ priv fn Dit.create_shell(mut d: Dit, x: Change, parent: u64) fails { Fault } {
 priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
     let o = d.edit(id)?
     let again = false
+    let unlocked = false
     for a in x.attrs {
         let .Some(attr) = d.schema.attr_id(a.name) else { continue }
         let syntax = d.schema.attr(attr).syntax
@@ -349,6 +350,8 @@ priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
         if !wins { continue }
         let values: Vec<Vec<u8>> = []
         for v in a.values { if d.local_value(syntax, v) is .Some(l) { values.push(l) } }
+        // Whoever unlocked the account did not know what this server had counted.
+        if attr == A_LOCKOUT_TIME && (a.values.is_empty() || parse_i64(a.values[0]) == .Some(0)) && (o.int(A_BAD_PWD_COUNT) ?? 0) != 0 { unlocked = true }
         let next = Attr { id: attr, values, stamp: d.landed(a.stamp) }
         match o.slot(attr) {
             .Ok(i) => o.attrs[i] = next
@@ -361,6 +364,7 @@ priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
         o.sd_stamp = d.landed(x.sd_stamp)
         again = true
     }
+    if unlocked { d.set_int(mut o, A_BAD_PWD_COUNT, 0) }
     let mine = o.name_stamp
     d.touch(mut o)
     d.put(move o)

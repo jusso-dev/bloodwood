@@ -750,14 +750,16 @@ test "a new server has to say how it is reached" {
     }
 }
 
-/// A question from a server that got the account's password at version `at` of its stamp.
-priv fn question_at(c: Core, account: u64, at: u32, password: str) -> Vec<u8> fails { dir.Fault } {
+/// A question from a server with these versions of the account's password and of the order to change it.
+priv fn question_at(c: Core, account: u64, keys: u32, order: u32, password: str) -> Vec<u8> fails { dir.Fault } {
     let o: dir.Obj = c.dit.edit(account)?
     let out: Vec<u8> = [2]
     out.push_bytes(o.guid.b)
-    out.push_u32_le(at)
-    out.push_u64_le(0)
-    for _i in 0u64..24 { out.push(0) }
+    for at in [keys, order] {
+        out.push_u32_le(at)
+        out.push_u64_le(0)
+        for _i in 0u64..24 { out.push(0) }
+    }
     out.push_str(password)
     out
 }
@@ -773,15 +775,29 @@ test "a second opinion is for domain controllers, and only a newer password make
         let _ = c.dit.commit()
         let me = dir.Viewer.new(c.dit.token_for(c.dit.heads.computer), c.dit.heads.computer)
         let her = dir.Viewer.new(c.dit.token_for(ann), ann)
-        let right = question_at(c, ann, 0, "New-Gum-Leaf-99")?
+        let right = question_at(c, ann, 0, 0, "New-Gum-Leaf-99")?
         assert (try c.second_opinion(her, right)).is_err()
         assert c.second_opinion(me, right)? == [1u8].to_vec()
         // The asking server has a later password, so this one is old, however right it is here.
-        assert c.second_opinion(me, question_at(c, ann, 1000, "New-Gum-Leaf-99")?)?.is_empty()
-        assert c.second_opinion(me, question_at(c, ann, 0, "nonsense")?)?.is_empty()
+        for order in [0u32, 1000] { assert c.second_opinion(me, question_at(c, ann, 1000, order, "New-Gum-Leaf-99")?)?.is_empty() }
+        // With the same password on both, the order to change it decides.
+        let same = right.clone()
+        let o: dir.Obj = c.dit.edit(ann)?
+        let k = stamp_of(o, dir.A_SUPPLEMENTAL_CREDENTIALS)
+        let head: Vec<u8> = []
+        head.push_u32_le(k.version)
+        head.push_u64_le(k.when.to_u64())
+        head.push_bytes(k.origin.b)
+        head.push_u64_le(k.origin_usn)
+        for i in 0..head.len() { same[17 + i] = head[i] }
+        assert c.second_opinion(me, same)? == [1u8].to_vec()
+        same[53] = 0xff
+        same[54] = 0xff
+        assert c.second_opinion(me, same)?.is_empty()
+        assert c.second_opinion(me, question_at(c, ann, 0, 0, "nonsense")?)?.is_empty()
         assert (c.dit.edit(ann)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 1
-        for n in 0..right.len() { if n < 53 { assert c.second_opinion(me, right.view_of()[..n])?.is_empty() } }
-        for odd in [Vec.filled(60, 0u8), Vec.filled(400, 1u8), Vec.filled(400, 0xffu8)] { assert c.second_opinion(me, odd)?.is_empty() }
+        for n in 0..right.len() { if n < 89 { assert c.second_opinion(me, right.view_of()[..n])?.is_empty() } }
+        for odd in [Vec.filled(96, 0u8), Vec.filled(400, 1u8), Vec.filled(400, 0xffu8)] { assert c.second_opinion(me, odd)?.is_empty() }
 
         // Doubts count while they wait, and each of them once when it is settled.
         c.dit.now += 86400

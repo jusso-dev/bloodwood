@@ -14,6 +14,7 @@ pub enum Asker {
 pub struct Check {
     id: i64
     value: Vec<u8>
+    request: Vec<u8>
     /// Several when a client sends the same request again.
     askers: Vec<Asker>
     doubt: dc.Doubt
@@ -42,21 +43,24 @@ pub fn Loop.can_check(l: Loop) -> bool {
     !l.core.dit.has_role(.Pdc) && l.tick >= l.check_rest && l.checks.len() < MAX_CHECKS && l.pdc_partner().is_some()
 }
 
-/// Queue a question.
-pub fn Loop.check(mut l: Loop, value: Vec<u8>, asker: Asker, doubt: dc.Doubt, fallback: Vec<u8>) needs { std.sys.Clock } {
-    // A Kerberos client that hears nothing sends the same request again, perhaps in another way. That is
-    // one attempt with several places to answer to. Two binds are always two attempts.
-    if !(asker is .Bind { .. }) {
-        for i in 0..l.checks.len() {
-            if l.checks[i].value != value { continue }
-            l.core.end_doubt(doubt)
-            if !l.checks[i].askers.any({ x => same_asker(x, asker) }) { l.checks[i].askers.push(asker.clone()) }
-            return
-        }
-    }
+/// Queue a question. For Kerberos, `request` is what the client sent.
+pub fn Loop.check(mut l: Loop, value: Vec<u8>, request: Vec<u8>, asker: Asker, doubt: dc.Doubt, fallback: Vec<u8>) needs { std.sys.Clock } {
     l.check_id = l.check_id % 1_000_000 + 1
-    l.checks.push(Check { id: l.check_id, value: value.clone(), askers: [asker.clone()], doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + CHECK_NS })
+    l.checks.push(Check { id: l.check_id, value: value.clone(), request: request.clone(), askers: [asker.clone()], doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + CHECK_NS })
     l.core.asks_pdc = l.can_check()
+}
+
+/// Whether this very Kerberos request waits for an answer already. A client that hears nothing sends it
+/// again, perhaps in another way, and that is still one attempt.
+pub fn Loop.is_waiting_for(l: Loop, request: [u8]) -> bool { l.checks.any({ x => x.request.len() > 0 && x.request == request.to_vec() }) }
+
+/// Give the answer to that request to this client as well.
+pub fn Loop.join_check(mut l: Loop, request: [u8], asker: Asker) {
+    for i in 0..l.checks.len() {
+        if l.checks[i].request != request.to_vec() { continue }
+        if !l.checks[i].askers.any({ x => same_asker(x, asker) }) { l.checks[i].askers.push(asker.clone()) }
+        return
+    }
 }
 
 priv fn same_asker(a: Asker, b: Asker) -> bool {
