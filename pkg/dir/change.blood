@@ -594,7 +594,7 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
         if !how.show_deleted { fail no_object("") }
         d.reanimate(v, move o, mods)?
         // Whatever else the request asks for is an ordinary change to the live object.
-        let rest = mods.filter({ m => !(fold(m.attr) is "isdeleted" | "distinguishedname") })
+        let rest = mods.filter({ m => !(d.schema.attr_id(m.attr) is .Some(A_IS_DELETED | A_DISTINGUISHED_NAME)) })
         if rest.len() > 0 { d.modify(v, id, rest, how)? }
         return
     }
@@ -656,6 +656,8 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
         if ad.is_constructed() || ad.is_back_link() { fail fault(CONSTRAINT, 0x209a, "'${ad.name}' cannot be written") }
         d.apply(mut o, a, ad, m, how)?
     }
+    // "Change it at next logon" holds even when it came before the new password.
+    if mods.any({ m => m.kind is .Replace && d.schema.attr_id(m.attr) == .Some(A_PWD_LAST_SET) && m.values.len() == 1 && parse_i64(m.values[0]) == .Some(0) }) { d.set_int(mut o, A_PWD_LAST_SET, 0) }
     let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
     if uac != old_uac {
         // Whoever has to use a card must not know a password as well (MS-SAMR section 3.1.1.8.10).

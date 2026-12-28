@@ -487,10 +487,11 @@ priv fn RpcSession.set_user(mut s: RpcSession, mut c: Core, mut r: ndr.Reader) n
         // A password sealed with AES, alone.
         31 => {
             let head = sealed_head(mut r)?
-            // Whether the password starts out expired.
-            let _ = r.byte()?
+            let expired = r.byte()? != 0
             let password = sealed_body(s.key, head, mut r)?
-            s.change(mut c, h.object, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$password\"")] }], dir.How { is_private: true, legacy: c.config.legacy })?
+            let mods: Vec<dir.Mod> = [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$password\"")] }]
+            if expired { mods.push(dir.put("pwdLastSet", "0")) }
+            s.change(mut c, h.object, mods, dir.How { is_private: true, legacy: c.config.legacy })?
         }
         32 => s.set_everything(mut c, h, mut r)?
         // The older classes seal passwords with RC4 or DES.

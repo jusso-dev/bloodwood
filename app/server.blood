@@ -578,8 +578,7 @@ priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.s
 
 priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Store, dc.Files, std.sys.Random, std.sys.Clock } {
     let out: Vec<u8> = []
-    if c.session is .Some(s) {
-        let x = s.clone()
+    if std.mem.replace(mut c.session, .None) is .Some(x) {
         if !x.feed(mut l.core, data, mut out) { c.closing = true }
         c.session = .Some(x)
         c.tx.push_bytes(out)

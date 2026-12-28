@@ -103,7 +103,8 @@ pub fn Core.dns(mut c: Core, mut keys: DnsKeys, request: [u8], max: u64) -> Vec<
     } }
     if q.response { return [] }
     if q.opcode == dns.OP_UPDATE { return c.dns_update(mut keys, q, request) }
-    let r = dns.Message { id: q.id, response: true, opcode: q.opcode, recurse: q.recurse, questions: q.questions.clone() }
+    // Only a single question is worth repeating. Many short ones could grow into a huge answer.
+    let r = dns.Message { id: q.id, response: true, opcode: q.opcode, recurse: q.recurse, questions: if q.questions.len() == 1 { q.questions.clone() } else { [] } }
     if q.opcode != dns.OP_QUERY {
         r.code = dns.NOTIMP
         return r.encode()
@@ -347,7 +348,7 @@ priv fn check_tsig(mut keys: DnsKeys, q: dns.Message, raw: [u8], now: i64) -> Op
 /// Dynamic update (RFC 2136). Only signed updates are taken, and the directory's own access
 /// lists decide what the signer may change.
 priv fn Core.dns_update(mut c: Core, mut keys: DnsKeys, q: dns.Message, raw: [u8]) -> Vec<u8> needs { Store, std.sys.Random } {
-    let r = dns.Message { id: q.id, response: true, opcode: dns.OP_UPDATE, questions: q.questions.clone() }
+    let r = dns.Message { id: q.id, response: true, opcode: dns.OP_UPDATE, questions: if q.questions.len() == 1 { q.questions.clone() } else { [] } }
     let now = c.dit.now
     let .Some(signer) = check_tsig(mut keys, q, raw, now) else {
         r.code = dns.REFUSED

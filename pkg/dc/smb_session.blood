@@ -61,6 +61,21 @@ priv struct Open {
     listing: Option<Vec<FileInfo>>
     /// Pipe output that the client has not read yet.
     waiting: Vec<u8> = []
+    /// How much of `waiting` the client has read already.
+    taken: u64 = 0
+}
+
+/// Up to `n` bytes of pipe output, and whether there is more.
+priv fn Open.take(mut o: Open, n: u64) -> (Vec<u8>, bool) {
+    let to = o.taken + std.num.min(n, o.waiting.len() - o.taken)
+    let out: Vec<u8> = o.waiting.slice(o.taken, to)
+    o.taken = to
+    // Copying what is left each time would make many small reads expensive.
+    if o.taken >= o.waiting.len() - o.taken {
+        o.waiting = o.waiting.slice(o.taken, o.waiting.len())
+        o.taken = 0
+    }
+    (out, o.waiting.len() > o.taken)
 }
 
 pub struct SmbSession {
@@ -272,6 +287,8 @@ priv fn SmbSession.session_setup(mut s: SmbSession, mut c: Core, h: smb.Header, 
     if s.dialect == 0 || h.next != 0 { return [] }
     let id = h.session
     if id == 0 {
+        // Nobody signs in this often at once on one connection.
+        if s.starting.len() >= 16 || s.logons.len() >= 1000 { return [] }
         id = 0x1000_0000 + s.next
         s.next += 1
         s.starting.push((id, s.preauth.clone()))
@@ -407,6 +424,7 @@ priv fn SmbSession.tree_connect(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon
         "netlogon" => .Netlogon
         _ => return failed(smb.BAD_NETWORK_NAME)
     }
+    if s.trees.len() >= 1000 { return failed(smb.INSUFFICIENT_RESOURCES) }
     let id = s.next.to_u32()
     s.next += 1
     s.trees.push(Tree { id, share, session: l.id })
@@ -526,12 +544,10 @@ priv fn SmbSession.read(mut s: SmbSession, m: Vec<u8>, i: u64) -> Reply needs { 
     let data: Vec<u8> = []
     let status = smb.OK
     if s.opens[i].pipe.is_some() {
-        let have = s.opens[i].waiting.len()
-        if have == 0 { return failed(smb.PIPE_EMPTY) }
-        let n = std.num.min(len, have)
-        data = s.opens[i].waiting.slice(0, n)
-        s.opens[i].waiting = s.opens[i].waiting.slice(n, have)
-        if n < have { status = smb.BUFFER_OVERFLOW }
+        if s.opens[i].waiting.is_empty() { return failed(smb.PIPE_EMPTY) }
+        let (some, more) = s.opens[i].take(len)
+        data = some
+        if more { status = smb.BUFFER_OVERFLOW }
     } else {
         if s.opens[i].info.is_dir { return failed(smb.FILE_IS_A_DIRECTORY) }
         if s.opens[i].rights & 0x21 == 0 { return failed(smb.ACCESS_DENIED) }
@@ -672,11 +688,9 @@ priv fn SmbSession.ioctl(mut s: SmbSession, mut c: Core, m: Vec<u8>, l: Logon, c
         0x11_c017 => {
             let .Some(i) = s.find_open(m, 72, l, chain) else { return failed(smb.FILE_CLOSED) }
             if !s.pipe_in(mut c, i, input) { return failed(0xc000_014b) }
-            let have = s.opens[i].waiting.len()
-            let n = std.num.min(most, have)
-            data = s.opens[i].waiting.slice(0, n)
-            s.opens[i].waiting = s.opens[i].waiting.slice(n, have)
-            if n < have { status = smb.BUFFER_OVERFLOW }
+            let (some, more) = s.opens[i].take(most)
+            data = some
+            if more { status = smb.BUFFER_OVERFLOW }
         }
         // FSCTL_DFS_GET_REFERRALS and its extended form
         0x6_0194 | 0x6_01b0 => {
@@ -802,8 +816,8 @@ priv fn directory_entry(class: u64, f: FileInfo) -> Vec<u8> fails { smb.Bad } {
 priv fn SmbSession.query_info(s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: Logon) -> Reply {
     let kind = u16s(m, 66) & 0xff
     let class = u16s(m, 66) >> 8
-    let o: Open = s.opens[i].clone()
-    let f = o.info.clone()
+    let f = s.opens[i].info.clone()
+    let (id, path) = (s.opens[i].id, s.opens[i].path.clone())
     let _ = l
     let d: Vec<u8> = []
     if kind == 1 {
@@ -819,20 +833,20 @@ priv fn SmbSession.query_info(s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: Log
         match class {
             4 => d = basic
             5 => d = standard
-            6 => d.push_u64_le(o.id)
+            6 => d.push_u64_le(id)
             7 | 16 | 17 => d.push_u32_le(0)
             8 => d.push_u32_le(0x12_00a9)
             14 => d.push_u64_le(0)
             18 => {
                 d = basic
                 d.push_bytes(standard)
-                d.push_u64_le(o.id)
+                d.push_u64_le(id)
                 d.push_u32_le(0)
                 d.push_u32_le(0x12_00a9)
                 d.push_u64_le(0)
                 d.push_u32_le(0)
                 d.push_u32_le(0)
-                let name = crypt.utf16le("\\${o.path.replace("/", "\\")}")
+                let name = crypt.utf16le("\\${path.replace("/", "\\")}")
                 d.push_u32_le(name.len().to_u32())
                 d.push_bytes(name)
             }
@@ -884,10 +898,10 @@ priv fn SmbSession.query_info(s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: Log
             _ => return failed(smb.INVALID_INFO_CLASS)
         }
     } else if kind == 3 {
-        if o.rights & sec.READ_CONTROL == 0 { return failed(smb.ACCESS_DENIED) }
-        let sd = c.share_descriptor(o.path)
+        if s.opens[i].rights & sec.READ_CONTROL == 0 { return failed(smb.ACCESS_DENIED) }
+        let sd = c.share_descriptor(path)
         let want = u32s(m, 80)
-        if want & 8 != 0 && o.rights & sec.SYSTEM_SECURITY == 0 { return failed(smb.ACCESS_DENIED) }
+        if want & 8 != 0 && s.opens[i].rights & sec.SYSTEM_SECURITY == 0 { return failed(smb.ACCESS_DENIED) }
         if want & 1 == 0 { sd.owner = .None }
         if want & 2 == 0 { sd.group = .None }
         if want & 4 == 0 { sd.dacl = .None }
