@@ -1,6 +1,7 @@
 """Failed sign-ins, many or two at a time.
   guess_check.py burst LDAPS_PORT NAME THRESHOLD   wrong binds on 40 connections at once
-  guess_check.py pair KERBEROS_PORT ACCOUNT        two wrong Kerberos requests in one TCP message"""
+  guess_check.py pair KERBEROS_PORT ACCOUNT        two wrong Kerberos requests in one TCP message
+  guess_check.py repeat KERBEROS_PORT ACCOUNT      the same one from two UDP ports and over TCP"""
 import os, socket, ssl, struct, sys, threading, time
 
 
@@ -47,6 +48,22 @@ if sys.argv[1] == "pair":
         got = got[4 + n :]
     print(sizes, round(time.time() - t, 2))
     sys.exit(sizes != [True, True])
+
+if sys.argv[1] == "repeat":
+    a = request(13, who)
+    t = time.time()
+    ports = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+    for s in ports:
+        s.settimeout(8)
+        s.sendto(a, ("127.0.0.1", port))
+        time.sleep(0.2)
+    line = socket.create_connection(("127.0.0.1", port), timeout=8)
+    line.sendall(struct.pack(">I", len(a)) + a)
+    got = [s.recv(4096) for s in ports] + [line.recv(4096)[4:]]
+    took = time.time() - t
+    print([x[:1] == b"\x7e" and b"\xa6\x03\x02\x01\x18" in x for x in got], round(took, 1), "s")
+    # They waited, so the question was out all the while.
+    sys.exit(not (took > 2 and all(x[:1] == b"\x7e" and b"\xa6\x03\x02\x01\x18" in x for x in got)))
 
 context = ssl.create_default_context()
 context.check_hostname, context.verify_mode = False, ssl.CERT_NONE

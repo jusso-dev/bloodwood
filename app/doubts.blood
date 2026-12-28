@@ -87,6 +87,7 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
     }
     if silent {
         // Do not let everyone else wait for nothing as well.
+        l.core.log("the PDC emulator does not answer, so for $REST seconds sign-ins that fail here are not tried again there")
         l.check_rest = l.tick + REST
         l.drop_line(mut poller)
     }
@@ -150,13 +151,14 @@ priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.T
     needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     // Whether or not the client is still there, the attempt counts.
-    let fine = l.core.settle_doubt(x.doubt, yes.len() > 0)
-    if fine {
+    let again = l.core.try_again(x.doubt, x.value, x.request)
+    let fine = if again is .Some(b) { b.len() == 1 && b[0] == 1 } else { l.core.settle_doubt(x.doubt, yes.len() > 0) }
+    if fine && again.is_none() {
         // It knows a password that this server lacks.
         if l.pdc_partner() is .Some(i) { l.core.nudged.push(l.pulls[i].partner.host.clone()) }
         l.core.log("the PDC emulator accepted a sign-in that failed here")
     }
-    let a = if fine { yes.clone() } else { x.fallback.clone() }
+    let a = again ?? (if fine { yes.clone() } else { x.fallback.clone() })
     for who in x.askers {
         match who {
             .Datagram { index, to } => {

@@ -82,34 +82,49 @@ unlock > /dev/null
 check "guesses spread over both servers lock the account" t '! locked $A && for i in 1 2 3; do sign tcp wrong-$i; sign_first wrong-more-$i; done; locked $A && soon "locked $B" && ! sign tcp Red-Fern-Leaf-91 && unlock'
 check "many guesses at once get no more tries than one after another" t 'sleep 1; python3 -I tests/interop/guess_check.py burst $((10636 + OB)) pip@corp.example.test 5 && soon "locked $B" && unlock'
 # Here the second server has the news, and the PDC emulator is behind for a moment.
+# Make the PDC emulator fall behind for certain: the second server gives a false address, and the first
+# one forgets the address that it noted down when the second one joined. Questions still get through.
+restart() { signal_lab "$1"; sleep 1.2; serve "$1"; }
+apart() {
+    echo "replication_address = 127.0.0.1:9" >> "$B/bloodwood.conf"; restart "$B"
+    soon '$bw repl --home $A | grep -q 127.0.0.1:9' || return 1
+    mkdir "$work/partners"; mv "$A"/partners/*.partner "$work/partners/"; restart "$A"
+}
+together() {
+    sed -i.bak '/^replication_address = 127.0.0.1:9$/d' "$B/bloodwood.conf"; mv "$work"/partners/*.partner "$A/partners/"
+    restart "$A"; restart "$B"
+}
+export -f restart serve apart together
 old_passwords() {
-    local old=Red-Fern-Leaf-91 n behind=0
-    for n in 1 2 3 4 5 6 7 8; do
-        echo "Blue-Moss-Leaf-$n" | $bw user password quin --home "$B" > /dev/null
-        # The other server is told of the change before this one, fetches it, and hears no more that second.
-        sleep 0.25
-        echo "Grey-Moss-Leaf-$n" | $bw user password pip --home "$B" > /dev/null
+    local r=0
+    apart || return 1
+    echo Grey-Moss-Leaf-55 | $bw user password pip --home "$B" > /dev/null; sleep 2
+    sign_first Red-Fern-Leaf-91 || { echo "the PDC emulator is not behind"; r=1; }
+    for touched in no yes; do
         # An administrator touches the account over there, which must not make its old password newer.
-        [ $((n % 2)) = 0 ] && $bw user set pip pwdLastSet=-1 --home "$A" > /dev/null
-        if sign tcp $old; then echo "try $n let the old one in"; return 1; fi
-        sign_first $old && behind=$((behind + 1))
-        if bind $old; then echo "try $n let the old one in"; return 1; fi
-        soon "sign_first Grey-Moss-Leaf-$n" && soon "sign tcp Grey-Moss-Leaf-$n" || return 1
-        old=Grey-Moss-Leaf-$n
-        $bw user unlock pip --home "$A" > /dev/null; sleep 1.2
+        [ $touched = no ] || $bw user set pip pwdLastSet=-1 --home "$A" > /dev/null
+        if sign tcp Red-Fern-Leaf-91 || sign udp Red-Fern-Leaf-91 || bind Red-Fern-Leaf-91; then echo "the old one got in, touched: $touched"; r=1; fi
+        sign tcp Grey-Moss-Leaf-55 && bind Grey-Moss-Leaf-55 || { echo "the new one did not, touched: $touched"; r=1; }
     done
-    password Red-Fern-Leaf-91; unlock
-    echo "the PDC emulator was behind in $behind tries"; [ $behind -gt 0 ]
+    sign_first Red-Fern-Leaf-91 || { echo "the PDC emulator caught up too soon"; r=1; }
+    together
+    soon "sign_first Grey-Moss-Leaf-55" || { echo "the servers did not come together again"; r=1; }
+    password Red-Fern-Leaf-91; unlock || r=1
+    return $r
 }
 export -f old_passwords
-check "an old password never works again, whoever is behind" old_passwords
+check "an old password never works again, however far behind the PDC emulator is" old_passwords
 check "after an unlock elsewhere the count starts again" t 'for i in 1 2 3 4 5; do sign tcp wrong-$i; done; soon "locked $B" && $bw user unlock pip --home $A > /dev/null && soon "! locked $B" && ! sign tcp wrong-6 && ! locked $B && sign tcp Red-Fern-Leaf-91'
 check "somebody who no longer has to change the password gets in" t 'for n in 1 2 3 4 5 6; do b=$(opinions); $bw user set pip pwdLastSet=0 --home $A > /dev/null; soon "! sign tcp Red-Fern-Leaf-91 < /dev/null" || exit 1; sleep 1.2; echo Tall-Tree-Fern-$n | $bw user password quin --home $A > /dev/null; $bw user set pip pwdLastSet=-1 --home $A > /dev/null; bind Red-Fern-Leaf-91 || exit 1; [ $(opinions) -gt $b ] && exit 0; sleep 1; done; exit 1'
 add_server dc3 "$B-c" $((OB + 250))
 check "the question goes to a new holder of the role, and no longer to the old one" t 'C=$B-c; soon "sign tcp Red-Fern-Leaf-91" && ! bind wrong-one && $bw roles take pdc --home $C && echo Blue-Moss-Leaf-20 | $bw user password quin --home $C > /dev/null && soon "$bw roles --home $B | grep -i pdc | grep -q CN=DC3," && soon "$bw user show pip --home $C" && a=$(count $A) c=$(count $C) && sleep 1.5 && ! bind wrong-two && echo "first $a to $(count $A), third $c to $(count $C)" && [ $(count $A) = $a ] && [ $(count $C) = $((c + 1)) ] && $bw roles take pdc --home $A && echo Blue-Moss-Leaf-21 | $bw user password quin --home $A > /dev/null && soon "$bw roles --home $B | grep -i pdc | grep -q CN=DC1," && unlock'
 signal_lab "$B-c"; rm -f "$B-c.pid"
 # Stopped, it takes connections and says nothing.
-check "a silent PDC emulator costs one wait, not one for everybody" t 'unlock; sleep 1; bind wrong-one; signal_lab $A STOP || exit 1; s=$SECONDS; bind wrong-two; first=$((SECONDS - s)); s=$SECONDS; ! bind wrong-three && ! sign tcp wrong-four && bind Red-Fern-Leaf-91; r=$?; rest=$((SECONDS - s)); signal_lab $A CONT; sleep 1; unlock; echo "$first s, then $rest s"; [ $r = 0 ] && [ $first -ge 2 ] && [ $first -le 5 ] && [ $rest -le 2 ]'
+# How often the second server waited for nothing. Times say little on a busy machine.
+silences() { grep -c "the PDC emulator does not answer" "$B/server.log"; }
+export -f silences
+check "a silent PDC emulator costs one wait, not one for everybody" t 'unlock; sleep 1; bind wrong-one; n=$(silences); signal_lab $A STOP || exit 1; s=$SECONDS; bind wrong-two; first=$((SECONDS - s)); ! bind wrong-three && ! sign tcp wrong-four && bind Red-Fern-Leaf-91; r=$?; m=$(silences); signal_lab $A CONT; sleep 1; unlock; echo "$first s for the first, $((m - n)) waits in all"; [ $r = 0 ] && [ $first -ge 2 ] && [ $((m - n)) = 1 ]'
+check "one request sent three times is one attempt with three answers" t 'sleep 1; unlock; a=$(count $B); sleep 30; bind wrong-one; signal_lab $A STOP || exit 1; python3 -I tests/interop/guess_check.py repeat $((10088 + OB)) pip; r=$?; signal_lab $A CONT; sleep 1; echo "from $a to $(count $B)"; [ $r = 0 ] && [ $(count $B) = $((a + 2)) ]; r=$?; unlock; exit $r'
 # A new start forgets that the PDC emulator was silent, so the second server does try to reach it.
 signal_lab "$A" || { echo "FAIL  the first server is not running"; fails=$((fails + 1)); }
 signal_lab "$B"; sleep 1.2; serve "$B"

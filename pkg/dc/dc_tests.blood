@@ -813,5 +813,19 @@ test "a second opinion is for domain controllers, and only a newer password make
         // The fifth was right after all, which clears the count.
         assert c.settle_doubt(d, true) && (c.dit.edit(ann)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 0
         assert c.check_password(ann, "New-Gum-Leaf-99") is .None && c.waiting.len() == 0
+
+        // The password changes while a question about the old one is out.
+        assert c.check_password(ann, "Newer-Gum-Leaf-1") == .Some(.BadPassword)
+        let out = c.question(2, ann)
+        out.push_str("Newer-Gum-Leaf-1")
+        assert c.try_again(d, out, []) is .None && c.waiting.len() == 1
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), ann, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"Newer-Gum-Leaf-1\"")] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert c.try_again(d, out, []) == .Some([1u8].to_vec()) && c.waiting.len() == 0 && c.asks_pdc
+        let old = out.slice(0, 89)
+        old.push_str("New-Gum-Leaf-99")
+        let _ = c.check_password(ann, "New-Gum-Leaf-99")
+        assert c.try_again(d, old, []) == .Some([0u8].to_vec()) && c.waiting.len() == 0
     }
 }

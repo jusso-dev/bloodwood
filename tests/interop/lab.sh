@@ -25,6 +25,8 @@ start)
     for s in ${LAB_SETTINGS:-}; do sed -i.bak "s/^${s%%=*} = .*/${s%%=*} = ${s#*=}/" "$home/bloodwood.conf"; done
     # LAB_FILES is the most files and connections that the server may have open.
     [ -z "${LAB_FILES:-}" ] || ulimit -n "$LAB_FILES"
+    # Whatever goes wrong from here on, do not leave the server behind.
+    trap stop EXIT
     $bin serve --home "$home" > "$home/server.log" 2>&1 &
     echo $! > "$home.pid"
     for _ in $(seq 1 60); do [ -S "$home/ldapi" ] && break; kill -0 $! 2>/dev/null || break; sleep 0.2; done
@@ -51,6 +53,7 @@ start)
         # Clients on this machine reach the server by address.
         $bin spn add 'DC1$' ldap/127.0.0.1
     } > /dev/null
+    trap - EXIT
     ;;
 stop) stop ;;
 esac

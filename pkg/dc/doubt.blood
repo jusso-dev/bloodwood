@@ -30,7 +30,7 @@ priv const PASSWORD: u8 = 2
 /// How every question starts: its kind, the account, and since when this server has the account's
 /// password, and the order to change it. A yes means something only when the PDC emulator has a newer
 /// one of either.
-priv fn Core.question(c: Core, kind: u8, account: u64) -> Vec<u8> {
+pub fn Core.question(c: Core, kind: u8, account: u64) -> Vec<u8> {
     let out: Vec<u8> = [kind]
     let .Some(o) = c.dit.get(account) else { return out }
     out.push_bytes(o.guid.b)
@@ -95,6 +95,28 @@ pub fn Core.settle_doubt(mut c: Core, d: Doubt, accepted: bool) -> bool needs { 
     let fine = if c.dit.get(d.account) is .Some(o) { accepted && c.dit.sign_in_refusal(o, false).is_none() && !c.is_shut_out(o) } else { false }
     if fine { c.note_sign_in(d.account, true) } else if d.count { c.note_sign_in(d.account, false) }
     fine
+}
+
+/// The password, or the order to change it, may have changed here while a question was out. Then its
+/// answer is about something else, and the sign-in is simply tried again here. Returns nothing when all is
+/// as it was, or else the answer to a Kerberos request, or whether a password is right, as one byte.
+pub fn Core.try_again(mut c: Core, d: Doubt, question: [u8], request: [u8]) -> Option<Vec<u8>> needs { Store, std.sys.Random } {
+    if question.is_empty() { return .None }
+    let now = c.question(question[0], d.account)
+    if question.len() >= now.len() { if std.slice.eq(question[..now.len()], now) { return .None } }
+    c.end_doubt(d)
+    // One question is enough.
+    let asks = c.asks_pdc
+    c.asks_pdc = false
+    let out: Vec<u8> = []
+    if question[0] == KERBEROS {
+        out = c.kdc(request)
+    } else if question.len() > now.len() {
+        let password = std.text.from_utf8_slice(question[now.len()..]) ?? ""
+        out = [if c.check_password(d.account, password) is .None { 1 } else { 0 }]
+    }
+    c.asks_pdc = asks
+    .Some(out)
 }
 
 /// The question for this session's bind, once.
