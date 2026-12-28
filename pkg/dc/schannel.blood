@@ -13,6 +13,15 @@ pub struct SecureChannel {
     pub asked: u32
 }
 
+/// A computer whose channel is set up, whichever form protects it.
+pub struct Member {
+    pub account: u64
+    pub flags: u32
+    pub asked: u32
+    /// Seals passwords inside calls. With Kerberos there is none: the connection seals everything.
+    pub key: Option<Vec<u8>> = .None
+}
+
 priv const ZERO_IV: [u8; 16] = [0; 16]
 
 /// AES-CFB8 with a zero initial vector, for credentials and passwords.

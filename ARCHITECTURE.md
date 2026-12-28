@@ -131,6 +131,13 @@ be sealed. Its key comes from an MD4 hash of the computer's password. The protoc
 allows nothing better, so the feature is a switch that starts off. That hash is
 kept under a type that Kerberos never uses.
 
+Newer members can set the channel up with Kerberos instead (`netlogon_kerberos`). The
+ticket shows which computer is calling, and Kerberos seals and numbers each message,
+so there is no Netlogon key and no hash. A computer may only open a channel for the
+account on its own ticket. The specification does not say what goes in the fields that
+used to prove knowledge of the key, or how a new password is protected. Bloodwood
+sends zeros and relies on the sealed connection, and Samba 4.22 agrees with both.
+
 SYSVOL has one owner, the PDC emulator. The other servers send it a list of their
 files with hashes, and it answers with what to change. They refuse writes
 themselves, because the next copy would undo them.

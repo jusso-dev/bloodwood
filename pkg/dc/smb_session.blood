@@ -458,6 +458,9 @@ priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, shar
         let doom = options & 0x1000 != 0
         let want = map_file_generic(access.to_u32())
         if doom { want = want | sec.DELETE }
+        // Audit lists are for administrators, as they are where this right comes from a privilege.
+        let audit = want & sec.SYSTEM_SECURITY
+        if audit != 0 && !l.viewer.is_admin() { return failed(0xc000_0061) }
         let at = Files.stat(p)
         if at is .Some(f) {
             if disposition == 2 { return failed(smb.NAME_COLLISION) }
@@ -465,8 +468,8 @@ priv fn SmbSession.create(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon, shar
             if options & 0x40 != 0 && f.is_dir { return failed(smb.FILE_IS_A_DIRECTORY) }
             let replace = disposition is 0 | 4 | 5
             if replace { want = want | FILE_ADD_FILE }
-            rights = c.share_rights(l.viewer, p, 0x1f_01ff)
-            // Bit 25 asks for whatever the caller is allowed, and bit 24 for auditing, which no one gets.
+            rights = c.share_rights(l.viewer, p, 0x1f_01ff) | audit
+            // Bit 25 asks for whatever the caller is allowed.
             if want & 0x01ff_ffff & ~rights != 0 || rights == 0 { return failed(smb.ACCESS_DENIED) }
             if access & 0x200_0000 == 0 { rights = rights & want }
             if replace && (f.is_dir || !Files.resize(p, 0)) { return failed(smb.ACCESS_DENIED) }
@@ -597,6 +600,8 @@ priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: L
     if kind == 3 {
         if s.opens[i].rights & (sec.WRITE_DACL | sec.WRITE_OWNER) == 0 { return failed(smb.ACCESS_DENIED) }
         let asked = sec.Descriptor.from_bytes(d) catch { _ => return failed(smb.INVALID_PARAMETER) }
+        // Nothing audits single files, so do not pretend to by agreeing to a list of what to audit.
+        if u32s(m, 76) & 8 != 0 && (s.opens[i].rights & sec.SYSTEM_SECURITY == 0 || (asked.sacl ?? []).len() > 0) { return failed(smb.ACCESS_DENIED) }
         // Permissions follow the policy object. Agree to a list that says no more than they do.
         if u32s(m, 76) & 4 != 0 && is_stricter(asked, c.share_descriptor(s.opens[i].path)) { return failed(smb.ACCESS_DENIED) }
         return done
@@ -873,6 +878,7 @@ priv fn SmbSession.query_info(s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: Log
         if o.rights & sec.READ_CONTROL == 0 { return failed(smb.ACCESS_DENIED) }
         let sd = c.share_descriptor(o.path)
         let want = u32s(m, 80)
+        if want & 8 != 0 && o.rights & sec.SYSTEM_SECURITY == 0 { return failed(smb.ACCESS_DENIED) }
         if want & 1 == 0 { sd.owner = .None }
         if want & 2 == 0 { sd.group = .None }
         if want & 4 == 0 { sd.dacl = .None }

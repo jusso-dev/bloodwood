@@ -196,7 +196,7 @@ This file covers what a member computer and other domain controllers call over S
 | RPC-148 | NL_AUTH_MESSAGE | First token of the Netlogon security provider. | [MS-NRPC 2.2.1.3.1](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/525f0bf3-ebd9-4360-9343-685767eb3c67) | client-tested | Clients: Samba winbind, Impacket |
 | RPC-149 | NL_AUTH_SIGNATURE | Older per-message signature. | [MS-NRPC 2.2.1.3.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/05b99afd-1b6a-4207-b16e-959e6a483867) | not started |  |
 | RPC-150 | NL_AUTH_SHA2_SIGNATURE | AES and SHA-2 per-message signature. | [MS-NRPC 2.2.1.3.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/fc77c8aa-6c21-446b-a822-4da26cc8a9a8) | client-tested | Clients: Samba winbind, Impacket |
-| RPC-151 | Kerberos secure channel | Uses Kerberos in place of the Netlogon provider. | [MS-NRPC 3.5.4.4.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/50d7df87-ad14-4f20-a712-3ec1a29a385b) | not started | Windows 11 24H2 and Windows Server 2025. |
+| RPC-151 | Kerberos secure channel | Uses Kerberos in place of the Netlogon provider. | [MS-NRPC 3.5.4.4.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/50d7df87-ad14-4f20-a712-3ec1a29a385b) | client-tested | Samba 4.22 winbind. Off by default (`netlogon_kerberos`). Not yet tested with Windows 11 24H2 or Windows Server 2025, which use it. |
 | RPC-152 | Secure RPC enforcement | DC rejects vulnerable, unsealed channels. | [MS-NRPC 3.1.4.6](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/f61c3f4a-53ff-4f30-9006-6d93a2162ef8) | client-tested | Clients: Samba winbind, Impacket |
 | RPC-153 | WorkstationSecureChannel | Type 2: member to DC. | [MS-NRPC 2.2.1.3.13](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/4d1235e3-2c96-4e9f-a147-3cb338a0d09f) | client-tested | Clients: Samba winbind, Impacket |
 | RPC-154 | TrustedDnsDomainSecureChannel | Type 3: DC to DC across an Active Directory trust. | [MS-NRPC 2.2.1.3.13](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/4d1235e3-2c96-4e9f-a147-3cb338a0d09f) | not started |  |
@@ -240,7 +240,7 @@ Bit values are read from the flag diagram in the cited section, which labels eac
 | RPC-185 | Option W, AES and SHA-2 | 0x01000000: AES-128 CFB8 and SHA-2. | [MS-NRPC 3.1.4.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/5805bc9f-e4c9-4c8a-b191-3c3a7de7eeed) | client-tested | Clients: Samba winbind, Impacket |
 | RPC-186 | Option X | 0x20000000: unused and ignored. | [MS-NRPC 3.1.4.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/5805bc9f-e4c9-4c8a-b191-3c3a7de7eeed) | not started |  |
 | RPC-187 | Option Y, Secure RPC | 0x40000000: secure RPC is supported. | [MS-NRPC 3.1.4.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/5805bc9f-e4c9-4c8a-b191-3c3a7de7eeed) | client-tested | Clients: Samba winbind, Impacket |
-| RPC-188 | Option Z, Kerberos | 0x80000000: Kerberos can set up the channel. | [MS-NRPC 3.1.4.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/5805bc9f-e4c9-4c8a-b191-3c3a7de7eeed) | not started |  |
+| RPC-188 | Option Z, Kerberos | 0x80000000: Kerberos can set up the channel. | [MS-NRPC 3.1.4.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/5805bc9f-e4c9-4c8a-b191-3c3a7de7eeed) | client-tested | Samba 4.22 winbind. Offered when `netlogon_kerberos` is on. |
 
 ## Netlogon operations
 
@@ -295,7 +295,7 @@ Bit values are read from the flag diagram in the cited section, which labels eac
 | RPC-235 | NetrServerGetTrustInfo | Opnum 46: returns trust passwords and attributes. | [MS-NRPC 3.5.4.7.6](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/4c2296c3-c6f0-47fc-9f01-a6fe17bf1d5b) | not started |  |
 | RPC-236 | DsrUpdateReadOnlyServerDnsRecords | Opnum 48: writes DNS records for an RODC. | [MS-NRPC 3.5.4.3.11](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/e83df161-5c13-4520-ae5a-79218ed0bb19) | not started |  |
 | RPC-237 | NetrChainSetClientAttributes | Opnum 49: an RODC forwards client attribute changes. | [MS-NRPC 3.5.4.4.12](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/3a416e82-0299-4ff0-a25d-223f972ba1d6) | not started |  |
-| RPC-238 | NetrServerAuthenticateKerberos | Opnum 59: sets up a channel with Kerberos. | [MS-NRPC 3.5.4.4.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/50d7df87-ad14-4f20-a712-3ec1a29a385b) | not started | Windows 11 24H2 and Windows Server 2025. |
+| RPC-238 | NetrServerAuthenticateKerberos | Opnum 59: sets up a channel with Kerberos. | [MS-NRPC 3.5.4.4.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nrpc/50d7df87-ad14-4f20-a712-3ec1a29a385b) | client-tested | Samba 4.22 winbind. Off by default (`netlogon_kerberos`). Not yet tested with Windows 11 24H2 or Windows Server 2025, which use it. Impacket checks that weaker sign-ins and other accounts are refused. |
 
 ## Netlogon control codes
 

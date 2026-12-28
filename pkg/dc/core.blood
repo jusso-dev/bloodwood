@@ -11,6 +11,9 @@ pub struct Config {
     pub allow_rc4: bool = false
     /// Let member computers open a Netlogon secure channel. Also needs [[dir.Legacy.channel_hash]].
     pub allow_netlogon: bool = false
+    /// Let computers use Kerberos in place of the Netlogon channel's own protection. This form needs no
+    /// MD4 hash of their passwords.
+    pub netlogon_kerberos: bool = false
     pub legacy: dir.Legacy = dir.Legacy {}
     /// Ticket lifetimes in seconds. The defaults are Active Directory's.
     pub ticket_life: i64 = 36000
@@ -43,6 +46,8 @@ pub struct Core {
     priv seen: Map<str, i64>
     /// Open secure channels, by computer name.
     pub channels: Map<str, SecureChannel>
+    /// Computers that set up their channel with Kerberos, by name.
+    pub members: Map<str, Member>
     /// Lines for the event log.
     pub events: Vec<str>
     /// Servers that joined through this one, for the server program to start pulling from.
@@ -51,7 +56,7 @@ pub struct Core {
     pub pulls: Vec<str> = []
 }
 
-pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), channels: Map.new(), events: [] } }
+pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), channels: Map.new(), members: Map.new(), events: [] } }
 
 pub fn Core.log(mut c: Core, line: str) { c.events.push("${dir.format_time(c.dit.now)} $line") }
 

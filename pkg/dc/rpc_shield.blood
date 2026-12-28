@@ -109,7 +109,8 @@ pub fn RpcSession.bind_kerberos(mut s: RpcSession, mut c: Core, t: rpc.Trailer) 
 
 priv fn RpcSession.signed_in(mut s: RpcSession, mut c: Core, viewer: dir.Viewer, key: crypt.Key) {
     s.viewer = viewer.clone()
-    s.key = key.bytes.clone()
+    // On a pipe, passwords stay under the SMB session's key, whoever signs in inside it.
+    if s.key.is_empty() || s.tcp { s.key = key.bytes.clone() }
     s.handles = []
     c.log("RPC sign-in by ${viewer.name}")
 }

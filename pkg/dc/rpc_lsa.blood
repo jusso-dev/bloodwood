@@ -140,10 +140,10 @@ priv fn policy_information(c: Core, class: u16, mut w: ndr.Writer) fails { Statu
 }
 
 /// Most lookups take a policy handle. The two for secure channel clients take none.
-priv fn RpcSession.policy_or_channel(mut s: RpcSession, mut r: ndr.Reader, channel: bool) fails { ndr.Bad, Stop, Status } {
+priv fn RpcSession.policy_or_channel(mut s: RpcSession, c: Core, mut r: ndr.Reader, channel: bool) fails { ndr.Bad, Stop, Status } {
     if !channel {
         let _ = s.handle_of(mut r, .Policy)?
-    } else if !(s.shield is .Some(.Channel(_))) {
+    } else if !s.is_member(c) {
         fail Status { code: smb.ACCESS_DENIED }
     }
 }
@@ -203,16 +203,26 @@ pub fn RpcSession.lsa(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader
                 if parts.len() != 2 { fail Status { code: smb.ACCESS_DENIED } }
                 [parts[1].clone(), parts[0].clone()]
             }
-            for t in names {
+            // The system name comes first and does not matter here. The user name's pointer is
+            // always sent; the domain is only wanted when the caller sent a pointer for it, and has
+            // one pointer more than the user name.
+            if r.pointer()? { let _ = r.wide_string()? }
+            if r.pointer()? { let _ = r.unicode_string()? }
+            let domain = r.pointer()?
+            w.pointer(true)
+            w.string_head(names[0])
+            w.string_body(names[0])
+            w.pointer(domain)
+            if domain {
                 w.pointer(true)
-                w.string_head(t)
-                w.string_body(t)
+                w.string_head(names[1])
+                w.string_body(names[1])
             }
             0
         }
         // LsarLookupSids, LsarLookupSids2, and LsarLookupSids3 for secure channel clients
         15 | 57 | 76 => {
-            s.policy_or_channel(mut r, op == 76)?
+            s.policy_or_channel(c, mut r, op == 76)?
             let n = r.u32()?.to_u64()
             let found: Vec<Option<Named>> = []
             let asked: Vec<sec.Sid> = []
@@ -255,7 +265,7 @@ pub fn RpcSession.lsa(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader
         // LsarLookupNames, LsarLookupNames2, LsarLookupNames3, and LsarLookupNames4 for secure
         // channel clients
         14 | 58 | 68 | 77 => {
-            s.policy_or_channel(mut r, op == 77)?
+            s.policy_or_channel(c, mut r, op == 77)?
             let n = r.u32()?.to_u64()
             if n > 1000 || r.count(8)? != n { fail Status { code: smb.INVALID_PARAMETER } }
             let has: Vec<bool> = []

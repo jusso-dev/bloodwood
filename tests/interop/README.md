@@ -39,7 +39,9 @@ side. `LAB_OFFSET` moves a lab's ports up to make that possible, and
 `BLOODWOOD_OFFSET` tells the container. Name suites to run only those.
 
 `linux-winbind.sh` and `linux-policy.sh` need a switch that is off by default. Start their labs with
-`LAB_SETTINGS=allow_netlogon=true tests/interop/lab.sh start DIR`.
+`LAB_SETTINGS=allow_netlogon=true tests/interop/lab.sh start DIR`. The `channel` suite
+is `linux-winbind.sh` with `KERBEROS_CHANNEL=1`, against a lab with
+`LAB_SETTINGS=netlogon_kerberos=true`.
 
 Each run of `linux-join.sh`, `linux-kerberos.sh` or `linux-winbind.sh` joins a
 machine called `CLIENT1`, so start a fresh lab before each one.

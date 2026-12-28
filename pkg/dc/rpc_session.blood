@@ -31,7 +31,7 @@ pub struct RpcSession {
     /// Set once the client signs in on this connection. Every message is then protected.
     pub shield: Option<Shield> = .None
     /// Over TCP nothing outside says who the client is, unlike on a named pipe.
-    priv tcp: bool = false
+    pub tcp: bool = false
     pub challenge: Option<Challenge> = .None
     priv pipe: str
     priv input: Vec<u8> = []
@@ -83,11 +83,17 @@ pub fn RpcSession.feed(mut s: RpcSession, mut c: Core, data: [u8], mut out: Vec<
             // The third step of a sign-in, which gets no answer.
             rpc.AUTH3 => {
                 let .Some(t) = p.auth else { return false }
-                if s.shield.clone() is .Some(.Kerberos(k)) { if s.third_step(mut c, k, t.token).is_none() { return false } } else { return false }
+                if s.shield.clone() is .Some(.Kerberos(k)) { if s.third_step(mut c, k, t.token).is_none() { return s.drop(mut c, "the third step of its sign-in was not right") } } else { return false }
             }
             _ => return false
         }
     }
+}
+
+/// Say why a connection is closed. Clients only see that it is.
+priv fn RpcSession.drop(s: RpcSession, mut c: Core, why: str) -> bool {
+    c.log("RPC connection of ${if s.viewer.name.is_empty() { c.dit.dn(s.viewer.account) } else { s.viewer.name }} closed: $why")
+    false
 }
 
 /// Sign the client in with its secure channel. Returns the token to send back.
@@ -150,8 +156,8 @@ priv fn RpcSession.request(mut s: RpcSession, mut c: Core, p: rpc.Packet, mut ou
     if s.stub.len() + p.body.len() > MAX_STUB { return false }
     let part = p.body.slice(head, p.body.len())
     if s.shield.clone() is .Some(x) {
-        let .Some(t) = p.auth else { return false }
-        let .Some(plain) = x.open(part, t) else { return false }
+        let .Some(t) = p.auth else { return s.drop(mut c, "a message had no signature") }
+        let .Some(plain) = x.open(part, t) else { return s.drop(mut c, "a message's signature was not right") }
         if t.pad.to_u64() > plain.len() { return false }
         plain.truncate(plain.len() - t.pad.to_u64())
         part = plain
@@ -223,7 +229,7 @@ priv fn blanks(i: Interface, op: u16) -> u64 {
         .Directory => match op { 0 => 6, 1 => 5, _ => 3 }
         .Setup => 1
         .Registry => match op { 2 | 5 | 15 => 5, 17 => 4, _ => 1 }
-        .Netlogon => match op { 4 => 2, 26 => 4, 30 => 3, 20 | 27 | 28 | 34 => 1, 40 => 2, _ => 3 }
+        .Netlogon => match op { 4 | 59 => 2, 26 => 4, 30 => 3, 20 | 27 | 28 | 34 => 1, 40 => 2, _ => 3 }
         .Lsa => match op { 0 | 6 | 44 => 5, 14 | 15 | 57 | 58 | 68 | 76 | 77 => 4, 13 | 50 => 3, 45 => 2, _ => 1 }
         .Samr => match op {
             64 => 8

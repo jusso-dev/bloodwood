@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every client suite, each against its own lab, JOBS of them (3) at a time.
-#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind policy trust
+#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy trust
 # DOCKER names the docker command, such as "docker --context colima".
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -8,10 +8,15 @@ cd "$(dirname "$0")/../.." || exit 1
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
 mkdir -p "$root"
-suites=${*:-host smb rpc join kerberos winbind policy trust}
+suites=${*:-host smb rpc join kerberos winbind channel policy trust}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
-    case $1 in winbind | policy) settings=allow_netlogon=true ;; esac
+    local script=$1 extra=
+    case $1 in
+        winbind | policy) settings=allow_netlogon=true ;;
+        # The same client, with its secure channel resting on Kerberos and the older one switched off.
+        channel) settings=netlogon_kerberos=true script=winbind extra="-e KERBEROS_CHANNEL=1" ;;
+    esac
     LAB_OFFSET=$2 LAB_SETTINGS=$settings tests/interop/lab.sh start "$lab" || return 1
     if [ "$1" = trust ]; then
         # A second forest, half a step up from the first.
@@ -27,7 +32,7 @@ run() { # suite, offset
         return $((a + b))
     fi
     # The name lets a run that takes too long be removed.
-    $docker run --rm --name "bloodwood-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$2" -v "$PWD/tests/interop:/t:ro" bloodwood-interop bash "/t/linux-$1.sh" &
+    $docker run --rm --name "bloodwood-$1-$$" --hostname client1 -e BLOODWOOD_OFFSET="$2" $extra -v "$PWD/tests/interop:/t:ro" bloodwood-interop bash "/t/linux-$script.sh" &
     local pid=$!
     ( sleep "${SUITE_LIMIT:-120}"; $docker rm -f "bloodwood-$1-$$" ) > /dev/null 2>&1 &
     local guard=$!

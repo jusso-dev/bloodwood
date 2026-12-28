@@ -6,6 +6,8 @@ namespace dc
 /// password set 2, domain information, AES, and protected RPC.
 priv const CHANNEL_FLAGS: u32 = 0x6107_c000
 priv const NEEDS_AES: u32 = 0x0100_0000
+/// Kerberos in place of the channel's own protection.
+priv const KERBEROS_CHANNEL: u32 = 0x8000_0000
 
 /// A challenge that has been answered and not used yet.
 pub struct Challenge {
@@ -25,23 +27,56 @@ priv fn channel_secrets(o: dir.Obj) -> Vec<Vec<u8>> {
     out
 }
 
-/// Check the authenticator of a call and write the one that answers it. The call must have come
+/// Find out which computer makes a call, and answer its authenticator. The call must have come
 /// through the same computer's protected connection.
-priv fn RpcSession.authenticate(mut s: RpcSession, mut c: Core, computer: str, mut r: ndr.Reader, mut w: ndr.Writer) -> SecureChannel fails { ndr.Bad, Status } {
+priv fn RpcSession.authenticate(mut s: RpcSession, mut c: Core, computer: str, mut r: ndr.Reader, mut w: ndr.Writer) -> Member fails { ndr.Bad, Status } {
     let bad = Status { code: smb.ACCESS_DENIED }
     r.align(4)
     let credential = r.take(8)?
     let timestamp = r.u32()?
-    let .Some(.Channel(g)) = s.shield else { fail bad }
     let name = dir.fold(computer)
+    if s.kerberos_member(c) {
+        // The ticket says who this is, and Kerberos seals and numbers every message. There is no
+        // Netlogon key to make an authenticator with, so both sides send zeros.
+        let .Some(m) = c.members.get_cloned(name) else { fail bad }
+        if m.account != s.viewer.account { fail bad }
+        for _i in 0u64..12 { w.b.push(0) }
+        return m
+    }
+    let .Some(.Channel(g)) = s.shield else { fail bad }
     if g.computer != name { fail bad }
     let .Some(h) = c.channels.get_cloned(name) else { fail bad }
     let .Some(back) = h.step(credential, timestamp) else { fail bad }
     c.channels.insert(name, h.clone())
     w.b.push_bytes(back)
     w.u32(0)
-    h
+    Member { account: h.account, flags: h.flags, asked: h.asked, key: .Some(h.key.clone()) }
 }
+
+/// Whether this connection belongs to a computer that signed in with Kerberos and seals every message.
+priv fn RpcSession.kerberos_member(s: RpcSession, c: Core) -> bool {
+    if !c.config.netlogon_kerberos { return false }
+    let .Some(.Kerberos(k)) = s.shield else { return false }
+    if k.level != 6 || k.waiting.is_some() { return false }
+    let .Some(o) = c.dit.get(s.viewer.account) else { return false }
+    (o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & (dir.UAC_WORKSTATION | dir.UAC_SERVER) != 0
+}
+
+/// Whether calls that are kept for computers may come over this connection.
+pub fn RpcSession.is_member(s: RpcSession, c: Core) -> bool { s.shield is .Some(.Channel(_)) || s.kerberos_member(c) }
+
+/// The account a computer asks to open a channel for, or why it may not.
+priv fn channel_account(c: Core, account: str, kind: u16, computer: str) -> u64 fails { Status } {
+    let missing = Status { code: 0xc000_018b }
+    let .Some(id) = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(account)) else { fail missing }
+    let .Some(o) = c.dit.get(id) else { fail missing }
+    let uac = o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
+    let right = match kind { 2 => uac & dir.UAC_WORKSTATION != 0, 6 => uac & dir.UAC_SERVER != 0, _ => false }
+    if !right || o.is_deleted() || uac & dir.UAC_DISABLED != 0 || dir.fold(account) != "${dir.fold(computer)}$$" { fail missing }
+    id
+}
+
+priv fn sid_of(c: Core, id: u64) -> sec.Sid { if c.dit.get(id) is .Some(o) { o.sid() ?? sec.everyone() } else { sec.everyone() } }
 
 /// The controller this server describes itself as, in the DOMAIN_CONTROLLER_INFO form.
 priv fn put_controller(c: Core, mut w: ndr.Writer) {
@@ -96,12 +131,8 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
             let .Some(ch) = asked else { fail denied }
             if ch.computer != computer || weak_challenge(ch.client) { fail denied }
             if flags & NEEDS_AES == 0 { fail Status { code: 0xc000_0388 } }
-            let missing = Status { code: 0xc000_018b }
-            let .Some(id) = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(account)) else { fail missing }
-            let .Some(o) = c.dit.get(id) else { fail missing }
-            let uac = o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
-            let right = match kind { 2 => uac & dir.UAC_WORKSTATION != 0, 6 => uac & dir.UAC_SERVER != 0, _ => false }
-            if !right || o.is_deleted() || uac & dir.UAC_DISABLED != 0 || dir.fold(account) != "$computer$$" { fail missing }
+            let id = channel_account(c, account, kind, computer)?
+            let .Some(o) = c.dit.get(id) else { fail denied }
             let key: Option<Vec<u8>> = .None
             for secret in channel_secrets(o) {
                 let k = channel_key(secret, ch.client, ch.server)
@@ -118,6 +149,26 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
             if c.channels.len() > 20000 { c.channels.clear() }
             c.channels.insert(computer, SecureChannel { account: id, key: k, credential, flags: flags & CHANNEL_FLAGS, asked: flags })
             c.log("Secure channel opened for $account")
+            0
+        }
+        // NetrServerAuthenticateKerberos: the ticket has already shown who the computer is.
+        59 => {
+            let _ = r.optional_string()?
+            let account = r.wide_string()?
+            let kind = r.u16()?
+            let computer = dir.fold(r.wide_string()?)
+            let flags = r.u32()?
+            if !c.config.netlogon_kerberos { fail Status { code: smb.NOT_SUPPORTED } }
+            if !s.kerberos_member(c) { fail Status { code: smb.ACCESS_DENIED } }
+            let id = channel_account(c, account, kind, computer)?
+            // A computer may only speak for itself.
+            if id != s.viewer.account { fail Status { code: smb.ACCESS_DENIED } }
+            let both = flags & (CHANNEL_FLAGS | KERBEROS_CHANNEL)
+            w.u32(both)
+            w.u32((sid_of(c, id)).rid())
+            if c.members.len() > 20000 { c.members.clear() }
+            c.members.insert(computer, Member { account: id, flags: both, asked: flags })
+            c.log("Secure channel opened for $account with Kerberos")
             0
         }
         // NetrLogonGetCapabilities
@@ -155,7 +206,8 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
             let _ = r.u16()?
             let computer = r.wide_string()?
             let h = s.authenticate(mut c, computer, mut r, mut w)?
-            let plain = channel_decrypt(h.key, r.take(516)?)
+            let sent = r.take(516)?
+            let plain = if h.key is .Some(k) { channel_decrypt(k, sent) } else { sent }
             let n = sec.le32(plain, 512).to_u64()
             if n == 0 || n > 512 || n % 2 != 0 { fail Status { code: 0xc000_006a } }
             let raw = plain.slice(512 - n, 512)
@@ -228,7 +280,7 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
 priv const CLIENT_HANDLES_SPN: u32 = 2
 
 /// Store what a computer says about itself: its DNS name and its system. Returns its flags.
-priv fn Core.note_workstation(mut c: Core, h: SecureChannel, computer: str, mut r: ndr.Reader) -> u32 needs { Store, std.sys.Random } fails { ndr.Bad, Status } {
+priv fn Core.note_workstation(mut c: Core, h: Member, computer: str, mut r: ndr.Reader) -> u32 needs { Store, std.sys.Random } fails { ndr.Bad, Status } {
     let _ = r.u32()?
     if !r.pointer()? { return CLIENT_HANDLES_SPN }
     let policy_len = r.u32()?.to_u64()
@@ -278,7 +330,7 @@ priv fn RpcSession.pass_through(mut s: RpcSession, mut c: Core, op: u16, mut r: 
     let computer = r.optional_string()?
     if op == 39 {
         // This form needs no authenticator, because the connection itself is protected.
-        if !(s.shield is .Some(.Channel(_))) { fail Stop { code: rpc.F_ACCESS_DENIED } }
+        if !s.is_member(c) { fail Stop { code: rpc.F_ACCESS_DENIED } }
     } else {
         if !r.pointer()? { fail Stop { code: rpc.F_ACCESS_DENIED } }
         w.pointer(true)

@@ -49,6 +49,16 @@ test, and everything in Azure was deleted afterwards.
   It needs Active Directory Web Services, which Bloodwood does not have.
 - **The DNS console** was not tried. It needs a management protocol that is missing.
 
+## Still to test with Windows
+
+These were built or changed after the test, or could not be examined without Windows:
+
+- **The Kerberos secure channel** (`netlogon_kerberos = true`). Samba 4.22 uses it. In
+  this test Windows gave up before it made the call, so the server never saw a request
+  and event 5719 may have another cause. The server now logs why it closes an RPC
+  connection, which should show it.
+- **"Detect Now"**, with the server's log open.
+
 One version of Windows was tested, as a member server. Windows 10 and 11, older
 servers, and trusts or replication with Windows domain controllers are untested.
 

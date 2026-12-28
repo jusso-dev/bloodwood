@@ -16,12 +16,31 @@ as administrator "$PASSWORD"
 check "samba-tool lists the two default policies" bash -c "gpo listall | tee /tmp/l | grep -q 'Default Domain Policy' && grep -q 'Default Domain Controllers Policy' /tmp/l"
 check "samba-tool creates a policy with its files" bash -c "gpo create 'Desk rules' | tee /tmp/c; grep -q '^GPO .Desk rules. created' /tmp/c"
 ID=$(grep -o '{[0-9A-F-]*}' /tmp/c | head -1); export ID
-check "folder permissions match every policy (gpo aclcheck)" bash -c "gpo aclcheck > /tmp/a; ! grep ERROR /tmp/a"
+check "folder permissions match every policy (gpo aclcheck)" bash -c "gpo aclcheck > /tmp/a && ! grep ERROR /tmp/a"
 check "samba-tool edits a policy: message of the day" bash -c "gpo manage motd set \$ID 'Snowgum says hello' && gpo manage motd list \$ID | grep -q 'Snowgum says hello'"
 check "samba-tool edits a policy: password settings" bash -c "gpo manage security set \$ID MinimumPasswordAge 2 && gpo manage security list \$ID | grep -q 'MinimumPasswordAge = 2'"
 check "samba-tool downloads a policy" bash -c "mkdir -p /tmp/f && gpo fetch \$ID --tmpdir /tmp/f && find /tmp/f -name GPT.INI | grep -q ."
-check "the version file matches the directory" bash -c "gpo show \$ID | grep -q '^version *: 0' && smb \"cd $DOMAIN; cd Policies; cd \$ID; get GPT.INI /tmp/gpt\" && grep -q 'Version=0' /tmp/gpt"
+check "the version file matches the directory" bash -c "V=\$(gpo show \$ID | sed -n 's/^version *: //p') && smb \"cd $DOMAIN; cd Policies; cd \$ID; get GPT.INI /tmp/gpt\" && [ \"\$V\" -gt 0 ] && tr -d ' \r' < /tmp/gpt | grep -qx \"Version=\$V\""
 check "a policy can be linked and unlinked" bash -c "gpo setlink DC=corp,DC=example,DC=test \$ID && gpo getlink DC=corp,DC=example,DC=test | grep -q 'Desk rules'"
+
+cat > /tmp/audit.py <<'PY'
+import sys
+from samba.credentials import MUST_USE_KERBEROS, Credentials
+from samba.dcerpc import security
+from samba.param import LoadParm
+from samba.samba3 import libsmb_samba_internal as smb
+from samba.samba3 import param
+lp = param.get_context()
+lp.load("/etc/samba/smb.conf")
+c = Credentials()
+c.guess(LoadParm())
+c.set_username(sys.argv[2])
+c.set_password(sys.argv[3])
+c.set_kerberos_state(MUST_USE_KERBEROS)
+conn = smb.Conn(sys.argv[1], "sysvol", lp, c)
+print(conn.get_acl(sys.argv[4], security.SECINFO_DACL | security.SECINFO_SACL).as_sddl())
+PY
+check "only an administrator may ask for the audit list" bash -c "python3 /tmp/audit.py $S administrator '$PASSWORD' '$P' | grep -q 'D:P' && python3 /tmp/audit.py $S ann New-Gum-Leaf-99 '$P' 2>&1 | grep -q 'required privilege'"
 
 as ann New-Gum-Leaf-99
 check "an ordinary user reads the policy" bash -c "smb \"cd \\\"$P\\\"; cd \$ID; get GPT.INI /tmp/g2\" && cmp /tmp/gpt /tmp/g2"
@@ -56,7 +75,7 @@ m = ldb.Message(ldb.Dn(db, sys.argv[1])); m["sd"] = ldb.MessageElement(ndr_pack(
 db.modify(m, controls=["sd_flags:1:4"])
 PY
 check "an administrator changes who the policy covers" bash -c "for _ in 1 2 3; do python3 /tmp/restrict.py '$DN' '$PASSWORD' && exit 0; sleep 1; done; exit 1"
-check "folder permissions follow a change to the policy object" bash -c "gpo aclcheck > /tmp/a; ! grep ERROR /tmp/a"
+check "folder permissions follow a change to the policy object" bash -c "gpo aclcheck > /tmp/a && ! grep ERROR /tmp/a"
 as bob Blue-Gum-Leaf-88
 check "a user the policy no longer covers cannot read its files" bash -c "smb \"cd \\\"$P\\\"; cd \$ID; get GPT.INI /tmp/g3\" | grep -q ACCESS_DENIED; [ ! -s /tmp/g3 ]"
 as ann New-Gum-Leaf-99

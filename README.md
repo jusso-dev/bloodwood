@@ -38,6 +38,7 @@ Everything here has been used by software that Bloodwood did not write.
 | Group Policy: create, edit, link, delete, filter and delegate policies | `samba-tool gpo`, Microsoft's GroupPolicy module |
 | A member applying a policy | Windows Server 2025, `samba-gpupdate` |
 | Member servers with a Netlogon secure channel (off by default) | Windows Server 2025, Samba winbind |
+| The same channel set up with Kerberos, with no password hash kept (off by default) | Samba 4.22 winbind |
 | Trust between two forests: sign-in, file access and group membership across it | MIT Kerberos, OpenLDAP, Samba |
 | DNS records that clients use to find the server | `dig`, `adcli`, SSSD |
 | Conditional DNS forwarding, so that trusted forests find each other | `dig`, MIT Kerberos |
@@ -131,6 +132,10 @@ holds the ones for protocols:
 | `allow_unsigned` | `false` | LDAP sessions without signing |
 | `allow_rc4` | `false` | NT hashes and RC4 Kerberos tickets |
 | `allow_netlogon` | `false` | Netlogon secure channels, which Samba and Windows members need. The server then keeps an MD4 hash of each computer's password |
+
+`netlogon_kerberos` is off for another reason. It lets members set up that channel
+with Kerberos, which is stronger and needs no hash. Only Samba 4.22 has been tested
+with it so far, so it stays off until a Windows member has been too.
 
 A new domain needs 14-character passwords, remembers 24, and locks an account
 for 15 minutes after 10 wrong guesses. Ordinary users cannot add computers.

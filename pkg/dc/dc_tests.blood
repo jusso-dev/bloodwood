@@ -241,6 +241,7 @@ test "no RPC message can stop the server" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         c.config.allow_netlogon = true
+        c.config.netlogon_kerberos = true
         let admin = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
         let some = c.dit.child_ids(c.dit.child_named(c.dit.heads.domain, "Users") ?? 0)
         let seed: u64 = 7
