@@ -14,7 +14,6 @@ pub const OP_CONTACT: str = "2.25.226789364328980999206227386426424181753.8"
 pub const OP_STATUS: str = "2.25.226789364328980999206227386426424181753.4"
 
 /// Replicating Directory Changes, and the right that adds secrets.
-priv const R_GET_CHANGES: str = "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
 priv const R_GET_CHANGES_ALL: str = "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
 
 /// Another server to pull from.
@@ -95,7 +94,7 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
     let head: dir.Obj = c.dit.edit(c.dit.heads.domain)?
     match oid {
         _ if oid == OP_CHANGES || oid == OP_FILES || oid == OP_ROLE => {
-            for r in [R_GET_CHANGES, R_GET_CHANGES_ALL] {
+            for r in [dir.R_GET_CHANGES, R_GET_CHANGES_ALL] {
                 if !v.may(c.dit, head, sec.CONTROL_ACCESS, [dir.guid_of(r)]) { fail refuse(dir.INSUFFICIENT_ACCESS, 0x2105, "You may not replicate this directory") }
             }
             if oid == OP_ROLE { return c.hand_over(v, value)? }

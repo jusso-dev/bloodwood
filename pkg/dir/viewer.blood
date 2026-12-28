@@ -7,6 +7,9 @@ pub struct Viewer {
     pub account: u64 = 0
     /// The name of someone from a trusted domain, who has no object here.
     pub name: str = ""
+    /// Reads changes with the right to replicate, so object permissions do not count. Secrets and
+    /// confidential attributes stay as they are.
+    pub replicates: bool = false
     /// Answers already worked out: descriptor, attribute and whether the object is the caller's own.
     priv cache: Map<u64, bool> = Map.new()
 }
@@ -41,7 +44,7 @@ pub fn Viewer.can_read(mut v: Viewer, d: Dit, o: Obj, attr: u32) -> bool {
     let def = d.schema.attr(attr)
     // Secrets do not leave through a read or a filter, whoever asks.
     if def.secret { return false }
-    if v.token.is_system { return true }
+    if v.token.is_system || (v.replicates && def.search_flags & (SF_CONFIDENTIAL | SF_NOT_FOR_RODC) == 0) { return true }
     let own = if o.sid() is .Some(s) { v.token.has(s) } else { false }
     let key = (o.sd << 33) | (attr.to_u64() << 1) | (if own { 1 } else { 0 })
     if v.cache.get_cloned(key) is .Some(known) { return known }
@@ -60,8 +63,14 @@ pub fn Viewer.can_read(mut v: Viewer, d: Dit, o: Obj, attr: u32) -> bool {
 /// Whether an object shows up in results at all: its parent must let the caller list children.
 /// With "list object" mode on (third character of dSHeuristics), a grant on the object also works.
 pub fn Viewer.can_see(mut v: Viewer, d: Dit, o: Obj) -> bool {
-    if v.token.is_system || o.parent == 0 { return true }
+    if v.token.is_system || v.replicates || o.parent == 0 { return true }
     let .Some(p) = d.get(o.parent) else { return false }
+    v.can_see_in(d, p, o)
+}
+
+/// Whether the caller could see the object if `p` were its parent.
+pub fn Viewer.can_see_in(mut v: Viewer, d: Dit, p: Obj, o: Obj) -> bool {
+    if v.token.is_system { return true }
     let key = (p.sd << 33) | (LISTING << 1)
     let ok = false
     if v.cache.get_cloned(key) is .Some(known) {

@@ -3,7 +3,9 @@ namespace dir
 
 pub const OPERATIONS_ERROR: u32 = 1
 pub const TIME_LIMIT: u32 = 3
+pub const PROTOCOL_ERROR: u32 = 2
 pub const SIZE_LIMIT: u32 = 4
+pub const ADMIN_LIMIT: u32 = 11
 pub const COMPARE_FALSE: u32 = 5
 pub const COMPARE_TRUE: u32 = 6
 pub const STRONG_AUTH_REQUIRED: u32 = 8

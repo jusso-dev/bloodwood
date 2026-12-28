@@ -27,6 +27,28 @@ pub fn Session.search(
     }
     let view = opts.view.clone()
     view.types_only = types_only
+    let mixed = opts.page.is_some() || opts.window.is_some() || opts.through.is_some() || opts.sort.len() > 0
+    if (opts.sync.is_some() || opts.notify) && (mixed || (opts.sync.is_some() && opts.notify)) {
+        out.push_bytes(ldap.encode_result(id, ldap.R_DONE, result(dir.UNWILLING, 0x57, "These controls do not work together"), []))
+        return
+    }
+    if opts.sync is .Some(ask) {
+        let limit: u64 = if size_limit > 0 { std.num.min(size_limit, 1000).to_u64() } else { 1000 }
+        match (try c.dit.sync(s.viewer, base, filter, attrs, view, limit, ask)) {
+            .Err(f) => out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome.from_fault(f), []))
+            .Ok(found) => {
+                for e in found.entries { out.push_bytes(ldap.encode_entry(id, e.dn, e.attrs)) }
+                let answer = ldap.Control { oid: C_SYNC, value: ldap.encode_sync(found.more, found.cookie) }
+                out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome {}, [answer]))
+            }
+        }
+        return
+    }
+    if opts.notify {
+        // The answer is the changes themselves, so silence means that it worked.
+        if (try s.watch(mut c, id, base, scope, filter, attrs, view)) is .Err(f) { out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome.from_fault(f), [])) }
+        return
+    }
     if s.global { view.global = true }
     let most: u64 = 1000
     let limit = most
@@ -89,6 +111,20 @@ pub fn Session.search(
             out.push_bytes(ldap.encode_result(id, ldap.R_DONE, outcome, controls))
         }
     }
+}
+
+/// Searches one connection may keep open (MaxNotificationPerConn).
+priv const MAX_WATCHES: u64 = 5
+
+priv fn Session.watch(mut s: Session, mut c: Core, id: i64, base: str, scope: i64, filter: dir.Filter, attrs: Vec<str>, view: dir.View) fails { dir.Fault } {
+    let any = match filter { .Present(a) => dir.fold(a) == "objectclass", _ => false }
+    if !any { fail dir.fault(dir.UNWILLING, 0x2035, "A search for changes takes only the filter (objectClass=*)") }
+    if s.watches.len() >= MAX_WATCHES { fail dir.fault(dir.ADMIN_LIMIT, 0x2024, "This connection already waits for $MAX_WATCHES kinds of change") }
+    // An ordinary search tells whether the base exists for this caller.
+    let _ = c.dit.search(mut s.viewer, dir.Query { base: base.clone(), scope: .Base, filter: filter.clone(), attrs: ["1.1"], view: view.clone() })?
+    let how: dir.Scope = match scope { 0 => .Base, 1 => .One, _ => .Subtree }
+    s.watches.push(dir.Watch { id, base: c.dit.resolve(base)?, scope: how, attrs: attrs.clone(), view: view.clone() })
+    c.dit.watched = true
 }
 
 /// A referral for a name in some other domain.

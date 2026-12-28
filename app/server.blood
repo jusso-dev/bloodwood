@@ -226,6 +226,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
             l.core.keep_pdc_record()
             l.follow_directory()
         }
+        if l.core.dit.changed.len() > 0 { l.tell_watchers(mut poller, server) }
         l.settle()
         l.adopt_partners()
         l.start_pulls(mut poller)
@@ -308,6 +309,29 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
         let web: Option<dc.WebSession> = if kind is .Web { .Some(dc.WebSession.new(l.core)) } else { .None }
         l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, web, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
     }
+}
+
+/// Send what changed to the clients that wait to hear of it.
+priv fn Loop.tell_watchers(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer)
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    let news = std.mem.replace(mut l.core.dit.changed, [])
+    let anyone = false
+    for slot in 0..l.conns.len() {
+        let waits = if l.conns[slot] is .Some(c) { if c.session is .Some(s) { s.watches.len() > 0 } else { false } } else { false }
+        if !waits { continue }
+        anyone = true
+        let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { continue }
+        let out: Vec<u8> = []
+        if std.mem.replace(mut c.session, .None) is .Some(s) {
+            if !s.tell(l.core, news, mut out) { c.closing = true }
+            c.session = .Some(s)
+        }
+        c.tx.push_bytes(out)
+        l.put_conn(mut poller, slot, move c)
+        if out.len() > 0 { l.drive(mut poller, server, slot) }
+    }
+    l.core.dit.watched = anyone
 }
 
 /// Move one connection along as far as it will go.

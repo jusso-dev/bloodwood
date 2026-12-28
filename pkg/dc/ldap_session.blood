@@ -37,6 +37,8 @@ pub struct Session {
     pub start_tls: bool = false
     /// The client waits for a role that another server has to give. Its later requests wait too.
     pub wish: Option<RoleWish> = .None
+    /// Searches that stay open and hear about changes.
+    pub watches: Vec<dir.Watch> = []
 }
 
 pub fn Session.new(c: Core, channel: Channel, global: bool) -> Session {
@@ -134,7 +136,10 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
     let id = q.id
     match q.op {
         .Unbind => return false
-        .Abandon { .. } => return true
+        .Abandon { id } => {
+            s.watches.retain({ w => w.id != id })
+            return true
+        }
         .Bind { version, name, auth } => {
             s.bind(mut c, id, version, name, auth, mut out)
             return true
@@ -228,6 +233,18 @@ pub fn Session.role_settled(mut s: Session, mut c: Core, problem: Option<dir.Fau
     s.feed(mut c, [], mut out)
 }
 
+/// Tell this client about changes. Returns false when the connection should close.
+pub fn Session.tell(mut s: Session, c: Core, list: Vec<dir.Changed>, mut out: Vec<u8>) -> bool needs { std.sys.Random } {
+    for w in s.watches.clone() {
+        for x in list {
+            let .Some(e) = c.dit.watched_entry(mut s.viewer, w, x) else { continue }
+            let one = ldap.encode_entry(w.id, e.dn, e.attrs)
+            if s.layered { s.wrap_out(one, mut out) catch { _ => return false } } else { out.push_bytes(one) }
+        }
+    }
+    true
+}
+
 /// Where to send a client whose change only a role's holder makes.
 priv fn Core.master_referral(c: Core, op: ldap.Op) -> Vec<str> {
     let dn: str = match op { .Modify { dn, .. } => dn.clone(), .Add { dn, .. } => dn.clone(), .Delete { dn } => dn.clone(), .ModifyDn { dn, .. } => dn.clone(), _ => return [] }
@@ -303,16 +320,23 @@ priv struct Options {
     expected: Option<(i64, i64)> = .None
     /// Tell the client which change numbers its update used.
     stats: bool = false
+    sync: Option<dir.SyncAsk> = .None
+    /// Keep the search open and send what changes.
+    notify: bool = false
 }
 
-priv const CONTROLS: [str; 27] = [
+priv const CONTROLS: [str; 30] = [
     "1.2.840.113556.1.4.319", "1.2.840.113556.1.4.801", "1.2.840.113556.1.4.473", "1.2.840.113556.1.4.417",
     "1.2.840.113556.1.4.2064", "1.2.840.113556.1.4.2065", "1.2.840.113556.1.4.805", "1.2.840.113556.1.4.1339",
     "1.2.840.113556.1.4.1340", "1.2.840.113556.1.4.529", "1.2.840.113556.1.4.1413", "1.2.840.113556.1.4.619",
     "1.2.840.113556.1.4.1338", "1.2.840.113556.1.4.802", C_VLV, C_VLV_RESULT, C_ASQ, C_STATS,
     "1.2.840.113556.1.4.1948", "1.2.840.113556.1.4.2066", "1.2.840.113556.1.4.2206", "1.2.840.113556.1.4.2211", "1.2.840.113556.1.4.2239",
     "1.2.840.113556.1.4.2255", "1.2.840.113556.1.4.2256", "1.2.840.113556.1.4.2330", "1.2.840.113556.1.4.2354",
+    C_SYNC, C_SYNC_EX, "1.2.840.113556.1.4.528",
 ]
+
+priv const C_SYNC: str = "1.2.840.113556.1.4.841"
+priv const C_SYNC_EX: str = "1.2.840.113556.1.4.2090"
 
 priv const C_VLV: str = "2.16.840.1.113730.3.4.9"
 priv const C_VLV_RESULT: str = "2.16.840.1.113730.3.4.10"
@@ -372,6 +396,13 @@ priv fn read_controls(list: Vec<ldap.Control>) -> Options fails { dir.Fault } {
             _ if c.oid == C_VLV => o.window = .Some(ldap.decode_vlv(c.value) catch { _ => fail bad_control() })
             _ if c.oid == C_ASQ => o.through = .Some(ldap.decode_string(c.value) catch { _ => fail bad_control() })
             _ if c.oid == C_STATS => o.stats = true
+            _ if c.oid == C_SYNC || c.oid == C_SYNC_EX => {
+                if o.sync.is_some() { fail dir.fault(dir.UNWILLING, 0x57, "Use one of the DirSync controls") }
+                let ask = ldap.decode_sync(c.value) catch { _ => fail bad_control() }
+                ask.extended = c.oid == C_SYNC_EX
+                o.sync = .Some(ask)
+            }
+            "1.2.840.113556.1.4.528" => o.notify = true
             "1.2.840.113556.1.4.1948" => o.view.range_ok = true
             "1.2.840.113556.1.4.2239" | "1.2.840.113556.1.4.2066" => o.how.all_rules = control_int(c.value)? == 1
             "1.2.840.113556.1.4.2206" => read_hints(mut o, c.value, c.critical)?
@@ -425,6 +456,7 @@ priv fn Session.reset(mut s: Session, c: Core) {
     s.viewer = dir.Viewer.new(c.dit.anonymous_token(), 0)
     s.who = ""
     s.bound = false
+    s.watches = []
 }
 
 priv fn Session.sign_in(mut s: Session, c: Core, account: u64) {
@@ -660,6 +692,10 @@ priv fn Session.extended(mut s: Session, mut c: Core, id: i64, oid: str, value: 
         "1.3.6.1.4.1.1466.20037" => {
             if !(s.channel is .Clear) || s.layered {
                 out.push_bytes(ldap.encode_extended(id, result(dir.OPERATIONS_ERROR, 0x57, "The connection is already protected"), oid, .None))
+                return
+            }
+            if s.watches.len() > 0 {
+                out.push_bytes(ldap.encode_extended(id, result(dir.OPERATIONS_ERROR, 0x57, "End the open searches first"), oid, .None))
                 return
             }
             s.start_tls = true

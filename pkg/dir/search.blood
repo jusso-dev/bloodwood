@@ -331,7 +331,7 @@ pub fn Dit.show(d: Dit, mut v: Viewer, o: Obj, p: Picks, view: View) -> Entry fa
     Entry { id: o.id, dn: d.show_name(o.id, view.extended_dn), attrs }
 }
 
-priv fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut out: Vec<(str, Vec<Vec<u8>>)>) fails { Fault } {
+pub fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut out: Vec<(str, Vec<Vec<u8>>)>) fails { Fault } {
     if !v.can_read(d, o, pick.id) { return }
     let values = d.read_values(mut v, o, pick.id, view)
     if values.len() == 0 { return }
@@ -390,7 +390,7 @@ pub fn Dit.show_name(d: Dit, id: u64, extended: Option<bool>) -> str {
 }
 
 /// A stored name value in client form. Links to deleted objects are hidden.
-priv fn Dit.show_value(d: Dit, s: Syntax, value: [u8], view: View) -> Option<Vec<u8>> {
+pub fn Dit.show_value(d: Dit, s: Syntax, value: [u8], view: View) -> Option<Vec<u8>> {
     let id = value_id(value)
     if d.get(id).is_none() { return .None }
     let dn = d.show_name(id, view.extended_dn)
@@ -435,7 +435,7 @@ priv fn Dit.show_descriptor(d: Dit, v: Viewer, o: Obj, view: View) -> Vec<Vec<u8
     if flags & 2 != 0 { out.group = full.group.clone() }
     if flags & 4 != 0 { out.dacl = full.dacl.clone() }
     if flags & 8 != 0 {
-        if v.is_admin() {
+        if v.is_admin() || v.replicates {
             out.sacl = full.sacl.clone()
         } else if view.sd_flags.is_none() {
             // Without the control, a caller who may not read the SACL gets nothing.

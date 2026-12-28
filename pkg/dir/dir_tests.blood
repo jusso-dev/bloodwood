@@ -341,3 +341,52 @@ test "display specifiers come from the table, each with a first page" {
         assert (try display_mods("user\tonly-two")).is_err()
     }
 }
+
+priv fn sync_all(d: Dit, mut cookie: Vec<u8>, limit: u64) -> Vec<Entry> fails { Fault } {
+    let out: Vec<Entry> = []
+    loop {
+        let r = d.sync(Viewer.system(), "DC=corp,DC=example,DC=test", .Present("objectClass"), [], View {}, limit, SyncAsk { flags: 0, max_bytes: 0, cookie: cookie.clone() })?
+        for e in r.entries { out.push(e.clone()) }
+        cookie = r.cookie
+        if !r.more { break }
+    }
+    out
+}
+
+test "a DirSync search loses nothing that changes between its pages" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let ann = new_user(mut d, "ann", "New-Gum-Leaf-99")?
+        let bob = new_user(mut d, "bob", "Blue-Gum-Leaf-88")?
+        let _ = d.commit()
+        let cookie: Vec<u8> = []
+        let whole = sync_all(d, mut cookie, 1000)?
+        assert whole.len() > 50 && sync_all(d, mut cookie, 1000)?.is_empty()
+        let done = cookie.clone()
+
+        // Take one page, then change something in it and something after it.
+        let page = d.sync(Viewer.system(), "DC=corp,DC=example,DC=test", .Present("objectClass"), [], View {}, whole.len() - 1, SyncAsk { flags: 0, max_bytes: 0, cookie: [] })?
+        assert page.more && page.entries.any({ e => e.id == ann }) && !page.entries.any({ e => e.id == bob })
+        d.begin()
+        for id in [ann, bob] { d.modify(Viewer.system(), id, [Mod { kind: .Replace, attr: "description", values: [b"changed"] }], How {})? }
+        let _ = d.commit()
+        cookie = page.cookie.clone()
+        let rest = sync_all(d, mut cookie, 1000)?
+        assert rest.len() == 1 && rest[0].id == bob && rest[0].attrs.any({ a => a.0 == "description" })
+        let next = sync_all(d, mut cookie, 1000)?
+        assert next.any({ e => e.id == ann }) && next.all({ e => e.attrs.any({ a => a.0 == "description" }) })
+
+        // Half a round on another server starts again there, because its numbers mean other objects.
+        let nc: Obj = d.edit(d.heads.domain)?
+        let half = decode_place(page.cookie, nc.guid, d.invocation)?
+        assert half.after != 0 && half.upto.len() == 1
+        assert decode_place(page.cookie, nc.guid, sec.Guid { b: [6; 16] })?.after == 0
+        for n in 1..done.len() { assert (try decode_place(done.view_of()[..n], nc.guid, d.invocation)).is_err() }
+        for i in 0..done.len() {
+            let b = done.clone()
+            b[i] = b[i] ^ 0xff
+            let _ = try d.sync(Viewer.system(), "DC=corp,DC=example,DC=test", .Present("objectClass"), [], View {}, 10, SyncAsk { flags: -1, max_bytes: -5, cookie: b })
+        }
+    }
+}
