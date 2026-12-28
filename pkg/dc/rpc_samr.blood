@@ -389,27 +389,89 @@ pub fn open_password(key: [u8], auth: [u8], salt: [u8], cipher: [u8]) -> Option<
     crypt.cbc_decrypt(k, salt, cipher)
 }
 
-/// The password inside SAMPR_USER_PASSWORD_AES: a length, then UTF-16 text in a 512-byte buffer.
-priv fn sealed_password(key: [u8], mut r: ndr.Reader) -> str fails { ndr.Bad, Status } {
+/// The fixed part of SAMPR_ENCRYPTED_PASSWORD_AES. The sealed bytes follow later.
+priv struct SealedPassword {
+    auth: Vec<u8>
+    salt: Vec<u8>
+    len: u64
+}
+
+priv fn sealed_head(mut r: ndr.Reader) -> SealedPassword fails { ndr.Bad, Status } {
+    r.align(8)
     let auth = r.take(64)?
     let salt = r.take(16)?
     let len = r.u32()?.to_u64()
     if !r.pointer()? { fail Status { code: smb.INVALID_PARAMETER } }
     r.align(8)
+    // An iteration count that only password changes use.
     let _ = r.take(8)?
-    // Whether the password starts out expired.
-    let _ = r.byte()?
-    if r.count(1)? != len { fail Status { code: smb.INVALID_PARAMETER } }
-    let cipher = r.take(len)?
+    SealedPassword { auth, salt, len }
+}
+
+/// The password inside: a length, then UTF-16 text in a 512-byte buffer.
+priv fn sealed_body(key: [u8], h: SealedPassword, mut r: ndr.Reader) -> str fails { ndr.Bad, Status } {
+    if r.count(1)? != h.len { fail Status { code: smb.INVALID_PARAMETER } }
+    let cipher = r.take(h.len)?
     // Over TCP the session key is the whole Kerberos key. MS-SAMR speaks of 16 bytes, and Samba
     // uses all of them, so take either.
-    let short = open_password(key[..std.num.min(key.len(), 16)], auth, salt, cipher)
-    let opened = if short.is_some() || key.len() <= 16 { short } else { open_password(key, auth, salt, cipher) }
+    let short = open_password(key[..std.num.min(key.len(), 16)], h.auth, h.salt, cipher)
+    let opened = if short.is_some() || key.len() <= 16 { short } else { open_password(key, h.auth, h.salt, cipher) }
     let .Some(p) = opened else { fail Status { code: 0xc000_006a } }
     if p.len() < 2 { fail Status { code: 0xc000_006a } }
     let n = sec.le16(p, 0).to_u64()
     if n + 2 > p.len() || n % 2 != 0 { fail Status { code: 0xc000_006a } }
     ndr.from_utf16(p.slice(2, 2 + n))
+}
+
+/// The attributes that the text fields of SAMPR_USER_ALL_INFORMATION set, in order, with the bit of
+/// WhichFields that says a field is meant.
+priv const TEXT_FIELDS: [(str, u32); 10] = [
+    ("sAMAccountName", 0x1), ("displayName", 0x2), ("homeDirectory", 0x40), ("homeDrive", 0x80), ("scriptPath", 0x100), ("profilePath", 0x200),
+    ("description", 0x10), ("userWorkstations", 0x400), ("comment", 0x20), ("", 0),
+]
+
+/// SAMPR_USER_ALL_INFORMATION and a sealed password in one call, which is how Windows finishes
+/// creating a computer account.
+priv fn RpcSession.set_everything(mut s: RpcSession, mut c: Core, h: Handle, mut r: ndr.Reader) needs { Store, std.sys.Random } fails { ndr.Bad, Status } {
+    r.align(8)
+    let _ = r.take(48)?
+    let has: Vec<bool> = []
+    for _i in 0u64..10 { has.push(r.string_head()?) }
+    // Two password hashes, private data, and a descriptor: none of them may be set here.
+    for _i in 0u64..3 { if r.string_head()? { fail Status { code: smb.NOT_SUPPORTED } } }
+    let _ = r.u32()?
+    if r.pointer()? { fail Status { code: smb.NOT_SUPPORTED } }
+    let _ = r.u32()?
+    let group = r.u32()?
+    let control = r.u32()?
+    let which = r.u32()?
+    let _ = r.u16()?
+    let has_hours = r.pointer()?
+    r.align(4)
+    let _ = r.take(8)?
+    let _ = r.take(4)?
+    let head = sealed_head(mut r)?
+    let mods: Vec<dir.Mod> = []
+    for i in 0u64..10 {
+        let t = if has[i] { r.wide_string()? } else { "" }
+        let f = TEXT_FIELDS[i]
+        if f.1 == 0 || which & f.1 == 0 { continue }
+        mods.push(dir.Mod { kind: .Replace, attr: f.0, values: if t.is_empty() { [] } else { [dir.text_bytes(t)] } })
+    }
+    if has_hours {
+        let _ = r.take(12)?
+        let _ = r.take(21)?
+    }
+    if which & 0x8 != 0 { mods.push(dir.Mod { kind: .Replace, attr: "primaryGroupID", values: [dir.text_bytes("$group")] }) }
+    if which & 0x10_0000 != 0 { mods.push(dir.Mod { kind: .Replace, attr: "userAccountControl", values: [dir.text_bytes("${user_control(control)}")] }) }
+    // Either password bit means the sealed one.
+    if which & 0x300_0000 != 0 {
+        let password = sealed_body(s.key, head, mut r)?
+        // The password first, so that switching the account on finds one.
+        let rest = std.mem.replace(mut mods, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$password\"")] }])
+        mods.append_move(rest)
+    }
+    s.change(mut c, h.object, mods, dir.How { is_private: true, legacy: c.config.legacy })?
 }
 
 priv fn RpcSession.set_user(mut s: RpcSession, mut c: Core, mut r: ndr.Reader) needs { Store, std.sys.Random } fails { ndr.Bad, Stop, Status } {
@@ -424,10 +486,13 @@ priv fn RpcSession.set_user(mut s: RpcSession, mut c: Core, mut r: ndr.Reader) n
         }
         // A password sealed with AES, alone.
         31 => {
-            r.align(8)
-            let password = sealed_password(s.key, mut r)?
+            let head = sealed_head(mut r)?
+            // Whether the password starts out expired.
+            let _ = r.byte()?
+            let password = sealed_body(s.key, head, mut r)?
             s.change(mut c, h.object, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$password\"")] }], dir.How { is_private: true, legacy: c.config.legacy })?
         }
+        32 => s.set_everything(mut c, h, mut r)?
         // The older classes seal passwords with RC4 or DES.
         18 | 23 | 24 | 25 | 26 => fail Status { code: smb.NOT_SUPPORTED }
         _ => fail Status { code: smb.INVALID_INFO_CLASS }

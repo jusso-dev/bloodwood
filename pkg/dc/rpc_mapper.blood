@@ -2,11 +2,14 @@
 namespace dc
 
 /// The interfaces that can be reached over TCP, as GUID text and version.
-priv const TCP_INTERFACES: [(str, u16); 3] = [
+priv const TCP_INTERFACES: [(str, u16); 4] = [
+    ("e3514235-4b06-11d1-ab04-00c04fc2dcd2", 4),
     ("12345778-1234-abcd-ef00-0123456789ab", 0), ("12345778-1234-abcd-ef00-0123456789ac", 1), ("12345678-1234-abcd-ef00-01234567cffb", 1),
 ]
 
 priv const NOT_REGISTERED: u32 = 0x16c9_a0d6
+/// ept_s_cant_perform_op
+priv const NO_ROOM: u32 = 0x16c9_a0cd
 
 /// A protocol tower for an interface on this server's RPC port.
 priv fn tower(c: Core, interface: [u8], version: u16) -> Vec<u8> {
@@ -42,10 +45,13 @@ pub fn RpcSession.mapper(s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut
             r.align(4)
             let again = false
             for b in r.take(20)? { if b != 0 { again = true } }
+            let most = r.u32()?
+            if most < TCP_INTERFACES.len().to_u32() || most > 500 { fail Status { code: NO_ROOM } }
             for _i in 0u64..5 { w.u32(0) }
             let n: u32 = if again { 0 } else { TCP_INTERFACES.len().to_u32() }
             w.u32(n)
-            w.u32(n)
+            // The list says how much the client made room for. Windows checks that it is the same.
+            w.u32(most)
             w.u32(0)
             w.u32(n)
             if n == 0 { return NOT_REGISTERED }
@@ -78,11 +84,14 @@ pub fn RpcSession.mapper(s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut
                 let g = sec.Guid.from_bytes(t.view_of()[5..21]) catch { _ => fail Status { code: NOT_REGISTERED } }
                 for x in TCP_INTERFACES { if dir.guid_of(x.0) == g && x.1 == sec.le16(t, 21) { found = .Some((g, x.1)) } }
             }
+            r.align(4)
+            let _ = r.take(20)?
+            let most = r.u32()?
+            if most == 0 || most > 500 { fail Status { code: NO_ROOM } }
             for _i in 0u64..5 { w.u32(0) }
             let n: u32 = if found.is_some() { 1 } else { 0 }
             w.u32(n)
-            // A list with room for one tower.
-            w.u32(1)
+            w.u32(most)
             w.u32(0)
             w.u32(n)
             let .Some(f) = found else { return NOT_REGISTERED }

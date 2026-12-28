@@ -9,6 +9,8 @@ pub struct SecureChannel {
     /// The credential that the next authenticator builds on.
     pub credential: Vec<u8>
     pub flags: u32
+    /// What the client asked for. It checks this later, to notice if someone took options out.
+    pub asked: u32
 }
 
 priv const ZERO_IV: [u8; 16] = [0; 16]
@@ -158,7 +160,7 @@ test "the channel keeps step, seals, and refuses replays and changes" {
     let key = channel_key(crypt.nt_hash("Long-Machine-Pass"), [1, 2, 3, 4, 5, 6, 7, 8], [9, 9, 9, 9, 9, 9, 9, 9])
     assert key.len() == 16 && weak_challenge([0; 8]) && weak_challenge([7, 7, 7, 7, 7, 1, 2, 3]) && !weak_challenge([1, 2, 3, 4, 5, 6, 7, 8])
     let start = channel_encrypt(key, [1, 2, 3, 4, 5, 6, 7, 8])
-    let h = SecureChannel { account: 1, key: key.clone(), credential: start.clone(), flags: 0 }
+    let h = SecureChannel { account: 1, key: key.clone(), credential: start.clone(), flags: 0, asked: 0 }
     // What the client works out for itself.
     let moved = advance(start, 77)
     let proof = channel_encrypt(key, moved)

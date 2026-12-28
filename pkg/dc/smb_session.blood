@@ -232,8 +232,8 @@ priv fn SmbSession.negotiate_body(s: SmbSession, c: Core, dialect: u16, salt: Ve
     b.push_u16_le(dialect)
     b.push_u16_le(if dialect == 0x311 { 2 } else { 0 })
     b.push_bytes(server_guid(c))
-    // Large reads and writes, from dialect 2.1 on.
-    b.push_u32_le(if dialect >= 0x210 && dialect != 0x2ff { 4 } else { 0 })
+    // Referrals, and large reads and writes from dialect 2.1 on.
+    b.push_u32_le(if dialect >= 0x210 && dialect != 0x2ff { 5 } else { 1 })
     let most = if dialect >= 0x210 && dialect != 0x2ff { MAX_IO } else { 65536 }
     for _i in 0u64..3 { b.push_u32_le(most.to_u32()) }
     b.push_u64_le(dir.filetime(c.dit.now).to_u64())
@@ -649,7 +649,7 @@ priv fn SmbSession.ioctl(mut s: SmbSession, mut c: Core, m: Vec<u8>, l: Logon, c
     match code {
         // FSCTL_VALIDATE_NEGOTIATE_INFO: repeat what was negotiated, under a signature.
         0x14_0204 => {
-            data.push_u32_le(if s.dialect >= 0x210 { 4 } else { 0 })
+            data.push_u32_le(if s.dialect >= 0x210 { 5 } else { 1 })
             data.push_bytes(server_guid(c))
             data.push_u16_le(3)
             data.push_u16_le(s.dialect)
@@ -664,8 +664,13 @@ priv fn SmbSession.ioctl(mut s: SmbSession, mut c: Core, m: Vec<u8>, l: Logon, c
             s.opens[i].waiting = s.opens[i].waiting.slice(n, have)
             if n < have { status = smb.BUFFER_OVERFLOW }
         }
-        // There are no DFS namespaces.
-        0x6_0194 | 0x6_01b0 => return failed(smb.NOT_FOUND)
+        // FSCTL_DFS_GET_REFERRALS and its extended form
+        0x6_0194 | 0x6_01b0 => {
+            let .Some(ask) = read_referral(input, code == 0x6_01b0) else { return failed(smb.INVALID_PARAMETER) }
+            let .Some(answer) = c.dfs_referral(ask.0, ask.1) else { return failed(smb.NOT_FOUND) }
+            if answer.len() > most { return failed(smb.BUFFER_OVERFLOW) }
+            data = answer
+        }
         _ => return failed(smb.NOT_SUPPORTED)
     }
     let b: Vec<u8> = []

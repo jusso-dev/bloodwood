@@ -78,7 +78,7 @@ pub fn Shield.seal(mut s: Shield, data: [u8], pad: u8, random: [u8]) -> Option<(
 }
 
 /// Service classes whose tickets are good for RPC.
-priv const RPC_CLASSES: str = "host|rpcss|cifs|ldap|gc|netlogon"
+priv const RPC_CLASSES: str = "host|rpc|rpcss|cifs|ldap|gc|netlogon"
 
 /// Sign a client in from its first Kerberos token. Returns the token to send back.
 pub fn RpcSession.bind_kerberos(mut s: RpcSession, mut c: Core, t: rpc.Trailer) -> Option<Vec<u8>> needs { std.sys.Random } {

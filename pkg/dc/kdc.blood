@@ -27,7 +27,7 @@ pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, std.sys.Ra
             let sname = q.sname ?? krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", c.dit.realm()] }
             if e.code != krb.E_PREAUTH_REQUIRED {
                 let who = if q.cname is .Some(n) { n.text() } else { "?" }
-                c.log("Kerberos request from '$who' for '${sname.text()}' refused with error ${e.code}")
+                c.log("Kerberos request from '$who' for '${sname.text()}' refused with error ${e.code}${if e.text.is_empty() { "" } else { ": ${e.text}" }}")
             }
             krb.encode_error(krb.ErrorInfo { code: e.code, now: c.dit.now, realm: c.dit.realm(), sname, text: e.text.clone(), data: e.data.clone() })
         }
@@ -385,11 +385,20 @@ priv fn Core.grant(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, std
     c.reply_to(q, tgt, auth, body, ticket)?
 }
 
+/// RSA-MD5 (RFC 3961 section 6.1.3).
+priv const SUM_MD5: i32 = 7
+
 /// Check that a request was made by the holder of the ticket in it: the authenticator's checksum
 /// binds the request body to the ticket.
 priv fn check_request(q: krb.KdcRequest, key: crypt.Key, auth: krb.Authenticator) fails { Deny } {
     let .Some(sum) = auth.checksum else { fail deny(krb.E_INAPP_CKSUM) }
-    if (crypt.checksum_type(key.etype) ?? 0) != sum.kind { fail deny(krb.E_SUMTYPE_NOSUPP) }
+    // Windows sends a bare MD5 of the body. It sits inside the encrypted authenticator, so changing
+    // the body would take a second message with the same MD5, which nobody knows how to find.
+    if sum.kind == SUM_MD5 {
+        if !std.crypto.ct_eq(std.crypto.md5(q.body), sum.data) { fail deny(krb.E_MODIFIED) }
+        return
+    }
+    if (crypt.checksum_type(key.etype) ?? 0) != sum.kind { fail Deny { code: krb.E_SUMTYPE_NOSUPP, text: "Checksum type ${sum.kind} is not supported" } }
     crypt.verify_checksum(key, krb.U_TGS_REQ_CHECKSUM, q.body, sum.data) catch { _ => fail deny(krb.E_MODIFIED) }
 }
 

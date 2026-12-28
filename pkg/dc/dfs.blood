@@ -1,0 +1,111 @@
+/// Referrals (MS-DFSC): which server holds `\\domain\SYSVOL`. Windows reaches policies through the
+/// domain's name, and asks a domain controller to turn that into a server's name. There are no
+/// other DFS namespaces.
+namespace dc
+
+/// One name-list entry: a name, and what it expands to.
+priv struct NameList {
+    name: str
+    expands: Vec<str> = []
+}
+
+/// How long clients may remember an answer, in seconds.
+priv const REFERRAL_LIFE: u32 = 600
+
+priv fn wide(s: str) -> Vec<u8> {
+    let b = crypt.utf16le(s)
+    b.push_bytes([0, 0])
+    b
+}
+
+/// Entries that list names, in version 3 form. Offsets count from the start of their own entry.
+priv fn name_lists(list: Vec<NameList>) -> Vec<u8> {
+    let size: u64 = 34
+    let head: Vec<u8> = []
+    let texts: Vec<u8> = []
+    for i in 0..list.len() {
+        // From this entry to the end of the last one, then into the text.
+        let to_text = (list.len() - i) * size
+        head.push_u16_le(3)
+        head.push_u16_le(size.to_u16())
+        head.push_u16_le(0)
+        // This entry is a name list.
+        head.push_u16_le(2)
+        head.push_u32_le(REFERRAL_LIFE)
+        head.push_u16_le((to_text + texts.len()).to_u16())
+        texts.push_bytes(wide(list[i].name))
+        head.push_u16_le(list[i].expands.len().to_u16())
+        head.push_u16_le(if list[i].expands.is_empty() { 0 } else { (to_text + texts.len()).to_u16() })
+        for x in list[i].expands { texts.push_bytes(wide(x)) }
+        for _k in 0u64..16 { head.push(0) }
+    }
+    head.push_bytes(texts)
+    head
+}
+
+/// The answer to a referral request, or nothing when the path is not one of ours.
+pub fn Core.dfs_referral(c: Core, max_level: u16, path: str) -> Option<Vec<u8>> {
+    if max_level < 3 { return .None }
+    let parts: Vec<str> = []
+    for p in path.split("\\") { if !p.is_empty() { parts.push(p.clone()) } }
+    let out: Vec<u8> = []
+    if parts.is_empty() {
+        // Which domains are there?
+        let all: Vec<NameList> = [NameList { name: "\\${c.dit.netbios_name()}" }, NameList { name: "\\${c.dit.dns_domain()}" }]
+        for t in c.trusts() {
+            all.push(NameList { name: "\\${t.flat}" })
+            all.push(NameList { name: "\\${t.name}" })
+        }
+        out.push_u16_le(0)
+        out.push_u16_le(all.len().to_u16())
+        out.push_u32_le(0)
+        out.push_bytes(name_lists(all))
+        return .Some(out)
+    }
+    let first = dir.fold(parts[0])
+    if first != c.dit.dns_domain() && first != dir.fold(c.dit.netbios_name()) { return .None }
+    if parts.len() == 1 {
+        // Which controllers does this domain have?
+        out.push_u16_le(0)
+        out.push_u16_le(1)
+        out.push_u32_le(0)
+        out.push_bytes(name_lists([NameList { name: "\\${parts[0]}", expands: ["\\${c.host_name()}"] }]))
+        return .Some(out)
+    }
+    if !(dir.fold(parts[1]) is "sysvol" | "netlogon") { return .None }
+    let asked = "\\${parts[0]}\\${parts[1]}"
+    out.push_u16_le(crypt.utf16le(asked).len().to_u16())
+    out.push_u16_le(1)
+    // The target holds the files themselves.
+    out.push_u32_le(2)
+    out.push_u16_le(3)
+    out.push_u16_le(34)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u32_le(REFERRAL_LIFE)
+    let name = wide(asked)
+    out.push_u16_le(34)
+    out.push_u16_le(34)
+    out.push_u16_le((34 + name.len()).to_u16())
+    for _k in 0u64..16 { out.push(0) }
+    out.push_bytes(name)
+    out.push_bytes(wide("\\${c.host_name()}\\${parts[1]}"))
+    .Some(out)
+}
+
+/// Read a request in its plain or extended form.
+pub fn read_referral(input: Vec<u8>, extended: bool) -> Option<(u16, str)> {
+    if !extended {
+        if input.len() < 2 { return .None }
+        return .Some((sec.le16(input, 0), until_zero(ndr.from_utf16(input.slice(2, input.len())))))
+    }
+    if input.len() < 10 { return .None }
+    let n = sec.le16(input, 8).to_u64()
+    if n > input.len() - 10 { return .None }
+    .Some((sec.le16(input, 0), until_zero(ndr.from_utf16(input.slice(10, 10 + n)))))
+}
+
+priv fn until_zero(s: str) -> str {
+    let at = s.find("\0") ?? s.len()
+    s[..at].clone()
+}

@@ -37,10 +37,10 @@ if what == "endpoints":
         floors = e["tower"]["Floors"]
         seen.add(bin_to_string(floors[0]["InterfaceUUID"]).lower())
         assert epm.PrintStringBinding(floors).endswith(f"[{port}]"), epm.PrintStringBinding(floors)
-    assert len(seen) == 3 and "12345778-1234-abcd-ef00-0123456789ac" in seen, seen
+    assert len(seen) == 4 and "12345778-1234-abcd-ef00-0123456789ac" in seen, seen
     for uuid in (samr.MSRPC_UUID_SAMR, lsad.MSRPC_UUID_LSAD, nrpc.MSRPC_UUID_NRPC):
         assert epm.hept_map(dc, uuid, protocol="ncacn_ip_tcp", dce=d).endswith(f"[{port}]")
-    print(refused(lambda: epm.hept_map(dc, ("e3514235-4b06-11d1-ab04-00c04fc2dcd2", "4.0"), protocol="ncacn_ip_tcp", dce=d)))
+    print(refused(lambda: epm.hept_map(dc, ("367abb81-9844-35f1-ad32-98f038001003", "2.0"), protocol="ncacn_ip_tcp", dce=d)))
 else:
     # No sign-in at all.
     d = connect(samr.MSRPC_UUID_SAMR)

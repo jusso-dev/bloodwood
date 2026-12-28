@@ -10,10 +10,10 @@ pub struct Stop { code: u32 }
 pub struct Status { code: u32 }
 
 @derive(Copy, Eq, Show)
-pub enum Interface { Srvsvc, Wkssvc, Lsa, Samr, Netlogon, Mapper }
+pub enum Interface { Srvsvc, Wkssvc, Lsa, Samr, Netlogon, Mapper, Directory }
 
 @derive(Copy, Eq)
-pub enum HandleKind { Policy, Server, Domain, User, Group, Alias }
+pub enum HandleKind { Policy, Server, Domain, User, Group, Alias, Directory }
 
 /// An open context handle. A GUID that the client cannot guess names it.
 pub struct Handle {
@@ -60,6 +60,7 @@ priv fn interface_of(g: sec.Guid, version: u32) -> Option<Interface> {
         "12345778-1234-abcd-ef00-0123456789ab 0" => .Some(.Lsa)
         "12345778-1234-abcd-ef00-0123456789ac 1" => .Some(.Samr)
         "12345678-1234-abcd-ef00-01234567cffb 1" => .Some(.Netlogon)
+        "e3514235-4b06-11d1-ab04-00c04fc2dcd2 4" => .Some(.Directory)
         "e1af8308-5d1f-11c9-91a4-08002b14a0fa 3" => .Some(.Mapper)
         _ => .None
     }
@@ -217,6 +218,7 @@ priv fn blanks(i: Interface, op: u16) -> u64 {
         .Srvsvc => if op == 15 { 5 } else { 2 }
         .Wkssvc => 2
         .Mapper => 9
+        .Directory => match op { 0 => 6, 1 => 5, _ => 3 }
         .Netlogon => match op { 4 => 2, 26 => 4, 30 => 3, 20 | 27 | 28 | 34 => 1, 40 => 2, _ => 3 }
         .Lsa => match op { 0 | 6 | 44 => 5, 14 | 15 | 57 | 58 | 68 | 76 | 77 => 4, 13 | 50 => 3, 45 => 2, _ => 1 }
         .Samr => match op {
@@ -245,11 +247,18 @@ pub fn RpcSession.call(mut s: RpcSession, mut c: Core, i: Interface, op: u16, ar
             .Lsa => s.lsa(mut c, op, mut r, mut w)?
             .Samr => s.samr(mut c, op, mut r, mut w)?
             .Netlogon => s.netlogon(mut c, op, mut r, mut w)?
+            .Directory => s.directory(c, op, mut r, mut w)?
             .Mapper => s.mapper(c, op, mut r, mut w)?
         }
     } catch {
-        Stop { code } => fail Stop { code }
-        ndr.Bad { .. } => fail Stop { code: rpc.F_BAD_STUB }
+        Stop { code } => {
+            if code == rpc.F_OP_RANGE { c.log("RPC call $op of $i is not supported") }
+            fail Stop { code }
+        }
+        ndr.Bad { at } => {
+            c.log("RPC call $op of $i could not be read at byte $at")
+            fail Stop { code: rpc.F_BAD_STUB }
+        }
         Status { code } => {
             w = ndr.Writer.new()
             for _i in 0..blanks(i, op) { w.u32(0) }

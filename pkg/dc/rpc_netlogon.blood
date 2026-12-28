@@ -116,7 +116,7 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
             w.u32(flags & CHANNEL_FLAGS)
             w.u32(rid)
             if c.channels.len() > 20000 { c.channels.clear() }
-            c.channels.insert(computer, SecureChannel { account: id, key: k, credential, flags: flags & CHANNEL_FLAGS })
+            c.channels.insert(computer, SecureChannel { account: id, key: k, credential, flags: flags & CHANNEL_FLAGS, asked: flags })
             c.log("Secure channel opened for $account")
             0
         }
@@ -128,9 +128,9 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
             r.align(4)
             let _ = r.take(12)?
             let level = r.u32()?
-            if level != 1 { fail Status { code: smb.INVALID_PARAMETER } }
-            w.u32(1)
-            w.u32(h.flags)
+            if !(level is 1 | 2) { fail Status { code: smb.INVALID_PARAMETER } }
+            w.u32(level)
+            w.u32(if level == 1 { h.flags } else { h.asked })
             0
         }
         // NetrLogonGetDomainInfo
@@ -162,8 +162,8 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
             c.log("$account changed its password over its secure channel")
             0
         }
-        // Sign-in with NTLM, in its three forms, is not available.
-        2 | 39 | 45 => fail Status { code: 0xc000_0418 }
+        // NetrLogonSamLogon, NetrLogonSamLogonEx and NetrLogonSamLogonWithFlags
+        2 | 39 | 45 => s.pass_through(mut c, op, mut r, mut w)?
         // DsrGetDcName, DsrGetDcNameEx and DsrGetDcNameEx2
         20 | 27 | 34 => {
             let _ = r.optional_string()?
@@ -219,6 +219,60 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
         }
         _ => fail Stop { code: rpc.F_OP_RANGE }
     }
+}
+
+/// A member passes on a sign-in that its user made with NTLM. This server does not do NTLM, so the
+/// answer is always a refusal, but one that says which: an unknown user, or a blocked protocol.
+priv fn RpcSession.pass_through(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    let _ = r.optional_string()?
+    let computer = r.optional_string()?
+    if op == 39 {
+        // This form needs no authenticator, because the connection itself is protected.
+        if !(s.shield is .Some(.Channel(_))) { fail Stop { code: rpc.F_ACCESS_DENIED } }
+    } else {
+        if !r.pointer()? { fail Stop { code: rpc.F_ACCESS_DENIED } }
+        w.pointer(true)
+        let _ = s.authenticate(mut c, computer, mut r, mut w)?
+        if r.pointer()? { let _ = r.take(12)? }
+    }
+    let level = r.u16()?
+    let _ = r.u16()?
+    let status: u32 = 0xc000_0418
+    if r.pointer()? && level != 4 {
+        // NETLOGON_LOGON_IDENTITY_INFO opens every kind but the generic one.
+        let has_domain = r.string_head()?
+        let _ = r.u32()?
+        let _ = r.take(8)?
+        let has_user = r.string_head()?
+        let has_station = r.string_head()?
+        // Level 2 and 6 go on with a challenge and two responses, the others with two hashes.
+        if level is 2 | 6 {
+            let _ = r.take(8)?
+            let _ = r.string_head()?
+            let _ = r.string_head()?
+        } else {
+            let _ = r.take(32)?
+        }
+        if has_domain { let _ = r.wide_string()? }
+        let user = if has_user { r.wide_string()? } else { "" }
+        let _ = has_station
+        if user.is_empty() || c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes(user)).is_none() { status = 0xc000_0064 }
+    }
+    // The last arguments: which form of answer the client wants, then flags in the newer calls.
+    let end = r.d.len()
+    if end < 8 { fail ndr.Bad { at: end } }
+    let validation = if op == 2 { sec.le16(r.d, end - 2) } else {
+        let near = sec.le16(r.d, end - 6)
+        if near >= 2 && near <= 7 { near } else { sec.le16(r.d, end - 8) }
+    }
+    w.align(4)
+    w.u16(validation)
+    w.align(4)
+    w.pointer(false)
+    // This answer is final: there is nobody else to ask.
+    w.b.push(1)
+    if op != 2 { w.u32(0) }
+    status
 }
 
 /// NETLOGON_DOMAIN_INFO: the domain a computer belongs to and the domains it trusts.

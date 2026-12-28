@@ -244,7 +244,7 @@ test "no RPC message can stop the server" {
         let admin = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
         let some = c.dit.child_ids(c.dit.child_named(c.dit.heads.domain, "Users") ?? 0)
         let seed: u64 = 7
-        let interfaces: [Interface; 6] = [.Srvsvc, .Wkssvc, .Lsa, .Samr, .Netlogon, .Mapper]
+        let interfaces: [Interface; 7] = [.Srvsvc, .Wkssvc, .Lsa, .Samr, .Netlogon, .Mapper, .Directory]
         let answered: u64 = 0
         for round in 0u64..6000 {
             let s = RpcSession.new("samr", dir.Viewer.new(c.dit.token_for(admin), admin), [1u8; 16].to_vec())
@@ -255,8 +255,8 @@ test "no RPC message can stop the server" {
                 noise.push_u64_le(seed ^ (seed >> 29))
             }
             let g = sec.Guid { b: [9; 16] }
-            let kinds: [HandleKind; 6] = [.Policy, .Server, .Domain, .User, .Group, .Alias]
-            let kind = kinds[noise[0].to_u64() % 6]
+            let kinds: [HandleKind; 7] = [.Policy, .Server, .Domain, .User, .Group, .Alias, .Directory]
+            let kind = kinds[noise[0].to_u64() % 7]
             let object = if kind is .Domain { c.dit.heads.domain } else { some[noise[1].to_u64() % some.len()] }
             s.handles.push(Handle { guid: g, kind, object })
             // An open handle, then small numbers mixed with noise, so that calls get past their first checks.
@@ -266,8 +266,8 @@ test "no RPC message can stop the server" {
                 let x = sec.le32(noise, 4 + k * 3)
                 args.push_u32_le(match noise[3 + k] % 4 { 0 => x, 1 => x % 4, 2 => 1, _ => x % 40 })
             }
-            let i = interfaces[(round % 6)]
-            let op = (round / 6 % 80).to_u16()
+            let i = interfaces[(round % 7)]
+            let op = (round / 7 % 80).to_u16()
             if (try s.call(mut c, i, op, args)).is_ok() { answered += 1 }
         }
         // Most rounds must get far enough to be worth something.

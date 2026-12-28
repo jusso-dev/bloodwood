@@ -1,0 +1,156 @@
+/// The directory service's own RPC interface (MS-DRSR). Only binding and name lookups are here:
+/// replication with Windows servers is not.
+namespace dc
+
+// Name formats (MS-DRSR section 4.1.4.1.3).
+priv const F_DN: u32 = 1
+priv const F_NT4: u32 = 2
+priv const F_DISPLAY: u32 = 3
+priv const F_GUID: u32 = 6
+priv const F_CANONICAL: u32 = 7
+priv const F_UPN: u32 = 8
+priv const F_CANONICAL_EX: u32 = 9
+priv const F_SPN: u32 = 10
+priv const F_SID: u32 = 11
+
+// What became of one name.
+priv const N_OK: u32 = 0
+priv const N_NOT_FOUND: u32 = 2
+priv const N_NO_MAPPING: u32 = 4
+
+/// The same name with a line break before its last part.
+priv fn canonical_ex(name: str) -> str {
+    let parts = name.split("/")
+    if parts.len() < 2 { return name.clone() }
+    "${std.text.join(parts.slice(0, parts.len() - 1), "/")}\n${parts[parts.len() - 1]}"
+}
+
+/// The object a name stands for.
+priv fn Core.named_object(c: Core, format: u32, name: str) -> Option<u64> {
+    let d = c.dit
+    match format {
+        F_DN => if name.contains("=") { (try d.resolve(name)).ok() } else { .None }
+        F_NT4 => {
+            let at = name.find("\\") ?? 0
+            if at == 0 { return .None }
+            // A domain and nothing after it means the domain.
+            if at + 1 == name.len() { return if dir.fold(name[..at].clone()) == dir.fold(d.netbios_name()) { .Some(d.heads.domain) } else { .None } }
+            d.find_account(name)
+        }
+        F_GUID => {
+            let g = sec.Guid.parse(name) catch { _ => return .None }
+            d.by_guid(g)
+        }
+        F_UPN => if name.contains("@") { d.find_account(name) } else { .None }
+        F_SPN => d.lookup_one(dir.A_SERVICE_PRINCIPAL_NAME, dir.text_bytes(name))
+        F_SID => {
+            let s = sec.Sid.parse(name) catch { _ => return .None }
+            d.by_sid(s)
+        }
+        F_CANONICAL | F_CANONICAL_EX => {
+            let parts = name.replace("\n", "/").split("/")
+            if dir.fold(parts[0]) != d.dns_domain() { return .None }
+            let at = d.heads.domain
+            for p in parts.slice(1, parts.len()) {
+                if p.is_empty() { continue }
+                let .Some(next) = d.child_named(at, p) else { return .None }
+                at = next
+            }
+            .Some(at)
+        }
+        _ => .None
+    }
+}
+
+/// Look one name up and give it back in another format: a status, the domain and the name.
+pub fn RpcSession.crack_name(mut s: RpcSession, c: Core, offered: u32, desired: u32, name: str) -> (u32, str, str) {
+    let id: u64 = 0
+    // Format 0 means "whatever it looks like".
+    for f in [F_DN, F_NT4, F_UPN, F_CANONICAL, F_GUID, F_SPN, F_SID, F_CANONICAL_EX] {
+        if offered != 0 && offered != f { continue }
+        if c.named_object(f, name) is .Some(x) { id = x; break }
+    }
+    let missing: (u32, str, str) = (N_NOT_FOUND, "", "")
+    let .Some(o) = c.dit.get(id) else { return missing }
+    if o.is_deleted() || !s.viewer.can_see(c.dit, o) { return missing }
+    let is_domain = id == c.dit.heads.domain
+    let out = match desired {
+        F_DN => c.dit.dn(id)
+        F_NT4 => if is_domain { "${c.dit.netbios_name()}\\" } else {
+            let sam = s.text(c, o, dir.A_SAM_ACCOUNT_NAME)
+            if sam.is_empty() { "" } else { "${c.dit.netbios_name()}\\$sam" }
+        }
+        F_DISPLAY => s.text(c, o, dir.A_DISPLAY_NAME)
+        F_GUID => "{${o.guid.text()}}"
+        F_CANONICAL => c.dit.canonical(id)
+        F_CANONICAL_EX => canonical_ex(c.dit.canonical(id))
+        F_UPN => s.text(c, o, dir.A_USER_PRINCIPAL_NAME)
+        F_SPN => s.text(c, o, dir.A_SERVICE_PRINCIPAL_NAME)
+        F_SID => if o.sid() is .Some(sid) { sid.text() } else { "" }
+        _ => ""
+    }
+    if out.is_empty() { (N_NO_MAPPING, c.dit.dns_domain(), "") } else { (N_OK, c.dit.dns_domain(), out) }
+}
+
+pub fn RpcSession.directory(mut s: RpcSession, c: Core, op: u16, mut r: ndr.Reader, mut w: ndr.Writer) -> u32 needs { std.sys.Random } fails { ndr.Bad, Stop, Status } {
+    match op {
+        // IDL_DRSBind
+        0 => {
+            // DRS_EXTENSIONS_INT: what this server can do, its site, process and epoch.
+            let e: Vec<u8> = []
+            // Base, and strong encryption.
+            e.push_u32_le(0x8001)
+            let site: sec.Guid = sec.Guid { b: [0; 16] }
+            if c.dit.child_named(c.dit.heads.config, "Sites") is .Some(sites) {
+                if c.dit.child_named(sites, c.site()) is .Some(x) { if c.dit.get(x) is .Some(o) { site = o.guid } }
+            }
+            e.push_bytes(site.b)
+            e.push_u32_le(0)
+            e.push_u32_le(0)
+            w.pointer(true)
+            w.u32(e.len().to_u32())
+            w.u32(e.len().to_u32())
+            w.b.push_bytes(e)
+            w.align(4)
+            s.open(mut w, .Directory, 0)?
+            0
+        }
+        // IDL_DRSUnbind
+        1 => {
+            s.close_handle(mut r, mut w)?
+            0
+        }
+        // IDL_DRSCrackNames
+        12 => {
+            let _ = s.handle_of(mut r, .Directory)?
+            if r.u32()? != 1 || r.u32()? != 1 { fail Status { code: 87 } }
+            // Code page, locale and flags.
+            let _ = r.take(12)?
+            let offered = r.u32()?
+            let desired = r.u32()?
+            let n = r.u32()?.to_u64()
+            if !r.pointer()? || n == 0 || n > 10000 || r.count(4)? != n { fail Status { code: 87 } }
+            let has: Vec<bool> = []
+            for _i in 0..n { has.push(r.pointer()?) }
+            let rows: Vec<(u32, str, str)> = []
+            for h in has { rows.push(if h { s.crack_name(c, offered, desired, r.wide_string()?) } else { (N_NOT_FOUND, "", "") }) }
+            w.u32(1)
+            w.u32(1)
+            w.pointer(true)
+            w.u32(rows.len().to_u32())
+            w.pointer(true)
+            w.u32(rows.len().to_u32())
+            for x in rows {
+                w.u32(x.0)
+                w.pointer(!x.1.is_empty())
+                w.pointer(!x.2.is_empty())
+            }
+            for x in rows {
+                if !x.1.is_empty() { w.wide_string(x.1) }
+                if !x.2.is_empty() { w.wide_string(x.2) }
+            }
+            0
+        }
+        _ => fail Stop { code: rpc.F_OP_RANGE }
+    }
+}
