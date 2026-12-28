@@ -25,7 +25,14 @@ pub struct Conn {
     /// Close once everything is sent.
     closing: bool = false
     last_ns: u64
-    writable: bool = false
+    /// What arrived and how much of it has been handled. `more` means that TLS holds further data that
+    /// no event will announce, and `ended` that the other side has finished sending.
+    inbox: std.bytes.Bytes
+    read: u64 = 0
+    more: bool = false
+    ended: bool = false
+    /// What the event queue watches this connection for.
+    watched: Watched = .Reads
     /// For a connection this server opened: which partner, and how far it has got.
     /// DNS questions from this connection that another server has to answer.
     questions: Vec<Vec<u8>> = []
@@ -39,6 +46,9 @@ pub struct Conn {
     /// This connection only tells the partner that there are changes.
     nudge: bool = false
 }
+
+@derive(Copy, Eq)
+pub enum Watched { Nothing, Reads, Writes, Both }
 
 @derive(Copy, Eq)
 pub enum Step { Connecting, SigningIn, Telling, AskingRids, Pulling, Copying, TakingRole, Done }
@@ -85,7 +95,16 @@ pub struct Loop {
     /// How many times each slot has been used, so a stale event cannot reach a new connection.
     ages: Vec<u64>
     address: [u8; 4]
-    data: std.bytes.Bytes
+    /// Connections with work left from their last turn, by slot and age.
+    again: Vec<(u64, u64)> = []
+    /// Connections and forwarded questions to hold at most. Both go down when the system runs out of
+    /// descriptors, so that some are left for files and other servers.
+    max_conns: u64
+    max_asks: u64
+    /// Seconds on a clock that nobody can set, and when upkeep is next due by it.
+    pub tick: i64 = 0
+    protect_at: i64 = 0
+    collect_at: i64 = 0
     pulls: Vec<Pull>
     home: str
     machine_password: str
@@ -105,10 +124,17 @@ pub struct Loop {
 }
 
 priv const MAX_CONNS: u64 = 4000
+/// A client with this much still to read has to wait with its next requests.
+priv const ENOUGH: u64 = 1048576
+/// How much to read from one connection at a time, and how long to work for it.
+priv const TURN: u64 = 1048576
+priv const TURN_NS: u64 = 10_000_000
 /// Far more than any answer, a full copy of a large directory included.
 priv const MAX_UNSENT: u64 = 268435456
 /// Idle seconds allowed (MaxConnIdleTime).
 priv const IDLE_NS: u64 = 900_000_000_000
+/// The same before anyone has signed in (InitRecvTimeout).
+priv const STRANGER_NS: u64 = 120_000_000_000
 pub const SHAKE_NS: u64 = 15_000_000_000
 
 // Token layout: listeners, signals, datagram sockets, then connections with their slot's age.
@@ -164,7 +190,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     let ip = std.sys.Ipv4Addr.parse(s.listen) catch { _ => fail failure("listen must be an IPv4 address") }
     let local_path = "$home/ldapi"
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
-    let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), data: std.bytes.Bytes.with_capacity(65536),
+    let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), max_conns: MAX_CONNS, max_asks: 256,
         pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), interval: s.replicate_seconds }
     if (try l.open(mut poller, s, local_path)) is .Err(why) {
         l.close(mut poller)
@@ -186,10 +212,15 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     }
     let events: Vec<std.sys.PollEvent> = []
     let next_chore: i64 = 0
+    let marked = false
+    l.tick = (std.sys.Clock.now() / 1_000_000_000).to_i64()
+    l.protect_at = l.tick + 300
+    l.collect_at = l.tick + 600
     while !((try std.sys.Signals.try_recv(signals)).ok() is .Some(.Some(_))) {
         events.clear()
-        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(1_000_000_000)) catch { _ => 0 }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(if l.again.is_empty() { 1_000_000_000 } else { 0 })) catch { _ => 0 }
         l.core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
+        l.tick = (std.sys.Clock.now() / 1_000_000_000).to_i64()
         for e in events {
             let raw = e.token.raw
             if raw < T_SIGNAL {
@@ -204,6 +235,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
                 if slot < l.conns.len() && l.ages[slot] & 0xffff_ffff == age { l.drive(mut poller, server, slot) }
             }
         }
+        for a in std.mem.replace(mut l.again, []) { if l.ages[a.0] == a.1 { l.drive(mut poller, server, a.0) } }
         l.tend_asks(mut poller)
         for a in std.mem.replace(mut l.answers, []) {
             if a.0 >= l.conns.len() || l.ages[a.0] != a.1 { continue }
@@ -222,10 +254,10 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
             l.put_conn(mut poller, a.0, move c)
             l.drive(mut poller, server, a.0)
         }
-        if l.core.dit.now >= next_chore {
+        if l.tick >= next_chore {
             l.sweep(mut poller)
             l.chores()
-            next_chore = l.core.dit.now + 60
+            next_chore = l.tick + 60
         }
         // A role holder's upkeep starts when it is sure of its roles, not only when something changes.
         if l.core.dit.usn != l.policies_at || l.unsure != l.core.dit.settling {
@@ -238,6 +270,10 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
         if l.core.dit.changed.len() > 0 { l.tell_watchers(mut poller, server) }
         l.settle()
         l.adopt_partners()
+        if l.core.dit.files_whole && !marked {
+            mark_files_whole(home)
+            marked = true
+        }
         l.pass_news(mut poller)
         l.start_pulls(mut poller)
         for line in l.core.events { std.sys.Stdio.eprintln(line) }
@@ -296,10 +332,16 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
     let kind = l.listeners[index].kind
     for _i in 0u64..64 {
         let got = if kind is .Local { try std.sys.Unix.accept(l.listeners[index].fd) } else { try std.sys.Net.accept_nonblocking(l.listeners[index].fd) }
-        let .Ok(fd) = got else { return }
-        if l.conns.len() >= MAX_CONNS && !l.conns.any({ c => c.is_none() }) {
+        let fd: std.os.Fd = match move got {
+            .Ok(x) => x
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { l.run_short(mut poller) }
+                return
+            }
+        }
+        if l.open_conns() >= l.max_conns && !l.make_room(mut poller) {
             std.sys.Net.close_quiet(move fd)
-            return
+            continue
         }
         let _ = try std.sys.Net.set_nonblocking(fd, true)
         let slot = l.free_slot()
@@ -317,7 +359,7 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
         let smb: Option<dc.SmbSession> = if kind is .Smb { .Some(dc.SmbSession.new()) } else { .None }
         let rpc: Option<dc.RpcSession> = if kind is .Rpc { .Some(dc.RpcSession.over_tcp(l.core)) } else { .None }
         let web: Option<dc.WebSession> = if kind is .Web { .Some(dc.WebSession.new(l.core)) } else { .None }
-        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, web, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
+        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, web, tx: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
     }
 }
 
@@ -361,9 +403,15 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
         if alive && c.wire.stream.is_some() { if c.session is .Some(s) { let x = s.clone(); x.secured(l.core); c.session = .Some(x) } }
     }
     if alive && c.wire.shake.is_none() {
-        l.data.clear()
-        let open = c.receive(mut l.data)
-        if l.data.len() > 0 && !c.closing { l.process(mut c) }
+        // Whoever does not read the answers has to wait with the next questions.
+        if c.unsent() <= ENOUGH && !c.closing {
+            if c.read >= c.inbox.len() && !c.ended {
+                c.inbox.clear()
+                c.read = 0
+                c.ended = !c.receive()
+            }
+            l.process(mut c)
+        }
         // The time that work here took is not silence.
         c.last_ns = std.sys.Clock.now()
         for q in std.mem.replace(mut c.questions, []) {
@@ -371,15 +419,21 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
         }
         // This connection's slot looks free until it is put back, so connecting has to wait.
         if c.role_wanted() is .Some(r) { l.wanted.push((slot, l.ages[slot], r, false)) }
-        if !open { c.closing = true }
+        let busy = c.has_work()
+        if c.ended && !busy && !c.awaits_role() { c.closing = true }
         alive = c.send()
-        // Whoever asks and does not read must not fill the memory.
-        if c.tx.len() - c.sent > MAX_UNSENT { alive = false }
+        if c.unsent() > MAX_UNSENT { alive = false }
+        if alive && busy && !c.closing && c.unsent() <= ENOUGH { l.again.push((slot, l.ages[slot])) }
         let done = c.sent >= c.tx.len()
         if alive && done && c.closing { alive = false }
         if alive && done {
             let wants = if c.session is .Some(s) { s.start_tls } else { false }
-            if wants { alive = start_tls(mut c.wire, server) }
+            if wants {
+                // What a client sent before TLS starts does not count after it.
+                c.inbox.clear()
+                c.read = 0
+                alive = start_tls(mut c.wire, server)
+            }
         }
     }
     if !alive {
@@ -387,11 +441,15 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
         c.close(mut poller)
         return
     }
-    let pending = c.sent < c.tx.len() || c.wire.wants_write()
-    if pending != c.writable {
-        c.writable = pending
-        let want = std.sys.Interest.of(.Readable)
-        if pending { want = want.with(.Writable) }
+    let writes = c.unsent() > 0 || c.wire.wants_write()
+    // Data that nobody is going to read yet would raise the same event for ever.
+    let reads = c.unsent() <= ENOUGH && !c.ended && !c.awaits_role()
+    let now: Watched = if reads { if writes { .Both } else { .Reads } } else if writes { .Writes } else { .Nothing }
+    if now != c.watched {
+        c.watched = now
+        let want = std.sys.Interest.empty()
+        if reads { want = want.with(.Readable) }
+        if writes { want = want.with(.Writable) }
         let _ = c.wire.watch(mut poller, conn_token(slot, l.ages[slot]), want)
     }
     l.put_conn(mut poller, slot, move c)
@@ -423,11 +481,39 @@ priv fn Conn.shake(mut c: Conn) -> bool needs { std.sys.Net } {
     }
 }
 
-/// Read what has arrived. Returns false once the other side has closed.
-priv fn Conn.receive(mut c: Conn, mut into: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+/// Bytes that the client has not taken yet.
+priv fn Conn.unsent(c: Conn) -> u64 { c.tx.len() - c.sent }
+
+/// Whether the client waits for a role, and its later requests with it.
+priv fn Conn.awaits_role(c: Conn) -> bool {
+    if c.session is .Some(s) { return s.wish.is_some() }
+    if c.web is .Some(s) { return s.wish.is_some() }
+    false
+}
+
+/// Whether there is something to do that no event will announce.
+priv fn Conn.has_work(c: Conn) -> bool {
+    if c.awaits_role() { return false }
+    let queued = if c.session is .Some(s) { s.paused } else { false }
+    queued || c.read < c.inbox.len() || (c.more && !c.ended)
+}
+
+/// Whether anyone has signed in here, or needs no sign-in.
+priv fn Conn.is_known(c: Conn) -> bool {
+    if c.kind is .Local | .Partner { return true }
+    if c.session is .Some(s) { return s.signed_in() }
+    if c.smb is .Some(s) { return s.signed_in() }
+    if c.rpc is .Some(s) { return s.shield.is_some() }
+    if c.web is .Some(s) { return s.signed_in() }
+    false
+}
+
+/// Read what has arrived, up to one turn's worth. Returns false once the other side has closed.
+priv fn Conn.receive(mut c: Conn) -> bool needs { std.sys.Net } {
+    c.more = false
     if c.wire.fd is .Some(fd) {
-        for _i in 0u64..16 {
-            match (try std.sys.Net.recv_upto(fd, mut into, 65536)) {
+        while c.inbox.len() < TURN {
+            match (try std.sys.Net.recv_upto(fd, mut c.inbox, 65536)) {
                 .Ok(0) => return false
                 .Ok(_) => {}
                 .Err(e) => return e.kind is .WouldBlock
@@ -437,9 +523,15 @@ priv fn Conn.receive(mut c: Conn, mut into: std.bytes.Bytes) -> bool needs { std
     }
     let .Some(first) = std.mem.replace(mut c.wire.stream, .None) else { return false }
     let s = first
-    // TLS can hold decrypted records that no poll event will announce, so read until it is dry.
+    // TLS can hold decrypted records that no poll event will announce, so read until it is dry or the
+    // turn is over.
     loop {
-        let r = s.read(mut into)
+        if c.inbox.len() >= TURN {
+            c.more = true
+            put_stream(mut c.wire.stream, move s)
+            return true
+        }
+        let r = s.read(mut c.inbox)
         let (next, flow) = move r
         s = next
         match flow {
@@ -562,17 +654,22 @@ priv fn Conn.role_settled(mut c: Conn, mut core: dc.Core, problem: Option<dir.Fa
     c.tx.push_bytes(out)
 }
 
-/// Hand new bytes to the service this connection belongs to.
+/// Hand what has arrived to the service this connection belongs to, until its turn is over. The rest
+/// waits for the next turn, so that nobody can keep the others from theirs.
 priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random, std.sys.Clock } {
-    let from: u64 = 0
-    while from < l.data.len() && !c.closing {
-        let to = std.num.min(from + PIECE, l.data.len())
-        let piece = l.data.view_range(from, to).to_vec()
+    let until = std.sys.Clock.now() + TURN_NS
+    while !c.closing && !c.awaits_role() && c.unsent() <= ENOUGH {
+        let piece: Vec<u8> = []
+        let queued = if c.session is .Some(s) { s.paused } else { false }
+        if !queued {
+            if c.read >= c.inbox.len() { return }
+            let to = std.num.min(c.read + PIECE, c.inbox.len())
+            piece = c.inbox.view_range(c.read, to).to_vec()
+            c.read = to
+        }
         l.process_piece(mut c, piece)
-        from = to
-        if c.tx.len() - c.sent > MAX_UNSENT { c.closing = true }
-        // What a client sent before TLS starts does not count after it.
         if c.session is .Some(s) { if s.start_tls { return } }
+        if std.sys.Clock.now() >= until { return }
     }
 }
 
@@ -670,25 +767,64 @@ priv fn Conn.is_waiting(c: Conn) -> bool { if c.web is .Some(w) { !w.signed_in()
 priv fn Loop.sweep(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = std.sys.Clock.now()
     for i in 0..l.conns.len() {
-        let limit = if l.conns[i] is .Some(c) { if c.wire.shake.is_some() || c.kind is .Partner || c.is_waiting() { SHAKE_NS } else { IDLE_NS } } else { continue }
+        // Other servers have limits of their own, in `tend_partners`.
+        let limit = if l.conns[i] is .Some(c) { if c.kind is .Partner { continue } else if c.wire.shake.is_some() || c.is_waiting() { SHAKE_NS } else if c.is_known() { IDLE_NS } else { STRANGER_NS } } else { continue }
         let old = if l.conns[i] is .Some(c) { now - c.last_ns > limit } else { false }
         if !old { continue }
-        if std.mem.replace(mut l.conns[i], .None) is .Some(c) {
-            if c.kind is .Partner { l.pull_ended(c) }
-            c.close(mut poller)
+        if std.mem.replace(mut l.conns[i], .None) is .Some(c) { c.close(mut poller) }
+    }
+}
+
+priv fn Loop.open_conns(l: Loop) -> u64 {
+    let n: u64 = 0
+    for c in l.conns { if c.is_some() { n += 1 } }
+    n
+}
+
+/// The system gives no more descriptors. Hold fewer connections from now on, a quarter fewer than now.
+priv fn Loop.run_short(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let open = l.open_conns()
+    // A few connections cannot have used them up, so this is some passing trouble with one client.
+    if open < 32 { return }
+    let most = std.num.max(open - open / 4, 32)
+    if most < l.max_conns {
+        l.max_conns = most
+        l.max_asks = std.num.max(open / 8, 4)
+        l.core.log("out of file descriptors, so no more than $most connections from now on. Raise the limit on open files for more")
+    }
+    let freed = false
+    for _i in 0..open / 4 { if l.make_room(mut poller) { freed = true } else { break } }
+    // The waiting client raises the same event again at once.
+    if !freed { std.sys.Clock.sleep(std.time.millis(20)) }
+}
+
+/// Close the connection that has been silent longest among those where nobody has signed in, so that
+/// strangers cannot keep everyone else out. Returns false when there is none to spare.
+priv fn Loop.make_room(mut l: Loop, mut poller: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let at: Option<u64> = .None
+    let oldest = std.sys.Clock.now() - std.num.min(std.sys.Clock.now(), 2_000_000_000)
+    for i in 0..l.conns.len() {
+        if l.conns[i] is .Some(c) {
+            if c.is_known() || c.last_ns >= oldest { continue }
+            oldest = c.last_ns
+            at = .Some(i)
         }
     }
+    let .Some(i) = at else { return false }
+    if std.mem.replace(mut l.conns[i], .None) is .Some(c) { c.close(mut poller) }
+    true
 }
 
 /// Regular upkeep: protect privileged accounts hourly and remove old tombstones twice a day.
 priv fn Loop.chores(mut l: Loop) needs { dc.Store, dc.Files, std.sys.Random } {
-    let minute = l.core.dit.now / 60
-    if minute % 60 == 0 {
+    if l.tick >= l.protect_at {
+        l.protect_at = l.tick + 3600
         l.core.dit.begin()
         let ok = (try l.core.dit.protect_admins()).is_ok()
         let _ = try l.core.finish(ok)
     }
-    if minute % 720 == 0 {
+    if l.tick >= l.collect_at {
+        l.collect_at = l.tick + 43200
         l.core.dit.begin()
         let ok = (try l.core.dit.collect_garbage()).is_ok()
         let _ = try l.core.finish(ok)

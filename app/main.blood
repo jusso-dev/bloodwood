@@ -76,6 +76,29 @@ priv fn new_machine_password(home: str) -> str needs { std.sys.Fs, std.sys.Rando
     text
 }
 
+/// What was in a folder before a new server was made there, if there was one.
+priv struct Before {
+    exists: bool
+    names: Vec<str>
+}
+
+priv fn look(home: str) -> Before needs { std.sys.Fs } {
+    Before { exists: std.sys.Fs.exists(home) ?? false, names: (std.sys.Fs.list(home) ?? []).map({ e => e.name.clone() }) }
+}
+
+/// Leave nothing behind when making a server fails, so that the next try starts afresh. Whatever
+/// was there before stays.
+priv fn Before.restore(b: Before, home: str) needs { std.sys.Fs } {
+    if !b.exists {
+        let _ = try std.sys.Fs.remove_tree(home)
+        return
+    }
+    for e in std.sys.Fs.list(home) ?? [] {
+        if b.names.contains(e.name) { continue }
+        if e.kind is .Dir { let _ = try std.sys.Fs.remove_tree("$home/${e.name}") } else { let _ = try std.sys.Fs.remove("$home/${e.name}") }
+    }
+}
+
 priv fn make_home(home: str) needs { std.sys.Fs } fails { Failure } {
     if std.sys.Fs.exists("$home/db") ?? false { fail failure("$home already has a database") }
     if !(std.sys.Fs.exists(home) ?? false) { std.sys.Fs.create_dir_mode(home, 0o700) catch { _ => fail failure("Cannot make $home") } }
@@ -88,9 +111,9 @@ priv fn write_settings(home: str, text: str) needs { std.sys.Fs } fails { Failur
 
 /// Save a directory that was just made, as one batch.
 priv fn save_new(home: str, mut core: dc.Core) needs { std.sys.Fs, std.sys.Random } fails { Failure } {
-    let shared = std.sync.Shared.new_mutex<kv.KvDb>(open_db(home)?)
+    let shared = std.sync.Shared.new_mutex<Disk>(Disk { path: "$home/db", db: .Some(open_db(home)?), meta: [] })
     let saved = provide { DiskStore(shared) } { try core.finish(true) }
-    std.sync.Shared.release_mutex_with(move shared) { move db => db.close_quiet() }
+    std.sync.Shared.release_mutex_with(move shared) { move d => d.close() }
     if saved is .Err(f) { fail failure(f.text) }
 }
 
@@ -194,13 +217,17 @@ priv fn run(home: str)
     let partners = load_partners(home)?
     let db = open_db(home)?
     let loaded = try load(mut db, move key)
-    let shared = std.sync.Shared.new_mutex<kv.KvDb>(move db)
+    let meta = db.get(dir.META_KEY) ?? .None
+    let shared = std.sync.Shared.new_mutex<Disk>(Disk { path: "$home/db", db: .Some(db), meta: meta ?? [] })
     let outcome: Result<(), Failure> = match loaded {
         .Err(f) => .Err(f.clone())
         .Ok(d) => try {
             let core = dc.Core.new(d.clone(), s.config())
             core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
             core.dit.settling = core.other_servers().0.len() > 0
+            // The holder of the PDC emulator role has every file there is, by definition.
+            if core.dit.has_role(.Pdc) { mark_files_whole(home) }
+            core.dit.files_whole = std.sys.Fs.exists("$home/$WHOLE") ?? false
             let server = load_tls(home, core.host_name())?
             defer server.close()
             let watcher = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
@@ -208,7 +235,7 @@ priv fn run(home: str)
             provide { DiskStore(shared), SysvolFiles("$home/sysvol") } { serve(move core, s, server, home, machine, partners, watcher)? }
         }
     }
-    std.sync.Shared.release_mutex_with(move shared) { move db => db.close_quiet() }
+    std.sync.Shared.release_mutex_with(move shared) { move d => d.close() }
     if outcome is .Err(f) { fail f }
 }
 
@@ -224,9 +251,21 @@ pub fn main() -> u8
             return 0
         }
         match noun {
-            "init" => init(a, home)?
+            "init" => {
+                let before = look(home)
+                if (try init(a, home)) is .Err(f) {
+                    before.restore(home)
+                    fail f.clone()
+                }
+            }
             "serve" => run(home)?
-            "join" => join(a, home)?
+            "join" => {
+                let before = look(home)
+                if (try join(a, home)) is .Err(f) {
+                    before.restore(home)
+                    fail f.clone()
+                }
+            }
             _ => {
                 let c = Client.connect(home)?
                 let r = try admin(mut c, a)

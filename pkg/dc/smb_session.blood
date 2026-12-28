@@ -17,7 +17,8 @@ pub struct FileInfo {
 /// The files behind SYSVOL. Paths use forward slashes and never contain `..`.
 pub service Files {
     fn stat(path: str) -> Option<FileInfo>;
-    fn list(path: str) -> Vec<FileInfo>;
+    /// What is in a folder, or nothing when any of it cannot be looked at.
+    fn list(path: str) -> Option<Vec<FileInfo>>;
     fn read(path: str, offset: u64, len: u64) -> Option<Vec<u8>>;
     // Each of these returns whether it worked.
     fn make(path: str, is_dir: bool) -> bool;
@@ -92,6 +93,9 @@ pub struct SmbSession {
 }
 
 pub fn SmbSession.new() -> SmbSession { SmbSession {} }
+
+/// Whether someone has signed in.
+pub fn SmbSession.signed_in(s: SmbSession) -> bool { s.logons.len() > 0 }
 
 priv const MAX_IO: u64 = 1048576
 priv const MAX_WAITING: u64 = 8388608
@@ -662,7 +666,7 @@ priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: L
         13 | 64 => {
             if d.is_empty() { return failed(smb.INVALID_PARAMETER) }
             let doomed = d[0] & 1 != 0
-            if doomed && s.opens[i].info.is_dir && Files.list(s.opens[i].path).len() > 0 { return failed(0xc000_0101) }
+            if doomed && s.opens[i].info.is_dir && (Files.list(s.opens[i].path) ?? [s.opens[i].info.clone()]).len() > 0 { return failed(0xc000_0101) }
             s.opens[i].delete_on_close = doomed
             done
         }
@@ -763,7 +767,8 @@ priv fn SmbSession.query_directory(mut s: SmbSession, m: Vec<u8>, i: u64) -> Rep
         if pattern.is_empty() { pattern = "*" }
         let me = s.opens[i].info.clone()
         let all: Vec<FileInfo> = [FileInfo { name: ".", ..me.clone() }, FileInfo { name: "..", ..me }]
-        all.append_move(Files.list(s.opens[i].path))
+        let .Some(found) = Files.list(s.opens[i].path) else { return failed(smb.ACCESS_DENIED) }
+        all.append_move(found)
         all.retain({ f => wildcard(pattern, f.name) })
         s.opens[i].listing = .Some(all)
         first = true

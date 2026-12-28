@@ -33,6 +33,9 @@ pub struct Session {
     priv input: Vec<u8> = []
     /// Messages after the security layer is removed.
     priv plain: Vec<u8> = []
+    /// There may be more whole requests in `plain`. The caller comes back for them with no new data, so
+    /// that a long queue does not keep other clients waiting.
+    pub paused: bool = false
     /// How much of `plain` is dealt with already.
     priv used: u64 = 0
     priv sasl: Sasl = .Idle
@@ -58,6 +61,8 @@ pub fn Session.new(c: Core, channel: Channel, global: bool) -> Session {
 /// Largest message before and after sign-in.
 priv const MAX_FIRST: u64 = 262144
 priv const MAX_MESSAGE: u64 = 10485760
+/// Requests handled before the caller looks at the time.
+priv const BATCH: u64 = 16
 /// Answers that one batch of requests may build up. A full copy of a large directory fits.
 priv const MAX_ANSWERS: u64 = 268435456
 
@@ -72,8 +77,14 @@ priv fn Session.trim(mut s: Session) {
 /// Handle bytes from the client. Returns false when the connection should close, after `out` is sent.
 pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
     s.input.push_bytes(data)
+    s.paused = false
     if s.wish.is_some() { return true }
+    let handled: u64 = 0
     loop {
+        if handled >= BATCH {
+            s.paused = true
+            return true
+        }
         if s.layer.is_none() {
             if s.plain.len() == 0 { s.plain = std.mem.take(mut s.input) } else { s.plain.append_move(std.mem.take(mut s.input)) }
         } else {
@@ -117,8 +128,12 @@ pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -
         }
         if !go_on || out.len() > MAX_ANSWERS { return false }
         if s.start_tls || s.wish.is_some() { return true }
+        handled += 1
     }
 }
+
+/// Whether someone has signed in.
+pub fn Session.signed_in(s: Session) -> bool { s.bound }
 
 /// Whether bytes of a request are waiting for the rest.
 pub fn Session.is_partial(s: Session) -> bool { s.input.len() > 0 || s.plain.len() > s.used }
@@ -580,7 +595,7 @@ priv fn Core.bind_name(c: Core, name: str) -> Option<u64> {
 /// Check a password and count the result. `None` means the account may sign in.
 pub fn Core.check_password(mut c: Core, account: u64, password: str) -> Option<dir.Refusal> needs { Store, std.sys.Random } {
     let .Some(o) = c.dit.get(account) else { return .Some(.NoSuchUser) }
-    if c.dit.is_locked(o) { return .Some(.LockedOut) }
+    if c.is_shut_out(o) { return .Some(.LockedOut) }
     if !o.password_is(password) {
         c.note_sign_in(account, false)
         return .Some(.BadPassword)

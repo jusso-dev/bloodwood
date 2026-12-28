@@ -39,6 +39,8 @@ run() { # suite, offset
     fi
     if [ "$1" = ldap ]; then
         tests/interop/ldap.sh "$lab" "$2"; local r=$?
+        # Last, because it leaves the server with fewer connections to give.
+        python3 -I tests/interop/crowd_check.py $((10636 + $2)) Red-Gum-Sap-2027 300; r=$((r + $?))
         tests/interop/lab.sh stop "$lab"
         return $r
     fi

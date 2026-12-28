@@ -72,7 +72,7 @@ pub fn Core.role_request(c: Core, r: dir.Role) -> Vec<u8> needs { Files } {
     let out: Vec<u8> = []
     block(mut out, dir.text_bytes(r.name()))
     block(mut out, dir.encode_vector(c.dit.vector()))
-    let files: Vec<u8> = if r is .Pdc { mirror_list() } else { [] }
+    let files: Vec<u8> = if r is .Pdc { mirror_list() ?? [0, 0, 0, 0] } else { [] }
     block(mut out, files)
     out
 }
@@ -94,7 +94,8 @@ pub fn Core.hand_over(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs 
     c.dit.check_acts(role)?
     let out: Vec<u8> = []
     if role is .Pdc {
-        let (answer, alike) = mirror_answer(parts.2) catch { _ => fail bad }
+        let made = mirror_answer(parts.2) catch { _ => fail bad }
+        let .Some((answer, alike)) = made else { fail dir.fault(dir.UNAVAILABLE, 0x15, "The SYSVOL files here cannot all be read, so the role stays") }
         if !alike {
             out.push(ROLE_FILES_FIRST)
             out.push_bytes(answer)

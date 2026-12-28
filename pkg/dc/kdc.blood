@@ -154,7 +154,7 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     let is_change = dir.fold(sname.text()) == "kadmin/changepw"
     // krbtgt itself never signs in.
     if c.krbtgt() == .Some(client_id) { fail deny(krb.E_CLIENT_REVOKED) }
-    if c.dit.is_locked(client) { fail refusal_error(.LockedOut) }
+    if c.is_shut_out(client) { fail refusal_error(.LockedOut) }
     if c.dit.sign_in_refusal(client, false) is .Some(r) { fail refusal_error(r) }
 
     // The client's key: the first type it offers that it also has.

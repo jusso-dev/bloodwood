@@ -37,12 +37,20 @@ pub layer SysvolFiles(root: str): dc.Files needs { std.sys.Fs } {
         let .Some(p) = find_path(root, path) else { return .None }
         info_of(p)
     }
-    fn list(path: str) -> Vec<dc.FileInfo> {
+    fn list(path: str) -> Option<Vec<dc.FileInfo>> {
         let out: Vec<dc.FileInfo> = []
-        let .Some(p) = find_path(root, path) else { return out }
-        for e in std.sys.Fs.list(p) ?? [] { if info_of("$p/${e.name}") is .Some(f) { out.push(f) } }
+        let .Some(p) = find_path(root, path) else { return .None }
+        let found = std.sys.Fs.list(p) catch { _ => return .None }
+        for e in found {
+            if info_of("$p/${e.name}") is .Some(f) {
+                out.push(f)
+            } else if e.kind is .File | .Dir && (std.sys.Fs.exists("$p/${e.name}") ?? true) {
+                // It is there and cannot be looked at.
+                return .None
+            }
+        }
         out.sort_by { a, b => a.name.cmp(b.name) }
-        out
+        .Some(out)
     }
     fn read(path: str, offset: u64, len: u64) -> Option<Vec<u8>> {
         let .Some(p) = find_path(root, path) else { return .None }
@@ -99,6 +107,15 @@ pub layer SysvolFiles(root: str): dc.Files needs { std.sys.Fs } {
     }
 }
 
+/// This file in the server's folder says that every SYSVOL file has been copied here at least once.
+/// Without it the server does not seize the PDC emulator role, because the others would then remove
+/// what is missing here.
+pub const WHOLE: str = "sysvol.whole"
+
+pub fn mark_files_whole(home: str) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("$home/$WHOLE") ?? false) { let _ = try std.sys.Fs.write("$home/$WHOLE", dir.text_bytes("Every SYSVOL file has been copied here at least once.\n")) }
+}
+
 priv fn ensure_dir(path: str) needs { std.sys.Fs } {
     if !(std.sys.Fs.exists(path) ?? false) { let _ = try std.sys.Fs.create_dir_mode(path, 0o700) }
 }
@@ -118,7 +135,7 @@ pub fn make_policy_folders(home: str, c: dc.Core) needs { std.sys.Fs } {
         if !o.has(dir.A_GPC_FILE_SYS_PATH) { continue }
         // The name becomes a folder name, so it must be a GUID in braces.
         let name = o.rdn.clone()
-        if name.len() != 38 || !name.starts_with("{") || (try sec.Guid.parse(name[1..37].clone())).is_err() { continue }
+        if name.len() != 38 || !name.starts_with("{") || !name.ends_with("}") || !dir.text_bytes(name).all({ b => b < 0x80 }) || (try sec.Guid.parse(name[1..37].clone())).is_err() { continue }
         let .Some(folder) = find_path("$base/Policies", name) else { continue }
         for p in [folder.clone(), "$folder/Machine", "$folder/User"] { ensure_dir(p) }
         if !(std.sys.Fs.exists("$folder/GPT.INI") ?? false) {

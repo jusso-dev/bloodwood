@@ -3,14 +3,18 @@
 namespace bloodwood
 
 /// Partners are files in `partners/`: the host name, the address, then the certificate.
-pub fn load_partners(home: str) -> Vec<dc.Partner> needs { std.sys.Fs } fails { Failure } {
+pub fn load_partners(home: str) -> Vec<dc.Partner> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
     let out: Vec<dc.Partner> = []
     let list = std.sys.Fs.list("$home/partners") catch { _ => return out }
     for e in list {
         if !e.name.ends_with(".partner") { continue }
         let text = std.sys.Fs.read_text("$home/partners/${e.name}") catch { _ => fail failure("Cannot read $home/partners/${e.name}") }
         let lines = text.lines()
-        if lines.len() < 3 { fail failure("$home/partners/${e.name} is not a partner file") }
+        if lines.len() < 3 {
+            // One bad file must not keep the server from starting. The directory may know the way.
+            std.sys.Stdio.eprintln("bloodwood: $home/partners/${e.name} is not a partner file, and is left out")
+            continue
+        }
         out.push(dc.Partner { host: lines[0].clone(), address: lines[1].clone(), ca_pem: dir.text_bytes(std.text.join(lines.slice(2, lines.len()), "\n")) })
     }
     out
@@ -50,13 +54,13 @@ pub fn Loop.follow_directory(mut l: Loop) {
         let at: Option<u64> = .None
         for i in 0..l.pulls.len() { if dir.fold(l.pulls[i].partner.host) == dir.fold(p.host) { at = .Some(i) } }
         let .Some(i) = at else {
-            l.pulls.push(Pull { partner: p.clone(), next: l.core.dit.now })
+            l.pulls.push(Pull { partner: p.clone(), next: l.tick })
             continue
         }
         if l.pulls[i].partner.address == p.address && l.pulls[i].partner.ca_pem == p.ca_pem { continue }
         l.pulls[i].partner = p.clone()
         l.pulls[i].by_file = false
-        l.pulls[i].next = l.core.dit.now
+        l.pulls[i].next = l.tick
     }
 }
 
@@ -77,7 +81,7 @@ pub fn Loop.adopt_partners(mut l: Loop) needs { std.sys.Fs } {
     for p in l.core.joined {
         if (try save_partner(l.home, p)).is_err() { l.core.events.push("could not save the partner ${p.host}") }
         if l.pulls.any({ x => dir.fold(x.partner.host) == dir.fold(p.host) }) { continue }
-        l.pulls.push(Pull { partner: p.clone(), file: .Some(p.clone()), next: l.core.dit.now + 5 })
+        l.pulls.push(Pull { partner: p.clone(), file: .Some(p.clone()), next: l.tick + 5 })
     }
     l.core.joined.clear()
 }
@@ -115,7 +119,7 @@ priv fn Loop.dial(mut l: Loop, mut poller: std.sys.Poller, i: u64, errand: Optio
         std.sys.Net.close_quiet(move fd)
         return false
     }
-    l.put_conn(mut poller, slot, Conn { kind: .Partner, wire: Wire { fd: .Some(fd) }, session: .None, tx: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now(), writable: true, partner: i, route: .Some(route), errand: errand.clone(), nudge })
+    l.put_conn(mut poller, slot, Conn { kind: .Partner, wire: Wire { fd: .Some(fd) }, session: .None, tx: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now(), watched: .Both, partner: i, route: .Some(route), errand: errand.clone(), nudge })
     true
 }
 
@@ -160,7 +164,7 @@ pub fn Loop.tend_partners(mut l: Loop, mut poller: std.sys.Poller) needs { std.s
 /// Urgent replication: tell every partner when something changed here that cannot wait, and pull at
 /// once from those that say so themselves. Whoever cannot be told finds out at its next pull.
 pub fn Loop.pass_news(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let now = l.core.dit.now
+    let now = l.tick
     for host in std.mem.replace(mut l.core.nudged, []) {
         for i in 0..l.pulls.len() {
             if dir.fold(l.pulls[i].partner.host) != dir.fold(host) { continue }
@@ -183,7 +187,7 @@ pub fn Loop.pass_news(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.N
 }
 
 pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let now = l.core.dit.now
+    let now = l.tick
     for i in 0..l.pulls.len() {
         if l.pulls[i].busy || l.pulls[i].retired || l.pulls[i].next > now { continue }
         l.pulls[i].next = now + l.interval
@@ -289,8 +293,11 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                 // The owner of the SYSVOL files also gets a list of what is here.
                 if !l.core.dit.has_role(.Pdc) && dir.fold(l.core.pdc_host()) == dir.fold(host) {
                     c.step = .Copying
-                    queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: dc.mirror_list() })
-                    continue
+                    if dc.mirror_list() is .Some(list) {
+                        queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: list })
+                        continue
+                    }
+                    l.core.log("the SYSVOL files here cannot all be read, so nothing is copied")
                 }
                 c.step = .Done
                 c.closing = true
@@ -305,6 +312,8 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                 }
                 match (try dc.mirror_apply(value)) {
                     .Ok((count, lost)) => {
+                        // Nothing left to do means that everything has arrived.
+                        if count == 0 && lost == 0 { l.core.dit.files_whole = true }
                         if count > 0 { l.core.log("copied $count SYSVOL changes from $host") }
                         if lost > 0 { l.core.log("$lost SYSVOL changes from $host could not be made here") }
                     }
@@ -388,7 +397,7 @@ pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
     // An errand that is done has nothing to do with the regular pulls.
     if c.fetched { return }
     l.pulls[c.partner].busy = false
-    if l.pulls[c.partner].again { l.pulls[c.partner].next = l.core.dit.now }
+    if l.pulls[c.partner].again { l.pulls[c.partner].next = l.tick }
     l.pulls[c.partner].tried = true
     // Not even a sign-in: the address or the certificate may be wrong.
     if c.step is .Connecting | .SigningIn { l.pulls[c.partner].missed() }

@@ -58,6 +58,8 @@ pub struct Core {
     pub joined: Vec<Partner> = []
     /// Servers that have something this one should pull at once.
     pub nudged: Vec<str> = []
+    /// Wrong passwords that could not be saved, by account: how many, and when the last one was.
+    priv unsaved: Map<u64, (i64, i64)> = Map.new()
     /// One line about each partner, kept by the server program.
     pub pulls: Vec<str> = []
 }
@@ -84,6 +86,7 @@ pub fn Core.finish(mut c: Core, ok: bool) needs { Store, std.sys.Random } fails 
     if writes.len() > 0 {
         Store.save(writes) catch { SaveError { code } => {
             c.dit.abort()
+            c.log("NOTHING CAN BE SAVED: a change was given up (error $code). Is the disk full?")
             fail dir.fault(dir.UNAVAILABLE, 0x1d, "The change could not be saved (error $code)")
         } }
     }
@@ -94,7 +97,23 @@ pub fn Core.finish(mut c: Core, ok: bool) needs { Store, std.sys.Random } fails 
 pub fn Core.note_sign_in(mut c: Core, id: u64, ok: bool) needs { Store, std.sys.Random } {
     c.dit.begin()
     let done = if ok { (try c.dit.note_success(id)).is_ok() } else { (try c.dit.note_failure(id)).is_ok() }
-    let _ = try c.finish(done)
+    let saved = (try c.finish(done)).is_ok()
+    // Guessing must not become free because the count cannot be saved.
+    if ok || saved {
+        let _ = c.unsaved.remove(id)
+    } else {
+        let (n, _) = c.unsaved.get_cloned(id) ?? (0, 0)
+        let _ = c.unsaved.insert(id, (n + 1, c.dit.now))
+    }
+}
+
+/// Whether an account is locked, counting wrong passwords that could not be saved.
+pub fn Core.is_shut_out(c: Core, o: dir.Obj) -> bool {
+    if c.dit.is_locked(o) { return true }
+    let .Some((n, last)) = c.unsaved.get_cloned(o.id) else { return false }
+    let p = c.dit.policy_for(o.id)
+    let recent = p.lock_window == 0 || (c.dit.now - last) < p.lock_window / 10_000_000
+    p.lock_after > 0 && recent && n + (o.int(dir.A_BAD_PWD_COUNT) ?? 0) >= p.lock_after
 }
 
 /// Remember an authenticator. Returns false when it has been seen before.

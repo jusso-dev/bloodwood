@@ -476,3 +476,17 @@ test "the right to replicate does not open confidential attributes" {
         assert numbers(d, v, equal("employeeNumber", "1234"))?.entries.is_empty()
     }
 }
+
+test "the PDC emulator role is not seized without the files" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let seize: Vec<Mod> = [Mod { kind: .Replace, attr: "fSMORoleOwner", values: [text_bytes(d.dn(d.heads.dsa))] }]
+        d.files_whole = false
+        let admin = as_user(d, d.resolve("CN=Administrator,CN=Users,DC=corp,DC=example,DC=test")?)
+        assert code_of(try d.modify(admin, d.heads.domain, seize, How {})) == UNWILLING
+        d.files_whole = true
+        assert code_of(try d.modify(admin, d.heads.domain, seize, How {})) == 0
+        d.abort()
+    }
+}

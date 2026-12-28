@@ -147,6 +147,8 @@ pub struct Dit {
     /// This server has partners but has not heard from any since it started. It may have lost a
     /// role in the meantime, so it does not act in one where that would do lasting harm.
     pub settling: bool = false
+    /// Every SYSVOL file has been copied to this server at least once.
+    pub files_whole: bool = true
     /// Roles that an administrator has seized for this server since it started.
     pub confirmed: Vec<Role> = []
     /// Encrypts secret attributes in stored records.

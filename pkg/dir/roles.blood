@@ -128,6 +128,9 @@ pub fn Dit.check_seizure(mut d: Dit, v: Viewer, before: Obj, mut o: Obj, m: Mod)
     if !v.may(d, before, sec.CONTROL_ACCESS, [role.right()]) { fail denied("you may not move the ${role.name()} role") }
     let named = m.values.len() == 1 && !(m.kind is .Delete) && (try d.resolve(bytes_text(m.values[0]))).ok() == .Some(d.heads.dsa)
     if !named { fail fault(UNWILLING, 0x20ae, "A role can only be seized by the server that is asked, so give its own NTDS Settings object") }
+    if role is .Pdc && !d.files_whole {
+        fail fault(UNWILLING, 0x2035, "This server has never had all the SYSVOL files, and the others would remove what is missing here. Seize the role on another server. To accept the loss, make an empty file named sysvol.whole in this server's folder and restart it")
+    }
     d.set_one(mut o, A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))
     if role is .Rid && !d.acts_as(.Rid) {
         let pool = o.int(A_RID_AVAILABLE_POOL) ?? 0

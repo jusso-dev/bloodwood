@@ -31,20 +31,23 @@ priv fn read_whole(path: str, size: u64) -> Option<Vec<u8>> needs { Files } {
     .Some(out)
 }
 
-/// Everything below a folder, parents first.
-priv fn walk(path: str, mut out: Vec<Item>) needs { Files } {
-    for f in Files.list(path) {
-        if out.len() >= MIRROR_ITEMS { return }
+/// Everything below a folder, parents first. Returns false when that is not everything, because a
+/// folder cannot be read or there is too much. What is missing from the list would count as removed.
+priv fn walk(path: str, mut out: Vec<Item>) -> bool needs { Files } {
+    let .Some(found) = Files.list(path) else { return false }
+    for f in found {
+        if out.len() >= MIRROR_ITEMS { return false }
         let p = if path.is_empty() { f.name.clone() } else { "$path/${f.name}" }
         if f.is_dir {
             out.push(Item { path: p.clone(), is_dir: true, hash: [] })
-            walk(p, mut out)
+            if !walk(p, mut out) { return false }
         } else {
             // A file that cannot be read now has no hash. It is there, and nothing more is known.
             let hash: Vec<u8> = if read_whole(p, f.size) is .Some(b) { std.crypto.sha256(b).to_vec() } else { [] }
             out.push(Item { path: p, is_dir: false, hash })
         }
     }
+    true
 }
 
 priv fn put_block(mut out: Vec<u8>, b: [u8]) {
@@ -52,10 +55,10 @@ priv fn put_block(mut out: Vec<u8>, b: [u8]) {
     out.push_bytes(b)
 }
 
-/// The list of files here, to send to the owner.
-pub fn mirror_list() -> Vec<u8> needs { Files } {
+/// The list of files here, to send to the owner, if they can all be read.
+pub fn mirror_list() -> Option<Vec<u8>> needs { Files } {
     let items: Vec<Item> = []
-    walk("", mut items)
+    if !walk("", mut items) { return .None }
     let out: Vec<u8> = []
     out.push_u32_le(items.len().to_u32())
     for i in items {
@@ -63,11 +66,12 @@ pub fn mirror_list() -> Vec<u8> needs { Files } {
         put_block(mut out, dir.text_bytes(i.path))
         put_block(mut out, i.hash)
     }
-    out
+    .Some(out)
 }
 
-/// The owner's answer to a list, and whether the two sides are the same already.
-pub fn mirror_answer(list: [u8]) -> (Vec<u8>, bool) needs { Files } fails { dir.Corrupt } {
+/// The owner's answer to a list, and whether the two sides are the same already. Nothing when the
+/// owner cannot read all of its own files.
+pub fn mirror_answer(list: [u8]) -> Option<(Vec<u8>, bool)> needs { Files } fails { dir.Corrupt } {
     let theirs: Map<str, Item> = Map.new()
     let r = dir.Cursor { d: list, at: 0 }
     for _i in 0..r.u32()? {
@@ -77,7 +81,7 @@ pub fn mirror_answer(list: [u8]) -> (Vec<u8>, bool) needs { Files } fails { dir.
         theirs.insert(path.clone(), Item { path, is_dir, hash })
     }
     let mine: Vec<Item> = []
-    walk("", mut mine)
+    if !walk("", mut mine) { return .None }
     let keep: Set<str> = Set.new()
     let puts: Vec<Item> = []
     let alike = true
@@ -118,7 +122,7 @@ pub fn mirror_answer(list: [u8]) -> (Vec<u8>, bool) needs { Files } fails { dir.
     }
     out.push_u32_le(n)
     out.push_bytes(body)
-    (out, alike && gone.is_empty() && puts.is_empty())
+    .Some((out, alike && gone.is_empty() && puts.is_empty()))
 }
 
 /// A path that stays inside the share, whatever the sender says.

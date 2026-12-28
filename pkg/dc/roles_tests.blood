@@ -147,7 +147,7 @@ layer OneFile(text: str): Files {
         if path.is_empty() { return .Some(FileInfo { name: "", is_dir: true, size: 0, modified: 0 }) }
         if path == "a.txt" { .Some(FileInfo { name: "a.txt", is_dir: false, size: text.len(), modified: 0 }) } else { .None }
     }
-    fn list(path: str) -> Vec<FileInfo> { if path.is_empty() { [FileInfo { name: "a.txt", is_dir: false, size: text.len(), modified: 0 }] } else { [] } }
+    fn list(path: str) -> Option<Vec<FileInfo>> { .Some(if path.is_empty() { [FileInfo { name: "a.txt", is_dir: false, size: text.len(), modified: 0 }] } else { [] }) }
     fn read(_path: str, offset: u64, _len: u64) -> Option<Vec<u8>> { .Some(dir.text_bytes(text).slice(offset, text.len())) }
     fn make(_path: str, _is_dir: bool) -> bool { false }
     fn write(_path: str, _offset: u64, _data: [u8]) -> bool { false }

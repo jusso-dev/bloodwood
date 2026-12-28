@@ -53,7 +53,7 @@ pub fn Loop.ask(mut l: Loop, mut poller: std.sys.Poller, query: Vec<u8>, questio
         }
         if spare.is_none() { spare = .Some(i) }
     }
-    if spare.is_none() && l.asks.len() >= MAX_ASKS { return l.fail_waiter(query, me) }
+    if spare.is_none() && l.asks.len() >= std.num.min(MAX_ASKS, l.max_asks) { return l.fail_waiter(query, me) }
     let r = std.sys.Random.bytes(2) catch { _ => return l.fail_waiter(query, me) }
     // Port 0 lets the system pick, which it does at random.
     let fd = datagram_on("0.0.0.0", 0) catch { _ => return l.fail_waiter(query, me) }

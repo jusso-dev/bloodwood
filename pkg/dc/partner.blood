@@ -39,8 +39,15 @@ pub fn Partner.decode(b: [u8]) -> Partner fails { dir.Corrupt } {
     let c = dir.Cursor { d: b, at: 0 }
     let address = c.text()?
     let ca_pem = c.block()?.to_vec()
-    if address.is_empty() || address.len() > 200 || ca_pem.is_empty() || ca_pem.len() > 65536 { fail dir.Corrupt { at: 0 } }
+    if !is_contact(address, ca_pem) { fail dir.Corrupt { at: 0 } }
     Partner { host: "", address, ca_pem }
+}
+
+/// Whether an address and a certificate authority can be what they should be.
+priv fn is_contact(address: str, ca_pem: [u8]) -> bool {
+    if address.is_empty() || address.len() > 200 || address.contains("\n") || ca_pem.len() > 65536 { return false }
+    let text = std.text.from_utf8_slice(ca_pem) catch { _ => return false }
+    text.contains("-----BEGIN CERTIFICATE-----")
 }
 
 /// What a new server sends when it joins.
@@ -71,7 +78,9 @@ pub fn JoinRequest.decode(b: [u8]) -> JoinRequest fails { dir.Corrupt } {
     let host = c.text()?
     let password = c.text()?
     let address = c.text()?
-    JoinRequest { invocation, host, password, address, ca_pem: c.block()?.to_vec() }
+    let ca_pem = c.block()?.to_vec()
+    if !is_contact(address, ca_pem) { fail dir.Corrupt { at: 0 } }
+    JoinRequest { invocation, host, password, address, ca_pem }
 }
 
 pub struct JoinReply {
@@ -102,7 +111,8 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             if oid == OP_ROLE { return c.hand_over(v, value)? }
             if oid == OP_FILES {
                 if !c.dit.has_role(.Pdc) { fail refuse(dir.UNWILLING, 0x57, "This server does not own the SYSVOL files") }
-                let (answer, _) = mirror_answer(value) catch { _ => fail bad }
+                let made = mirror_answer(value) catch { _ => fail bad }
+                let .Some((answer, _)) = made else { fail refuse(dir.UNAVAILABLE, 0x15, "The SYSVOL files here cannot all be read") }
                 return answer
             }
             let has = dir.decode_vector(value) catch { _ => fail bad }

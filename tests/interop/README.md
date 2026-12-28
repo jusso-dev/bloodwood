@@ -48,6 +48,8 @@ between them. It stops and restarts them on the way, so it needs the host as wel
 container (`roles.sh`).
 
 The `ldap` suite runs OpenLDAP's tools on the host, without a container (`ldap.sh`).
+Then `crowd_check.py` crowds the server with long queues, clients that do not read and
+silent strangers, while others have to be served.
 The `changes` suite follows changes with ldap3 (`linux-changes.sh`).
 The `directory` suite checks the directory's rules with ldap3 and samba-tool
 (`linux-directory.sh`).

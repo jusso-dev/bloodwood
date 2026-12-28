@@ -18,7 +18,7 @@ layer CountedRandom(): std.sys.Random {
 /// A share with nothing in it.
 layer NoFiles: Files {
     fn stat(path: str) -> Option<FileInfo> { if path.is_empty() { .Some(FileInfo { name: "", is_dir: true, size: 0, modified: 0 }) } else { .None } }
-    fn list(_path: str) -> Vec<FileInfo> { [] }
+    fn list(_path: str) -> Option<Vec<FileInfo>> { .Some([]) }
     fn read(_path: str, _offset: u64, _len: u64) -> Option<Vec<u8>> { .None }
     fn make(_path: str, _is_dir: bool) -> bool { false }
     fn write(_path: str, _offset: u64, _data: [u8]) -> bool { false }
@@ -647,5 +647,81 @@ test "a second sign-in inside a security layer is answered in the first one" {
         assert s.feed(mut c, seal_for(mut second, ask)?, mut out)
         assert second.unwrap(out.view_of()[4..])?.1
         assert !s.feed(mut c, seal_for(mut first, ask)?, mut out)
+    }
+}
+
+test "a long queue of requests is handled a few at a time, and all of it" {
+    provide { CountedRandom, std.sys.SystemFs, NoFiles, NoStore } {
+        let c = lab()?
+        let one = ldap.Request { id: 7, op: .Extended { oid: "1.3.6.1.4.1.4203.1.11.3", value: [] }, controls: [] }.encode()
+        let queue: Vec<u8> = []
+        for _i in 0u64..40 { queue.push_bytes(one) }
+        queue.push_bytes(one.view_of()[..5])
+        let s = Session.new(c, .Tls, false)
+        let answers: Vec<u8> = []
+        assert s.feed(mut c, queue, mut answers) && s.paused
+        let turns: u64 = 1
+        while s.paused {
+            assert s.feed(mut c, [], mut answers)
+            turns += 1
+        }
+        assert turns == 3 && s.is_partial()
+        assert s.feed(mut c, one.view_of()[5..], mut answers) && !s.is_partial()
+        let n: u64 = 0
+        let at: u64 = 0
+        while at < answers.len() {
+            at += ldap.message_len(answers.view_of()[at..])? ?? 1
+            n += 1
+        }
+        assert n == 41
+    }
+}
+
+test "wrong passwords count even when nothing can be saved" {
+    provide { CountedRandom, std.sys.SystemFs, NoFiles } {
+        let c = lab()?
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), c.dit.heads.domain, [dir.Mod { kind: .Replace, attr: "lockoutThreshold", values: [b"3"] }], dir.How {})?
+        let quoted = crypt.utf16le("\"New-Gum-Leaf-99\"")
+        let ann = c.dit.add(dir.Viewer.system(), "CN=ann,CN=Users,DC=corp,DC=example,DC=test", [dir.put("objectClass", "user"), dir.put("sAMAccountName", "ann"),
+            dir.put("userAccountControl", "512"), dir.put_bytes("unicodePwd", quoted)], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        provide { FullStore } {
+            for _i in 0u64..3 { assert c.check_password(ann, "wrong") == .Some(.BadPassword) }
+            assert c.check_password(ann, "New-Gum-Leaf-99") == .Some(.LockedOut)
+        }
+        // It ends like any other lock, and a sign-in that is saved clears the count.
+        c.dit.now += 86400
+        provide { NoStore } { assert c.check_password(ann, "New-Gum-Leaf-99") is .None }
+    }
+}
+
+/// A share where one folder cannot be read.
+layer LockedFolder: Files {
+    fn stat(_path: str) -> Option<FileInfo> { .None }
+    fn list(path: str) -> Option<Vec<FileInfo>> { if path.is_empty() { .Some([FileInfo { name: "Policies", is_dir: true, size: 0, modified: 0 }]) } else { .None } }
+    fn read(_path: str, _offset: u64, _len: u64) -> Option<Vec<u8>> { .None }
+    fn make(_path: str, _is_dir: bool) -> bool { false }
+    fn write(_path: str, _offset: u64, _data: [u8]) -> bool { false }
+    fn replace(_path: str, _data: [u8]) -> bool { false }
+    fn resize(_path: str, _len: u64) -> bool { false }
+    fn remove(_path: str) -> bool { false }
+    fn rename(_from: str, _to: str) -> bool { false }
+}
+
+test "a server that cannot read its own files tells nobody to remove theirs" {
+    provide { LockedFolder } {
+        assert mirror_list().is_none()
+        assert mirror_answer([0, 0, 0, 0])? is .None
+    }
+    provide { NoFiles } { assert mirror_answer([0, 0, 0, 0])? is .Some(_) }
+}
+
+test "a new server has to say how it is reached" {
+    let good = JoinRequest { host: "dc2", invocation: sec.Guid { b: [3; 16] }, password: "x", address: "127.0.0.1:636", ca_pem: dir.text_bytes("-----BEGIN CERTIFICATE-----\nAA==\n") }
+    assert JoinRequest.decode(good.encode())?.address == good.address
+    for ca in [dir.text_bytes(""), [0xffu8, 0xfe].to_vec(), dir.text_bytes("no certificate")] {
+        let bad = JoinRequest { host: "dc2", invocation: sec.Guid { b: [3; 16] }, password: "x", address: "127.0.0.1:636", ca_pem: ca.clone() }
+        assert (try JoinRequest.decode(bad.encode())).is_err()
     }
 }

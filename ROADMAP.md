@@ -20,7 +20,7 @@ used it successfully.
 | [ldap](docs/roadmap/ldap.md) | 327 | 131 | 32 | 50 | 114 |
 | [releases](docs/roadmap/releases.md) | 197 | 3 | 0 | 2 | 192 |
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 155 | 64 |
-| [settings](docs/roadmap/settings.md) | 213 | 8 | 1 | 43 | 161 |
+| [settings](docs/roadmap/settings.md) | 213 | 8 | 1 | 44 | 160 |
 | [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 561 |
-| **Total** | **6342** | **585** | **276** | **605** | **4876** |
+| **Total** | **6342** | **585** | **276** | **606** | **4875** |
 <!-- summary:end -->
