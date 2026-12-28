@@ -83,6 +83,8 @@ pub fn Core.root_dse(mut c: Core, attrs: Vec<str>, v: dir.Viewer) -> Vec<(str, V
     let level: str = if d.get(d.heads.domain) is .Some(o) { o.text(dir.A_MSDS_BEHAVIOR_VERSION) } else { "0" }
     let contexts: Vec<str> = d.contexts().map({ id => d.dn(id) })
     let server = if d.get(d.heads.dsa) is .Some(o) { d.dn(o.parent) } else { "" }
+    let role_objects: Vec<str> = []
+    for r in dir.ROLES { if d.acts_as(r) { if d.role_object(r) is .Some(id) { role_objects.push(d.dn(id)) } } }
     let all: Vec<(str, Vec<str>)> = [
         ("currentTime", [dir.format_time(d.now)]),
         ("subschemaSubentry", ["CN=Aggregate,$schema"]),
@@ -102,7 +104,8 @@ pub fn Core.root_dse(mut c: Core, attrs: Vec<str>, v: dir.Viewer) -> Vec<(str, V
         ("serverName", [server]),
         // Active Directory, LDAP signing, and the 2003 to 2012 feature sets.
         ("supportedCapabilities", ["1.2.840.113556.1.4.800", "1.2.840.113556.1.4.1670", "1.2.840.113556.1.4.1791", "1.2.840.113556.1.4.1935", "1.2.840.113556.1.4.2080", "1.2.840.113556.1.4.2237"]),
-        ("isSynchronized", ["TRUE"]),
+        ("isSynchronized", [if d.settling { "FALSE" } else { "TRUE" }]),
+        ("validFSMOs", role_objects),
         ("isGlobalCatalogReady", ["TRUE"]),
         ("domainFunctionality", [level.clone()]),
         ("forestFunctionality", [level.clone()]),
@@ -112,7 +115,7 @@ pub fn Core.root_dse(mut c: Core, attrs: Vec<str>, v: dir.Viewer) -> Vec<(str, V
     let star = want.is_empty() || want.contains("*") || want.contains("+")
     let out: Vec<(str, Vec<Vec<u8>>)> = []
     for a in all {
-        if star || want.contains(dir.fold(a.0)) { out.push((a.0.clone(), a.1.map({ x => dir.text_bytes(x) }))) }
+        if a.1.len() > 0 && (star || want.contains(dir.fold(a.0))) { out.push((a.0.clone(), a.1.map({ x => dir.text_bytes(x) }))) }
     }
     if star || want.contains("supportedextension") {
         out.push(("supportedExtension", [b"1.3.6.1.4.1.1466.20037", b"1.3.6.1.4.1.4203.1.11.3"]))
@@ -138,12 +141,16 @@ pub fn Core.root_operation(mut c: Core, v: dir.Viewer, mods: Vec<dir.Mod>) fails
     for m in mods {
         let value = if m.values.len() > 0 { dir.bytes_text(m.values[0]) } else { "" }
         match dir.fold(m.attr) {
+            "invalidateridpool" => {
+                c.dit.check_may_move(v, .Rid)?
+                c.dit.drop_rid_pool(m.values)?
+            }
             "schemaupdatenow" => c.dit.rebuild_schema()?
             "dogarbagecollection" => { let _ = c.dit.collect_garbage()? }
             "runprotectadmingroupstask" => { let _ = c.dit.protect_admins()? }
             "enableoptionalfeature" => c.dit.enable_feature(value)?
-            // This server already holds every role.
-            "becomeschemamaster" | "becomedomainmaster" | "becomeridmaster" | "becomepdc" | "becomeinfrastructuremaster" => {}
+            // Another server may have to be asked, so these are handled before a transaction starts.
+            _ if dir.role_of_operation(m.attr).is_some() => fail dir.fault(dir.UNWILLING, 0x57, "Move one role at a time, and nothing else with it")
             _ => fail dir.fault(dir.UNWILLING, 0x57, "Root DSE operation '${m.attr}' is not supported")
         }
     }

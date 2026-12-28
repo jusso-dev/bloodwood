@@ -333,6 +333,19 @@ priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
             continue
         }
         let wins = if o.find(attr) is .Some(now) { newer(a.stamp, now.stamp) } else { true }
+        // RIDs that a lost RID master handed out must stay handed out, so its count and that of
+        // whoever seized the role never go back, whichever is newer.
+        if attr == A_RID_AVAILABLE_POOL && a.values.len() == 1 {
+            let mine = o.int(attr) ?? 0
+            let theirs = parse_i64(a.values[0]) ?? 0
+            let keeps = mine & 0xffff_ffff > theirs & 0xffff_ffff
+            if wins && keeps || !wins && theirs & 0xffff_ffff > mine & 0xffff_ffff {
+                let after = if wins { a.stamp.version } else if o.find(attr) is .Some(now) { now.stamp.version } else { 0 }
+                let value = i64_bytes(if keeps { mine } else { theirs })
+                if o.slot(attr) is .Ok(i) { o.attrs[i] = Attr { id: attr, values: [value], stamp: d.stamp(after + 1) } }
+                continue
+            }
+        }
         if !wins { continue }
         let values: Vec<Vec<u8>> = []
         for v in a.values { if d.local_value(syntax, v) is .Some(l) { values.push(l) } }

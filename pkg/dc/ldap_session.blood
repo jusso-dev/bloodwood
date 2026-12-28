@@ -35,6 +35,8 @@ pub struct Session {
     priv bound: bool = false
     /// Set when the client asked to switch to TLS. The server program does the switch.
     pub start_tls: bool = false
+    /// The client waits for a role that another server has to give. Its later requests wait too.
+    pub wish: Option<RoleWish> = .None
 }
 
 pub fn Session.new(c: Core, channel: Channel, global: bool) -> Session {
@@ -48,6 +50,7 @@ priv const MAX_MESSAGE: u64 = 10485760
 /// Handle bytes from the client. Returns false when the connection should close, after `out` is sent.
 pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
     s.input.push_bytes(data)
+    if s.wish.is_some() { return true }
     loop {
         if !s.layered {
             if s.plain.len() == 0 { s.plain = std.mem.take(mut s.input) } else { s.plain.append_move(std.mem.take(mut s.input)) }
@@ -89,7 +92,7 @@ pub fn Session.feed(mut s: Session, mut c: Core, data: [u8], mut out: Vec<u8>) -
             out.push_bytes(reply)
         }
         if !go_on { return false }
-        if s.start_tls { return true }
+        if s.start_tls || s.wish.is_some() { return true }
     }
 }
 
@@ -176,10 +179,52 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
         out.push_bytes(ldap.encode_result(id, tag, result(dir.OPERATIONS_ERROR, 0x4dc, "A successful bind must be completed on this connection"), []))
         return true
     }
+    if c.role_asked(q.op) is .Some(asked) {
+        let r = asked.0
+        if !asked.1 {
+            out.push_bytes(ldap.encode_result(id, tag, result(dir.UNWILLING, 0x57, "Give the domain's SID, in binary form"), []))
+            return true
+        }
+        match (try c.role_path(s.viewer, r)) {
+            .Ok(.Here) => out.push_bytes(ldap.encode_result(id, tag, ldap.Outcome {}, []))
+            .Ok(.Ask(_)) => s.wish = .Some(RoleWish { role: r, id })
+            .Err(f) => out.push_bytes(ldap.encode_result(id, tag, ldap.Outcome.from_fault(f), []))
+        }
+        return true
+    }
     let o = ldap.Outcome {}
-    if (try c.transact(s.viewer, s.who, [q.op.clone()], opts.how)) is .Err(f) { o = ldap.Outcome.from_fault(f) }
+    if (try c.transact(s.viewer, s.who, [q.op.clone()], opts.how)) is .Err(f) {
+        o = ldap.Outcome.from_fault(f)
+        if f.code == dir.REFERRAL { o.referrals = c.master_referral(q.op) }
+    }
     out.push_bytes(ldap.encode_result(id, tag, o, []))
     true
+}
+
+/// The role that a change to the root DSE asks this server to take, when it asks for nothing else.
+/// With it goes whether the value is right: the PDC emulator's has to be the domain's SID.
+priv fn Core.role_asked(c: Core, op: ldap.Op) -> Option<(dir.Role, bool)> {
+    let .Modify { dn, mods } = op else { return .None }
+    if !dn.is_empty() || mods.len() != 1 || mods[0].kind is .Delete { return .None }
+    let .Some(r) = dir.role_of_operation(mods[0].attr) else { return .None }
+    .Some((r, !(r is .Pdc) || mods[0].values == [c.dit.sid_realm().domain.b.clone()]))
+}
+
+/// The end of the wait for a role: answer the client, then handle what it sent in the meantime.
+pub fn Session.role_settled(mut s: Session, mut c: Core, problem: Option<dir.Fault>, mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
+    let .Some(w) = std.mem.replace(mut s.wish, .None) else { return true }
+    let o = if problem is .Some(f) { ldap.Outcome.from_fault(f) } else { ldap.Outcome {} }
+    let reply = ldap.encode_result(w.id, ldap.R_MODIFY, o, [])
+    if s.layered { s.wrap_out(reply, mut out) catch { _ => return false } } else { out.push_bytes(reply) }
+    s.feed(mut c, [], mut out)
+}
+
+/// Where to send a client whose change only a role's holder makes.
+priv fn Core.master_referral(c: Core, op: ldap.Op) -> Vec<str> {
+    let dn: str = match op { .Modify { dn, .. } => dn.clone(), .Add { dn, .. } => dn.clone(), .Delete { dn } => dn.clone(), .ModifyDn { dn, .. } => dn.clone(), _ => return [] }
+    let schema = dir.fold(c.dit.dn(c.dit.heads.schema))
+    let r: dir.Role = if dir.fold(dn).ends_with(schema) { .Schema } else { .Naming }
+    if c.dit.role_owner(r) is .Some(id) { ["ldap://${c.server_host(id)}/$dn"] } else { [] }
 }
 
 /// Make changes that all succeed or all fail, and note them in the log as `who`'s.

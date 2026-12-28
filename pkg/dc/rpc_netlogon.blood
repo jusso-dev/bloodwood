@@ -227,6 +227,11 @@ pub fn RpcSession.netlogon(mut s: RpcSession, mut c: Core, op: u16, mut r: ndr.R
                 let _ = r.u32()?
             }
             if !our_domain(c, r.optional_string()?) { fail Status { code: 1355 } }
+            // The GUID of the domain, and a site: its GUID in the oldest form, and then its name.
+            for _i in 0u64..(if op == 20 { 2 } else { 1 }) { if r.pointer()? { let _ = r.guid()? } }
+            if op != 20 { let _ = r.optional_string()? }
+            // DS_PDC_REQUIRED: this server only speaks for itself.
+            if r.u32()? & 0x80 != 0 && !c.is_pdc() { fail Status { code: 1355 } }
             put_controller(c, mut w)
             0
         }

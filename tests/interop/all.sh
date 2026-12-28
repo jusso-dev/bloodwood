@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every client suite, each against its own lab, JOBS of them (3) at a time.
-#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust
+#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles
 # DOCKER names the docker command, such as "docker --context colima".
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.." || exit 1
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
 mkdir -p "$root"
-suites=${*:-host smb rpc join kerberos winbind channel policy web trust}
+suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
     local script=$1 extra=
@@ -23,6 +23,11 @@ run() { # suite, offset
         LAB_DOMAIN=wattle.example.test LAB_NETBIOS=WATTLE LAB_OFFSET=$(($2 + 500)) tests/interop/lab.sh start "$lab-b" || return 1
         DOCKER=$docker tests/interop/trust.sh "$lab" "$2" "$lab-b" $(($2 + 500)); local r=$?
         tests/interop/lab.sh stop "$lab"; tests/interop/lab.sh stop "$lab-b"
+        return $r
+    fi
+    if [ "$1" = roles ]; then
+        DOCKER=$docker tests/interop/roles.sh "$lab" "$2" "$lab-b" $(($2 + 500)); local r=$?
+        tests/interop/lab.sh stop "$lab"
         return $r
     fi
     if [ "$1" = host ]; then

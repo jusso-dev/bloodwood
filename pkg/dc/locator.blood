@@ -3,12 +3,13 @@
 namespace dc
 
 // DS_FLAG bits this server can honestly set (MS-ADTS section 6.3.1.2).
-pub const DS_FLAGS: u32 = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x1000 | 0x4000 | 0x8000 | 0x1_0000
+pub const DS_FLAGS: u32 = 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x1000 | 0x4000 | 0x8000 | 0x1_0000
 pub const DS_CLOSEST: u32 = 0x80
+priv const DS_PDC: u32 = 0x1
 priv const DS_WEB_SERVICE: u32 = 0x2000
 
 /// What this server tells clients that it is.
-pub fn Core.ds_flags(c: Core) -> u32 { DS_FLAGS | (if c.config.web_services { DS_WEB_SERVICE } else { 0 }) }
+pub fn Core.ds_flags(c: Core) -> u32 { DS_FLAGS | (if c.is_pdc() { DS_PDC } else { 0 }) | (if c.config.web_services { DS_WEB_SERVICE } else { 0 }) }
 
 /// The site this server is in.
 pub fn Core.site(c: Core) -> str {
@@ -59,13 +60,14 @@ pub fn Core.locator_records(c: Core) -> Vec<(str, dns.Data)> {
     let g = c.config.gc_port
     let srv: Vec<(str, u16)> = [
         ("_ldap._tcp", l), ("_ldap._tcp.$site._sites", l), ("_ldap._tcp.dc._msdcs", l), ("_ldap._tcp.$site._sites.dc._msdcs", l),
-        ("_ldap._tcp.pdc._msdcs", l), ("_ldap._tcp.gc._msdcs", g), ("_ldap._tcp.$site._sites.gc._msdcs", g),
+        ("_ldap._tcp.gc._msdcs", g), ("_ldap._tcp.$site._sites.gc._msdcs", g),
         ("_ldap._tcp.$domain_guid.domains._msdcs", l), ("_gc._tcp", g), ("_gc._tcp.$site._sites", g),
         ("_kerberos._tcp", k), ("_kerberos._udp", k), ("_kerberos._tcp.$site._sites", k), ("_kerberos._tcp.dc._msdcs", k),
         ("_kerberos._tcp.$site._sites.dc._msdcs", k), ("_kpasswd._tcp", p), ("_kpasswd._udp", p),
         ("_ldap._tcp.domaindnszones", l), ("_ldap._tcp.$site._sites.domaindnszones", l),
         ("_ldap._tcp.forestdnszones", l), ("_ldap._tcp.$site._sites.forestdnszones", l),
     ]
+    if c.is_pdc() { srv.push(("_ldap._tcp.pdc._msdcs", l)) }
     for s in srv { out.push(("${s.0}.$dom", .Srv { priority: 0, weight: 100, port: s.1, target: host.clone() })) }
     for ip in c.config.addresses {
         for n in [dom.clone(), host.clone(), "gc._msdcs.$dom", "domaindnszones.$dom", "forestdnszones.$dom"] { out.push((n.clone(), .A(ip))) }

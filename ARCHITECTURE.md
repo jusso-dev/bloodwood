@@ -81,8 +81,23 @@ not a model of it.
 
 New servers join with an administrator's password over TLS. After that each one
 signs in to its partners with its own machine account. The RID master hands out
-blocks of RIDs, so servers never give two accounts the same SID. Roles cannot be
-moved yet.
+blocks of RIDs, so servers never give two accounts the same SID.
+
+### Operations master roles (`pkg/dir/roles.blood`, `pkg/dc/roles.blood`)
+
+The server that wants a role asks its holder. The holder writes the new name down and
+stops acting before it answers, so two servers never act in one role. The client that
+asked waits, and so do its later requests on that connection. Nobody else waits.
+
+- **The PDC emulator owns SYSVOL**, and the others copy from it. So its role only moves
+  once both servers have the same files. Files opened before the move turn read-only.
+- **Seizing** takes a role without asking, for a holder that cannot be reached. A holder
+  that answers is alive and would go on acting, so then the seizure is refused. A seized
+  RID master role skips 10,000 RIDs, and the count of RIDs handed out never goes back.
+- **After a restart** a holder waits until it has heard from another server, because its
+  roles may have been seized. An administrator can tell it to go ahead by seizing them.
+- Schema changes are referred to the schema master, and changes to the list of
+  partitions to the domain naming master.
 
 ## Storage (`app/storage.blood`)
 
@@ -162,8 +177,7 @@ objects into XML and errors into SOAP faults.
 Two more endpoints hold the actions that have no LDAP equivalent (`web_accounts.blood`
 and `web_topology.blood`): password changes, group membership through nested groups,
 name translation, and one-call descriptions of the domain, the forest and its
-controllers. They use the caller's rights for every attribute they return. Moving an
-operations master role is refused, because Bloodwood servers cannot hand roles over yet.
+controllers. They use the caller's rights for every attribute they return.
 
 A search is a cursor that belongs to one connection. A connection may have five, and
 each lasts at most 30 minutes, as on Windows.

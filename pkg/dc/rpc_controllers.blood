@@ -56,8 +56,8 @@ pub fn Core.list_names(c: Core, mut v: dir.Viewer, what: u32, names: Vec<str>) -
     let place = if what == LIST_SERVERS_FOR_DOMAIN_IN_SITE { 1u64 } else { 0 }
     let site = (try d.resolve(names.get_cloned(place) ?? "")).ok() ?? 0
     match what {
-        LIST_ROLES => for r in ["SchemaMaster", "DomainNamingMaster", "PDCEmulator", "RIDMaster", "InfrastructureMaster"] {
-            out.push(if c.role_owner(r) is .Some(id) { (N_OK, "", d.dn(id)) } else { (N_NOT_FOUND, "", "") })
+        LIST_ROLES => for r in dir.ROLES {
+            out.push(if c.dit.role_owner(r) is .Some(id) { (N_OK, "", d.dn(id)) } else { (N_NOT_FOUND, "", "") })
         }
         LIST_SITES => if d.child_named(d.heads.config, "Sites") is .Some(top) {
             for x in d.child_ids(top) { if d.get(x) is .Some(o) { if d.is_a(o, "site") && v.can_see(d, o) { out.push((N_OK, "", d.dn(x))) } } }
@@ -115,7 +115,7 @@ pub fn RpcSession.controller_info(mut s: RpcSession, c: Core, domain: str, level
     for i in 0..list.len() {
         let k = list[i]
         for t in rows[i] { w.pointer(!t.is_empty()) }
-        w.u32(if c.role_owner("PDCEmulator") == .Some(k.dsa) { 1 } else { 0 })
+        w.u32(if c.dit.role_owner(.Pdc) == .Some(k.dsa) { 1 } else { 0 })
         w.u32(1)
         if level == 1 { continue }
         w.u32(if c.is_catalog(mut s.viewer, k.dsa) { 1 } else { 0 })

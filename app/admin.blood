@@ -8,7 +8,7 @@ pub struct Args {
 }
 
 /// Options that stand alone.
-priv const SWITCHES: [str; 4] = ["disabled", "distribution", "enforced", "help"]
+priv const SWITCHES: [str; 5] = ["disabled", "distribution", "enforced", "help", "seize"]
 
 pub fn Args.parse(list: Vec<str>) -> Args fails { Failure } {
     let a = Args { words: [], options: Map.new() }
@@ -117,7 +117,7 @@ pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio,
             let _ = try std.sys.Stdio.write_out(c.ask(dc.OP_TRUST, r.encode())?)
         }
         "gpo" => c.group_policies(p.base, verb, a)?
-        "roles" => c.roles(p.base, p.config)?
+        "roles" => if verb == "take" { c.take_roles(a)? } else { c.roles(p.base, p.config)? }
         "feature" => {
             if verb != "enable" || a.word(2, "a feature name")? != "recycle-bin" { fail failure("Use: feature enable recycle-bin") }
             c.modify("", [replace("enableOptionalFeature", "CN=Partitions,${p.config}:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")])?

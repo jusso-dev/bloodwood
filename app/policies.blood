@@ -97,6 +97,40 @@ pub fn Client.roles(mut c: Client, base: str, config: str) needs { std.sys.Net, 
     }
 }
 
+/// Move roles to the server that this command talks to.
+pub fn Client.take_roles(mut c: Client, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let names: Vec<str> = a.words.slice(2, std.num.max(2, a.words.len()))
+    if names.is_empty() { fail failure("Name a role: schema, naming, pdc, rid, infrastructure or all") }
+    if names == ["all"] { names = ["schema", "naming", "pdc", "rid", "infrastructure"] }
+    let root = c.find("", 0, .Present("objectClass"), ["dsServiceName", "defaultNamingContext", "configurationNamingContext"], [])?
+    if root.len() != 1 { fail failure("The server gave no root entry") }
+    let me = root[0].text("dsServiceName")
+    let base = root[0].text("defaultNamingContext")
+    let config = root[0].text("configurationNamingContext")
+    for n in names {
+        let r: (dir.Role, str) = match n {
+            "schema" => (.Schema, "CN=Schema,$config")
+            "naming" => (.Naming, "CN=Partitions,$config")
+            "pdc" => (.Pdc, base.clone())
+            "rid" => (.Rid, "CN=RID Manager$$,CN=System,$base")
+            "infrastructure" => (.Infrastructure, "CN=Infrastructure,$base")
+            _ => fail failure("There is no role called '$n'")
+        }
+        let value: Vec<u8> = b"1".to_vec()
+        if r.0 is .Pdc { value = c.find(base, 0, .Present("objectClass"), ["objectSid"], [])?[0].values("objectSid")[0].clone() }
+        let o = c.try_call(.Modify { dn: "", mods: [dir.Mod { kind: .Add, attr: r.0.operation(), values: [value] }] })?
+        if o.code == 0 {
+            say("$n\tmoved here")
+            continue
+        }
+        // Seizing is for a holder that cannot be reached. One that answers would go on acting.
+        let lost = o.text.starts_with("000020AF") || o.text.starts_with("000021A2")
+        if a.option("seize").is_none() || !lost { fail failure("$n: ${readable(o)}") }
+        c.call(.Modify { dn: r.1.clone(), mods: [dir.Mod { kind: .Replace, attr: "fSMORoleOwner", values: [dir.text_bytes(me)] }] }, [])?
+        say("$n\tseized")
+    }
+}
+
 test "policy links survive reading and writing" {
     let text = "[LDAP://CN={A},CN=Policies;0][ldap://cn={B},CN=Policies;2]"
     let l = read_links(text)

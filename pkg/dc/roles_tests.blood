@@ -1,0 +1,176 @@
+/// Moving roles between two servers, with the messages passed by hand.
+namespace dc
+
+/// Two servers of one domain, and the first one's view of the second's machine account.
+priv fn pair() -> (Core, Core, dir.Viewer) needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, dir.Corrupt, std.sys.IoError, std.Malformed } {
+    let a = lab()?
+    let id = sec.Guid { b: [9; 16] }
+    a.dit.begin()
+    let made = a.dit.add_controller("dc2", id, "another-machine-secret")?
+    let _ = a.dit.commit()
+    let d = dir.adopt(a.dit.changes([]), std.crypto.SipKey.from_bytes([3; 16]), Vec.filled(32, 4), id, made.0, made.1, a.dit.now)?
+    let _ = d.commit()
+    let account = a.dit.by_guid(made.1) ?? 0
+    (a, Core.new(move d, Config {}), dir.Viewer.new(a.dit.token_for(account), account))
+}
+
+priv fn holders(c: Core) -> u64 {
+    let n: u64 = 0
+    for r in dir.ROLES { if c.dit.has_role(r) { n += 1 } }
+    n
+}
+
+/// The next RID that the RID master will hand out.
+priv fn pool(c: Core) -> i64 { if c.dit.get(c.dit.role_object(.Rid) ?? 0) is .Some(o) { (o.int(dir.A_RID_AVAILABLE_POOL) ?? 0) & 0xffff_ffff } else { 0 } }
+
+test "a role moves when its holder gives it, and never to two servers" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let (a, b, machine) = pair()?
+        assert holders(a) == 5 && holders(b) == 0
+        for r in dir.ROLES {
+            let answer = a.hand_over(machine, b.role_request(r))?
+            // The holder has stopped acting before the other server starts.
+            assert !a.dit.has_role(r) && !b.dit.has_role(r)
+            assert b.take_role(r, answer)?
+            assert b.dit.has_role(r)
+            // It cannot be given twice.
+            assert (try a.hand_over(machine, b.role_request(r))).is_err()
+        }
+        assert holders(a) == 0 && holders(b) == 5
+        // The new RID master carries on where the last one stopped.
+        a.dit.begin()
+        assert (try a.dit.grant_rid_block(a.dit.child_named(a.dit.heads.computer, "RID Set") ?? 0)).is_err()
+        a.dit.abort()
+        b.dit.begin()
+        let next = pool(a)
+        b.dit.grant_rid_block(b.dit.child_named(b.dit.heads.computer, "RID Set") ?? 0)?
+        let _ = b.dit.commit()
+        assert next > 0 && pool(b) == next + 500
+        assert b.root_dse(["validFSMOs"], dir.Viewer.system())[0].1.len() == 5 && a.root_dse(["validFSMOs"], dir.Viewer.system()).is_empty()
+        assert b.ds_flags() & 1 == 1 && a.ds_flags() & 1 == 0
+    }
+}
+
+test "roles go only to a domain controller that asks for itself" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let (a, b, machine) = pair()?
+        let ask = b.role_request(.Rid)
+        let admin = a.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        let guest = a.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Guest")) ?? 0
+        for who in [admin, guest, 0u64] { assert (try a.hand_over(dir.Viewer.new(a.dit.token_for(who), who), ask)).is_err() }
+        assert (try a.partner_operation(machine, false, OP_ROLE, ask)).is_err()
+        assert (try a.partner_operation(dir.Viewer.new(a.dit.token_for(admin), admin), true, OP_ROLE, ask)).is_err()
+        for n in 0..ask.len() {
+            let _ = try a.hand_over(machine, ask.slice(0, n))
+            assert a.dit.has_role(.Rid)
+        }
+        // A server that has not heard from anyone since it started may have lost its roles.
+        let c = lab()?
+        c.dit.settling = true
+        c.dit.begin()
+        assert (try c.dit.grant_rid_block(c.dit.child_named(c.dit.heads.computer, "RID Set") ?? 0)).is_err()
+        assert (try c.dit.give_role(.Pdc, c.dit.heads.dsa)).is_err()
+        c.dit.abort()
+        assert !c.is_pdc() && c.ds_flags() & 1 == 0 && c.root_dse(["validFSMOs"], dir.Viewer.system()).is_empty()
+        // A seizure that fails leaves it unsure. One that works settles that role and no other.
+        let id = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        let me = dir.Viewer.new(c.dit.token_for(id), id)
+        provide { FullStore } { assert (try c.seize_role(me, .Rid)).is_err() }
+        assert !c.dit.acts_as(.Rid)
+        c.seize_role(me, .Rid)?
+        assert c.dit.acts_as(.Rid) && !c.dit.acts_as(.Schema) && !c.is_pdc()
+    }
+}
+
+test "a client waits for a role, and its next request waits behind it" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let (a, b, machine) = pair()?
+        let admin = b.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        let s = Session.new(b, .Tls, false)
+        let bind = ldap.Request { id: 1, op: .Bind { version: 3, name: "administrator@corp.example.test", auth: .Simple(dir.text_bytes(PW)) }, controls: [] }.encode()
+        let become: ldap.Op = .Modify { dn: "", mods: [dir.put("becomeRidMaster", "1")] }
+        let out: Vec<u8> = []
+        assert s.feed(mut b, bind, mut out)
+        out = []
+        let both = ldap.Request { id: 2, op: become.clone(), controls: [] }.encode()
+        both.push_bytes(ldap.Request { id: 3, op: .Extended { oid: "1.3.6.1.4.1.4203.1.11.3", value: [] }, controls: [] }.encode())
+        assert s.feed(mut b, both, mut out) && out.is_empty() && s.wish.is_some()
+        assert s.feed(mut b, [], mut out) && out.is_empty()
+        assert b.take_role(.Rid, a.hand_over(machine, b.role_request(.Rid))?)?
+        assert s.role_settled(mut b, .None, mut out) && s.wish.is_none()
+        let first = ldap.message_len(out)? ?? 0
+        let one = ldap.decode_response(out.slice(0, first))?
+        let two = ldap.decode_response(out.slice(first, out.len()))?
+        assert one.id == 2 && two.id == 3
+        if one.reply is .Result { outcome, .. } { assert outcome.code == 0 } else { assert false }
+        // Asking again succeeds at once. The PDC emulator needs the domain's SID.
+        out = []
+        assert s.feed(mut b, ldap.Request { id: 4, op: become, controls: [] }.encode(), mut out) && s.wish.is_none() && out.len() > 0
+        assert s.feed(mut b, ldap.Request { id: 5, op: .Modify { dn: "", mods: [dir.put("becomePdc", "1")] }, controls: [] }.encode(), mut out) && s.wish.is_none()
+        // An ordinary user may not ask.
+        assert (try b.role_path(dir.Viewer.new(b.dit.token_for(b.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Guest")) ?? 0), 0), .Rid)).is_err()
+        assert (try b.role_path(dir.Viewer.new(b.dit.token_for(admin), admin), .Pdc)).is_ok()
+    }
+}
+
+test "a seized RID master role skips RIDs, and only its holder changes the schema" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let (a, b, _) = pair()?
+        let id = b.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        let admin = dir.Viewer.new(b.dit.token_for(id), id)
+        let before = pool(b)
+        // Another server cannot be named, and a user cannot do this at all.
+        let theirs: Vec<dir.Mod> = [dir.Mod { kind: .Replace, attr: "fSMORoleOwner", values: [dir.text_bytes(a.dit.dn(a.dit.heads.dsa))] }]
+        b.dit.begin()
+        assert (try b.dit.modify(admin, b.dit.role_object(.Rid) ?? 0, theirs, dir.How {})).is_err()
+        b.dit.abort()
+        // Schema changes belong on the schema master.
+        let change: Vec<dir.Mod> = [dir.Mod { kind: .Replace, attr: "adminDescription", values: [b"x"] }]
+        let cn = b.dit.child_named(b.dit.heads.schema, "Common-Name") ?? 0
+        b.dit.begin()
+        match (try b.dit.modify(admin, cn, change, dir.How {})) { .Err(f) => { assert f.code == dir.REFERRAL }, .Ok(_) => { assert false } }
+        b.dit.abort()
+        for r in dir.ROLES { b.seize_role(admin, r)? }
+        assert holders(b) == 5 && pool(b) == before + 10000
+        b.dit.begin()
+        b.dit.modify(admin, cn, change, dir.How {})?
+        let _ = b.dit.commit()
+        // When the lost server comes back it finds out, and gives way.
+        a.take_changes(b.dit.changes(a.dit.vector()))?
+        assert holders(a) == 0 && holders(b) == 5
+    }
+}
+
+/// A share with one file.
+layer OneFile(text: str): Files {
+    fn stat(path: str) -> Option<FileInfo> {
+        if path.is_empty() { return .Some(FileInfo { name: "", is_dir: true, size: 0, modified: 0 }) }
+        if path == "a.txt" { .Some(FileInfo { name: "a.txt", is_dir: false, size: text.len(), modified: 0 }) } else { .None }
+    }
+    fn list(path: str) -> Vec<FileInfo> { if path.is_empty() { [FileInfo { name: "a.txt", is_dir: false, size: text.len(), modified: 0 }] } else { [] } }
+    fn read(_path: str, offset: u64, _len: u64) -> Option<Vec<u8>> { .Some(dir.text_bytes(text).slice(offset, text.len())) }
+    fn make(_path: str, _is_dir: bool) -> bool { false }
+    fn write(_path: str, _offset: u64, _data: [u8]) -> bool { false }
+    fn replace(_path: str, data: [u8]) -> bool { dir.bytes_text(data) == "new" }
+    fn resize(_path: str, _len: u64) -> bool { false }
+    fn remove(_path: str) -> bool { false }
+    fn rename(_from: str, _to: str) -> bool { false }
+}
+
+test "the PDC emulator role only goes to a server that has every file" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let (a, b, machine) = provide { NoFiles } { pair()? }
+        let ask: Vec<u8> = provide { OneFile("old") } { b.role_request(.Pdc) }
+        let answer: Vec<u8> = provide { OneFile("new") } { a.hand_over(machine, ask)? }
+        // The file comes, and the role does not.
+        assert a.dit.has_role(.Pdc)
+        provide { OneFile("old") } { assert !b.take_role(.Pdc, answer)? }
+        // A server that cannot write the file is told, and does not ask for ever.
+        provide { NoFiles } { assert (try b.take_role(.Pdc, answer)).is_err() }
+        assert a.dit.has_role(.Pdc) && !b.dit.has_role(.Pdc)
+        ask = provide { OneFile("new") } { b.role_request(.Pdc) }
+        answer = provide { OneFile("new") } { a.hand_over(machine, ask)? }
+        assert !a.dit.has_role(.Pdc)
+        provide { OneFile("new") } { assert b.take_role(.Pdc, answer)? }
+    }
+}

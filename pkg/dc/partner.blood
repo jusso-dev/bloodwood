@@ -9,6 +9,7 @@ pub const OP_JOIN: str = "2.25.226789364328980999206227386426424181753.2"
 pub const OP_RIDS: str = "2.25.226789364328980999206227386426424181753.3"
 pub const OP_FILES: str = "2.25.226789364328980999206227386426424181753.5"
 pub const OP_TRUST: str = "2.25.226789364328980999206227386426424181753.6"
+pub const OP_ROLE: str = "2.25.226789364328980999206227386426424181753.7"
 pub const OP_STATUS: str = "2.25.226789364328980999206227386426424181753.4"
 
 /// Replicating Directory Changes, and the right that adds secrets.
@@ -76,13 +77,15 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
     let bad = refuse(dir.UNWILLING, 0x57, "The request is not valid")
     let head: dir.Obj = c.dit.edit(c.dit.heads.domain)?
     match oid {
-        _ if oid == OP_CHANGES || oid == OP_FILES => {
+        _ if oid == OP_CHANGES || oid == OP_FILES || oid == OP_ROLE => {
             for r in [R_GET_CHANGES, R_GET_CHANGES_ALL] {
                 if !v.may(c.dit, head, sec.CONTROL_ACCESS, [dir.guid_of(r)]) { fail refuse(dir.INSUFFICIENT_ACCESS, 0x2105, "You may not replicate this directory") }
             }
+            if oid == OP_ROLE { return c.hand_over(v, value)? }
             if oid == OP_FILES {
-                if !c.is_pdc() { fail refuse(dir.UNWILLING, 0x57, "This server does not own the SYSVOL files") }
-                return mirror_answer(value) catch { _ => fail bad }
+                if !c.dit.has_role(.Pdc) { fail refuse(dir.UNWILLING, 0x57, "This server does not own the SYSVOL files") }
+                let (answer, _) = mirror_answer(value) catch { _ => fail bad }
+                return answer
             }
             let has = dir.decode_vector(value) catch { _ => fail bad }
             c.dit.changes(has)
@@ -159,6 +162,7 @@ pub fn Core.take_changes(mut c: Core, message: [u8]) -> u64 needs { Store, std.s
     match r {
         .Ok(n) => {
             c.finish(true)?
+            c.dit.settling = false
             n
         }
         .Err(f) => {

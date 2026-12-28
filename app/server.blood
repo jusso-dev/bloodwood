@@ -31,10 +31,13 @@ pub struct Conn {
     questions: Vec<Vec<u8>> = []
     partner: u64 = 0
     step: Step = .Connecting
+    /// This connection fetches a role for a client, rather than changes.
+    errand: Option<Errand> = .None
+    fetched: bool = false
 }
 
 @derive(Copy, Eq)
-pub enum Step { Connecting, SigningIn, AskingRids, Pulling, Copying, Done }
+pub enum Step { Connecting, SigningIn, AskingRids, Pulling, Copying, TakingRole, Done }
 
 /// A partner and when to pull from it next.
 pub struct Pull {
@@ -70,9 +73,14 @@ pub struct Loop {
     interval: i64
     /// The change number when policy folders were last checked.
     policies_at: u64 = 0
+    unsure: bool = false
     asks: Vec<Option<Ask>> = []
     /// Forwarded answers for TCP connections, by slot and age.
     answers: Vec<(u64, u64, Vec<u8>)> = []
+    /// Roles that clients asked for, by slot and age.
+    wanted: Vec<(u64, u64, dir.Role)> = []
+    /// Roles that arrived or did not, for the clients waiting for them, by slot and age.
+    settled: Vec<(u64, u64, Option<dir.Fault>)> = []
 }
 
 priv const MAX_CONNS: u64 = 4000
@@ -146,6 +154,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     }
     std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port}, SMB ${s.smb_port}, RPC ${s.rpc_port})")
 
+    if l.core.dit.settling && dir.ROLES.any({ r => l.core.dit.has_role(r) }) { l.core.log("holding back in this server's roles until another server has been heard from") }
     let events: Vec<std.sys.PollEvent> = []
     let next_chore: i64 = 0
     while !((try std.sys.Signals.try_recv(signals)).ok() is .Some(.Some(_))) {
@@ -175,14 +184,26 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
             l.put_conn(mut poller, a.0, move c)
             l.drive(mut poller, server, a.0)
         }
+        for a in std.mem.replace(mut l.wanted, []) { l.fetch_role(mut poller, a.0, a.1, a.2) }
+        l.tend_errands(mut poller)
+        for a in std.mem.replace(mut l.settled, []) {
+            if a.0 >= l.conns.len() || l.ages[a.0] != a.1 { continue }
+            let .Some(c) = std.mem.replace(mut l.conns[a.0], .None) else { continue }
+            c.role_settled(mut l.core, a.2)
+            l.put_conn(mut poller, a.0, move c)
+            l.drive(mut poller, server, a.0)
+        }
         if l.core.dit.now >= next_chore {
             l.sweep(mut poller)
             l.chores()
             next_chore = l.core.dit.now + 60
         }
-        if l.core.dit.usn != l.policies_at {
+        // A role holder's upkeep starts when it is sure of its roles, not only when something changes.
+        if l.core.dit.usn != l.policies_at || l.unsure != l.core.dit.settling {
+            l.unsure = l.core.dit.settling
             l.policies_at = l.core.dit.usn
             make_policy_folders(home, l.core)
+            l.core.keep_pdc_record()
         }
         l.adopt_partners()
         l.start_pulls(mut poller)
@@ -203,7 +224,7 @@ priv fn Loop.close(move l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net
     for x in move conns { if move x is .Some(c) { c.close(mut poller) } }
 }
 
-priv fn Conn.close(move c: Conn, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+pub fn Conn.close(move c: Conn, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
     let Conn { wire, .. } = move c
     wire.close(mut poller)
 }
@@ -290,6 +311,8 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
         for q in std.mem.replace(mut c.questions, []) {
             if l.core.dns_forward(q) is .Some(f) { l.ask(mut poller, q, f.0, f.1, .Stream { slot, age: l.ages[slot] }) }
         }
+        // This connection's slot looks free until it is put back, so connecting has to wait.
+        if c.role_wanted() is .Some(r) { l.wanted.push((slot, l.ages[slot], r)) }
         if !open { c.closing = true }
         alive = c.send()
         // Whoever asks and does not read must not fill the memory.
@@ -443,8 +466,40 @@ priv fn Wire.close(move w: Wire, mut poller: std.sys.Poller) needs { std.sys.Net
 /// a short queue keeps a flood of tiny messages from holding up everyone else.
 priv const PIECE: u64 = 4096
 
+/// A role that this connection's client has just asked for, once.
+priv fn Conn.role_wanted(mut c: Conn) -> Option<dir.Role> {
+    let new = false
+    if c.session is .Some(s) { if s.wish is .Some(w) { new = !w.asked } }
+    if c.web is .Some(s) { if s.wish is .Some(w) { new = !w.asked } }
+    if !new { return .None }
+    let role: Option<dir.Role> = .None
+    if std.mem.replace(mut c.session, .None) is .Some(x) {
+        role = dc.mark_asked(mut x.wish)
+        c.session = .Some(x)
+    }
+    if std.mem.replace(mut c.web, .None) is .Some(x) {
+        role = dc.mark_asked(mut x.wish)
+        c.web = .Some(x)
+    }
+    role
+}
+
+/// Tell this connection's client what became of the role.
+priv fn Conn.role_settled(mut c: Conn, mut core: dc.Core, problem: Option<dir.Fault>) needs { dc.Store, dc.Files, std.sys.Random } {
+    let out: Vec<u8> = []
+    if std.mem.replace(mut c.session, .None) is .Some(x) {
+        if !x.role_settled(mut core, problem, mut out) { c.closing = true }
+        c.session = .Some(x)
+    }
+    if std.mem.replace(mut c.web, .None) is .Some(x) {
+        if !x.role_settled(mut core, problem, mut out) { c.closing = true }
+        c.web = .Some(x)
+    }
+    c.tx.push_bytes(out)
+}
+
 /// Hand new bytes to the service this connection belongs to.
-priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random } {
+priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random, std.sys.Clock } {
     let from: u64 = 0
     while from < l.data.len() && !c.closing {
         let to = std.num.min(from + PIECE, l.data.len())
@@ -456,7 +511,7 @@ priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.s
     }
 }
 
-priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Store, dc.Files, std.sys.Random } {
+priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Store, dc.Files, std.sys.Random, std.sys.Clock } {
     let out: Vec<u8> = []
     if c.session is .Some(s) {
         let x = s.clone()

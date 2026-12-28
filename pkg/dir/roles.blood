@@ -1,0 +1,158 @@
+/// The five operations master roles (MS-ADTS section 3.1.1.1.11): updates that only one server at a
+/// time may make. An attribute of one object per role names the server that holds it.
+///
+/// A role moves in one of two ways. Its holder gives it away, and from that moment no longer acts
+/// in it, so two servers never hold it at once. Or, when the holder is lost, another server seizes
+/// it by writing its own name.
+namespace dir
+
+@derive(Copy, Eq, Show)
+pub enum Role { Schema, Naming, Pdc, Rid, Infrastructure }
+
+/// In the order that the directory replication interface lists them.
+pub const ROLES: [Role; 5] = [.Schema, .Naming, .Pdc, .Rid, .Infrastructure]
+
+/// RIDs left out when the RID master role is seized. The lost holder may have handed out blocks
+/// that nobody here has heard of.
+priv const SEIZED_RID_GAP: i64 = 10000
+
+/// The name that Microsoft's web services use.
+pub fn Role.name(r: Role) -> str {
+    match r {
+        .Schema => "SchemaMaster"
+        .Naming => "DomainNamingMaster"
+        .Pdc => "PDCEmulator"
+        .Rid => "RIDMaster"
+        .Infrastructure => "InfrastructureMaster"
+    }
+}
+
+/// The root DSE attribute that asks a server to take the role.
+pub fn Role.operation(r: Role) -> str {
+    match r {
+        .Schema => "becomeSchemaMaster"
+        .Naming => "becomeDomainMaster"
+        .Pdc => "becomePdc"
+        .Rid => "becomeRidMaster"
+        .Infrastructure => "becomeInfrastructureMaster"
+    }
+}
+
+pub fn role_named(name: str) -> Option<Role> {
+    for r in ROLES { if r.name() == name { return .Some(r) } }
+    .None
+}
+
+/// The role that writing a root DSE attribute asks for.
+pub fn role_of_operation(attr: str) -> Option<Role> {
+    let a = fold(attr)
+    // The difference between these two only shows in a domain with Windows NT 4.0 servers.
+    if a == "becomepdcwithcheckpoint" { return .Some(.Pdc) }
+    for r in ROLES { if fold(r.operation()) == a { return .Some(r) } }
+    .None
+}
+
+/// The control access right that lets someone move the role.
+priv fn Role.right(r: Role) -> sec.Guid {
+    guid_of(match r {
+        .Schema => "e12b56b6-0a95-11d1-adbb-00c04fd8d5cd"
+        .Naming => "014bf69c-7b3b-11d1-85f6-08002be74fab"
+        .Pdc => "bae50096-4752-11d1-9052-00c04fc2d4cf"
+        .Rid => "d58d5f36-0a98-11d1-adbb-00c04fd8d5cd"
+        .Infrastructure => "cc17b1fb-33d9-11d2-97d4-00c04fd8d5cd"
+    })
+}
+
+/// The object that represents a role.
+pub fn Dit.role_object(d: Dit, r: Role) -> Option<u64> {
+    match r {
+        .Schema => .Some(d.heads.schema)
+        .Naming => d.child_named(d.heads.config, "Partitions")
+        .Pdc => .Some(d.heads.domain)
+        .Rid => d.rid_manager()
+        .Infrastructure => d.child_named(d.heads.domain, "Infrastructure")
+    }
+}
+
+/// The holder of a role, as the number of its NTDS Settings object.
+pub fn Dit.role_owner(d: Dit, r: Role) -> Option<u64> {
+    let .Some(id) = d.role_object(r) else { return .None }
+    if d.get(id) is .Some(o) { o.target(A_FSMO_ROLE_OWNER) } else { .None }
+}
+
+/// Whether this server is written down as the holder. [[Dit.acts_as]] is what decides who may act.
+pub fn Dit.has_role(d: Dit, r: Role) -> bool { d.heads.dsa != 0 && d.role_owner(r) == .Some(d.heads.dsa) }
+
+/// Whether this server may act in a role: it holds it, and since it started it has heard from
+/// another server or been told to go ahead (`IsEffectiveRoleOwner` in MS-ADTS section 3.1.1.5.1.8).
+pub fn Dit.acts_as(d: Dit, r: Role) -> bool { d.has_role(r) && (!d.settling || d.confirmed.contains(r)) }
+
+/// Refuse to act in a role that this server does not hold, or cannot be sure of.
+pub fn Dit.check_acts(d: Dit, r: Role) fails { Fault } {
+    // ERROR_DS_INVALID_ROLE_OWNER and ERROR_DS_ROLE_NOT_VERIFIED
+    if !d.has_role(r) { fail fault(UNWILLING, 0x20ae, "This server does not hold the ${r.name()} role") }
+    if !d.acts_as(r) { fail fault(BUSY, 0x21a2, "This server has not heard from another one since it started, so it cannot be sure that it still holds the ${r.name()} role") }
+}
+
+/// Refuse someone who may not move a role.
+pub fn Dit.check_may_move(d: Dit, v: Viewer, r: Role) fails { Fault } {
+    let .Some(id) = d.role_object(r) else { fail no_object("") }
+    let .Some(o) = d.get(id) else { fail no_object("") }
+    if !v.may(d, o, sec.CONTROL_ACCESS, [r.right()]) { fail denied("you may not move the ${r.name()} role") }
+}
+
+/// As the holder, give a role to another server.
+pub fn Dit.give_role(mut d: Dit, r: Role, to: u64) fails { Fault } {
+    d.check_acts(r)?
+    let .Some(id) = d.role_object(r) else { fail no_object("") }
+    let .Some(x) = d.get(to) else { fail no_object("") }
+    if !d.is_a(x, "nTDSDSA") || x.is_deleted() { fail fault(UNWILLING, 0x57, "Only a domain controller can hold a role") }
+    let o = d.edit(id)?
+    d.set_one(mut o, A_FSMO_ROLE_OWNER, id_bytes(to))
+    d.touch(mut o)
+    d.put(move o)
+}
+
+/// A client writes a role's owner, which is how a role is seized. A server can only be made to take
+/// a role itself: naming another one would leave that server unaware of it.
+pub fn Dit.check_seizure(mut d: Dit, v: Viewer, before: Obj, mut o: Obj, m: Mod) fails { Fault } {
+    let r: Option<Role> = match d.class_name(before) {
+        "dMD" => .Some(.Schema)
+        "crossRefContainer" => .Some(.Naming)
+        "domainDNS" => .Some(.Pdc)
+        "rIDManager" => .Some(.Rid)
+        "infrastructureUpdate" => .Some(.Infrastructure)
+        _ => .None
+    }
+    let .Some(role) = r else { fail fault(UNWILLING, 0x57, "This object does not stand for a role") }
+    if !v.may(d, before, sec.CONTROL_ACCESS, [role.right()]) { fail denied("you may not move the ${role.name()} role") }
+    let named = m.values.len() == 1 && !(m.kind is .Delete) && (try d.resolve(bytes_text(m.values[0]))).ok() == .Some(d.heads.dsa)
+    if !named { fail fault(UNWILLING, 0x20ae, "A role can only be seized by the server that is asked, so give its own NTDS Settings object") }
+    d.set_one(mut o, A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))
+    if role is .Rid && !d.acts_as(.Rid) {
+        let pool = o.int(A_RID_AVAILABLE_POOL) ?? 0
+        if (pool & 0xffff_ffff) + SEIZED_RID_GAP > pool >> 32 { fail fault(UNWILLING, 0x2010, "The domain has run out of RIDs") }
+        d.set_int(mut o, A_RID_AVAILABLE_POOL, pool + SEIZED_RID_GAP)
+    }
+    // Whoever seizes a role says that its last holder is gone, so there is nobody to wait for.
+    if !d.confirmed.contains(role) { d.confirmed.push(role) }
+}
+
+/// Which role a change belongs to, if any (`RoleUpdateScope` in MS-ADTS section 3.1.1.5.1.8): schema
+/// objects to the schema master, and the list of partitions to the domain naming master.
+priv fn Dit.role_for(d: Dit, id: u64, class: str, attrs: Vec<str>) -> Option<Role> {
+    if d.nc_of(id) == d.heads.schema { return .Some(.Schema) }
+    if class == "crossRef" { return .Some(.Naming) }
+    if class != "crossRefContainer" { return .None }
+    // The forest's functional level is a matter of the schema.
+    .Some(if attrs.len() > 0 && !attrs.any({ a => a != "msds-behavior-version" }) { .Schema } else { .Naming })
+}
+
+/// Refuse a change that only the holder of a role makes.
+pub fn Dit.check_master(d: Dit, v: Viewer, id: u64, class: str, attrs: Vec<str>) fails { Fault } {
+    if v.token.is_system { return }
+    let .Some(r) = d.role_for(id, class, attrs) else { return }
+    // ERROR_DS_REFERRAL
+    if !d.has_role(r) { fail fault(REFERRAL, 0x202b, "Only the ${r.name()} makes this change") }
+    d.check_acts(r)?
+}

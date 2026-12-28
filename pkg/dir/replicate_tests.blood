@@ -314,3 +314,37 @@ test "a second server joins, gets its own RIDs, and both keep working" {
         assert bob.password_is("Blue-Gum-Leaf-88")
     }
 }
+
+test "RIDs that a lost RID master handed out are never handed out again" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        for grants in [(6u64, 1u64), (25, 1), (1, 6), (0, 0)] {
+            let l = servers(2)?
+            let a: Dit = l[0].clone()
+            let set = a.child_named(a.heads.computer, "RID Set") ?? 0
+            for _i in 0..grants.0 {
+                a.begin()
+                a.grant_rid_block(set)?
+                let _ = a.commit()
+            }
+            let b: Dit = l[1].clone()
+            // The second copy of the forest takes the role as if it were another server.
+            b.begin()
+            let o = b.edit(b.rid_manager() ?? 0)?
+            b.set_int(mut o, A_RID_AVAILABLE_POOL, (o.int(A_RID_AVAILABLE_POOL) ?? 0) + 10000)
+            b.put(move o)
+            let _ = b.commit()
+            for _i in 0..grants.1 {
+                b.begin()
+                b.grant_rid_block(set)?
+                let _ = b.commit()
+            }
+            let high = std.num.max(free_rids(a), free_rids(b))
+            l[0] = a
+            l[1] = b
+            settle(mut l)?
+            assert free_rids(l[0]) == high && free_rids(l[1]) == high && agree(l)
+        }
+    }
+}
+
+priv fn free_rids(d: Dit) -> i64 { if d.get(d.rid_manager() ?? 0) is .Some(o) { (o.int(A_RID_AVAILABLE_POOL) ?? 0) & 0xffff_ffff } else { 0 } }

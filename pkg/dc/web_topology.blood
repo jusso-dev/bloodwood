@@ -8,26 +8,12 @@ priv const CR_DOMAIN: i64 = 2
 priv const CR_NOT_IN_GC: i64 = 4
 
 /// The operations master roles, in the order Windows lists them.
-priv const ROLES: [str; 5] = ["PDCEmulator", "RIDMaster", "InfrastructureMaster", "SchemaMaster", "DomainNamingMaster"]
-
-/// Which server holds a role, as the number of its NTDS Settings object.
-pub fn Core.role_owner(c: Core, role: str) -> Option<u64> {
-    let d = c.dit
-    let at: Option<u64> = match role {
-        "PDCEmulator" => .Some(d.heads.domain)
-        "SchemaMaster" => .Some(d.heads.schema)
-        "DomainNamingMaster" => d.child_named(d.heads.config, "Partitions")
-        "InfrastructureMaster" => d.child_named(d.heads.domain, "Infrastructure")
-        _ => if d.child_named(d.heads.domain, "System") is .Some(s) { d.child_named(s, "RID Manager$$") } else { .None }
-    }
-    let .Some(id) = at else { return .None }
-    if d.get(id) is .Some(o) { o.target(dir.A_FSMO_ROLE_OWNER) } else { .None }
-}
+priv const ROLE_ORDER: [dir.Role; 5] = [.Pdc, .Rid, .Infrastructure, .Schema, .Naming]
 
 /// The host name of a server, given its NTDS Settings object.
 priv fn Core.dsa_host(c: Core, mut v: dir.Viewer, dsa: u64) -> str { if c.dit.get(dsa) is .Some(o) { c.field(mut v, o.parent, "dNSHostName") } else { "" } }
 
-priv fn Core.role_host(c: Core, mut v: dir.Viewer, role: str) -> str { if c.role_owner(role) is .Some(id) { c.dsa_host(mut v, id) } else { "" } }
+priv fn Core.role_host(c: Core, mut v: dir.Viewer, role: dir.Role) -> str { if c.dit.role_owner(role) is .Some(id) { c.dsa_host(mut v, id) } else { "" } }
 
 /// NTDS Settings objects of every server in the forest.
 pub fn Core.all_dsas(c: Core) -> Vec<u64> {
@@ -73,13 +59,52 @@ priv fn hex(s: str) -> Vec<u8> {
     out
 }
 
-/// Requests to the TopologyManagement endpoint. Moving a role is not offered: the protocol between
-/// Bloodwood servers cannot do that yet.
+/// Move a role here (MS-ADCAP section 3.4.4.6). The answer waits when another server has to be asked.
+priv fn WebSession.move_role(mut s: WebSession, mut c: Core, q: web.Request, body: web.Node) -> Vec<u8> needs { Store, std.sys.Random } fails { web.Fault } {
+    let op = "MoveADOperationMasterRole"
+    let name = body.child_text(CA, "OperationMasterRole") ?? "PDCEmulator"
+    let .Some(role) = dir.role_named(name) else { fail argument_fault(op, "OperationMasterRole", "There is no role called '$name'") }
+    let w = RoleWish { role, seize: dir.fold(body.child_text(CA, "Seize") ?? "false") is "true" | "1", relates_to: q.id.clone() }
+    match (try c.role_path(s.viewer, role)) {
+        .Ok(.Here) => s.role_answer(mut c, w, .None)
+        .Ok(.Ask(_)) => {
+            s.wish = .Some(w)
+            []
+        }
+        .Err(f) => {
+            // Someone without the right may not seize the role either.
+            if !w.seize || !may_seize(f) { fail error_fault(op, f) }
+            s.role_answer(mut c, w, .Some(f.clone()))
+        }
+    }
+}
+
+/// The answer once a role has moved, or could not. A lost holder's role is seized if that was asked.
+pub fn WebSession.role_answer(mut s: WebSession, mut c: Core, w: RoleWish, problem: Option<dir.Fault>) -> Vec<u8> needs { Store, std.sys.Random } {
+    let op = "MoveADOperationMasterRole"
+    let left = problem.clone()
+    let seized = false
+    if problem is .Some(f) {
+        if c.dit.acts_as(w.role) {
+            // It came by ordinary replication in the meantime.
+            left = .None
+        } else if w.seize && may_seize(f) {
+            left = (try c.seize_role(s.viewer, w.role)).err()
+            seized = left.is_none()
+        }
+    }
+    if left is .Some(f) { return error_fault(op, f).encode(w.relates_to) }
+    let out = start_action(web.Request { action: "$CA/TopologyManagement/$op", id: w.relates_to.clone(), headers: [], body: .None }, op)
+    out.leaf("", "WasSeized", if seized { "true" } else { "false" })
+    finish_action(mut out)
+}
+
+/// Requests to the TopologyManagement endpoint.
 pub fn WebSession.topology(mut s: WebSession, mut c: Core, q: web.Request) -> Vec<u8> needs { Store, std.sys.Random } fails { web.Fault } {
     let head = "$CA/TopologyManagement/"
     if !q.action.starts_with(head) { fail unsupported(q.action) }
     let op: str = q.action[head.len()..].clone()
-    if !(op is "GetVersion" | "GetADDomain" | "GetADForest" | "GetADDomainController" | "ChangeOptionalFeature") { fail unsupported(q.action) }
+    if !(op is "GetVersion" | "GetADDomain" | "GetADForest" | "GetADDomainController" | "ChangeOptionalFeature" | "MoveADOperationMasterRole") { fail unsupported(q.action) }
     let w = start_action(q, op)
     if op == "GetVersion" {
         w.leaf("", "VersionMajor", "1")
@@ -91,6 +116,7 @@ pub fn WebSession.topology(mut s: WebSession, mut c: Core, q: web.Request) -> Ve
     c.check_server(op, q)?
     let .Some(body) = q.body else { fail argument_fault(op, op, "The request is empty") }
     if !body.is(CA, "${op}Request") { fail argument_fault(op, op, "The request is not a ${op}Request") }
+    if op == "MoveADOperationMasterRole" { return s.move_role(mut c, q, body)? }
     match op {
         "GetADDomain" => c.put_domain(mut s.viewer, mut w)
         "GetADForest" => c.put_forest(mut s.viewer, mut w)
@@ -143,14 +169,14 @@ priv fn Core.put_domain(c: Core, mut v: dir.Viewer, mut w: web.Writer) {
     put_field(mut w, "ForeignSecurityPrincipalsContainer", c.container(hex("22b70c67d56e4efb91e9300fca3dc1aa")))
     // A forest has one domain here, so the domain is its root.
     w.leaf("", "Forest", dns)
-    put_field(mut w, "InfrastructureMaster", c.role_host(mut v, "InfrastructureMaster"))
+    put_field(mut w, "InfrastructureMaster", c.role_host(mut v, .Infrastructure))
     let interval = c.field(mut v, id, "msDS-LogonTimeSyncInterval")
     put_field(mut w, "LastLogonReplicationInterval", if interval.is_empty() { "" } else { "P${interval}D" })
     put_field(mut w, "ManagedBy", c.field(mut v, id, "managedBy"))
     w.leaf("", "NetBIOSName", c.dit.netbios_name())
-    put_field(mut w, "PDCEmulator", c.role_host(mut v, "PDCEmulator"))
+    put_field(mut w, "PDCEmulator", c.role_host(mut v, .Pdc))
     put_nil(mut w, "ParentDomain")
-    put_field(mut w, "RIDMaster", c.role_host(mut v, "RIDMaster"))
+    put_field(mut w, "RIDMaster", c.role_host(mut v, .Rid))
     put_field(mut w, "SystemsContainer", c.container(hex("ab1d30f3768811d1aded00c04fd8d5cd")))
     put_field(mut w, "UsersContainer", c.container(hex("a9d1ca15768811d1aded00c04fd8d5cd")))
     w.close()
@@ -179,7 +205,7 @@ priv fn Core.put_controller_of(c: Core, mut v: dir.Viewer, mut w: web.Writer, na
     w.leaf("", "NTDSSettingsObjectDN", d.dn(dsa))
     put_field(mut w, "Name", c.field(mut v, server.id, "name"))
     w.open("", "OperationMasterRole")
-    for r in ROLES { if c.role_owner(r) == .Some(dsa) { w.leaf("", "ActiveDirectoryOperationMasterRole", r) } }
+    for r in ROLE_ORDER { if c.dit.role_owner(r) == .Some(dsa) { w.leaf("", "ActiveDirectoryOperationMasterRole", r.name()) } }
     w.close()
     let contexts: Vec<str> = []
     for a in ["msDS-hasMasterNCs", "hasMasterNCs", "hasPartialReplicaNCs"] { for x in c.fields(mut v, dsa, a) { if !contexts.contains(x) { contexts.push(x.clone()) } } }
@@ -218,7 +244,7 @@ priv fn Core.put_forest(c: Core, mut v: dir.Viewer, mut w: web.Writer) {
     w.open("", "Forest")
     put_list(mut w, "ApplicationPartitions", apps)
     put_list(mut w, "CrossForestReferences", foreign)
-    put_field(mut w, "DomainNamingMaster", c.role_host(mut v, "DomainNamingMaster"))
+    put_field(mut w, "DomainNamingMaster", c.role_host(mut v, .Naming))
     put_list(mut w, "Domains", domains)
     let level = c.field(mut v, parts, "msDS-Behavior-Version")
     w.leaf("", "ForestMode", if level.is_empty() { "0" } else { level })
@@ -228,7 +254,7 @@ priv fn Core.put_forest(c: Core, mut v: dir.Viewer, mut w: web.Writer) {
     w.leaf("", "Name", d.dns_domain())
     w.leaf("", "RootDomain", d.dns_domain())
     put_list(mut w, "SPNSuffixes", c.fields(mut v, parts, "msDS-SPNSuffixes"))
-    put_field(mut w, "SchemaMaster", c.role_host(mut v, "SchemaMaster"))
+    put_field(mut w, "SchemaMaster", c.role_host(mut v, .Schema))
     let sites: Vec<str> = []
     if d.child_named(d.heads.config, "Sites") is .Some(top) {
         for x in d.child_ids(top) { if d.get(x) is .Some(o) { if d.is_a(o, "site") { sites.push(c.field(mut v, x, "cn")) } } }

@@ -257,6 +257,7 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
     if !d.may_contain_class(parent, cls) && !v.token.is_system {
         fail fault(NAMING, 0x2099, "A '${def.name}' cannot be created under a '${d.class_name(parent)}'")
     }
+    d.check_master(v, parent_id, def.name, [])?
     let is_computer = d.schema.is_a(cls, "computer")
     let by_quota = false
     if !v.may(d, parent, sec.CREATE_CHILD, [def.guid]) {
@@ -526,6 +527,9 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
         if !how.show_deleted { fail no_object("") }
         return d.reanimate(v, move o, mods)?
     }
+    // Seizing a role stands alone, and is not itself held back by the role.
+    let seizing = mods.len() == 1 && d.schema.attr_id(mods[0].attr) == .Some(A_FSMO_ROLE_OWNER)
+    if !seizing { d.check_master(v, id, d.class_name(o), mods.map({ m => fold(m.attr) }))? }
     let old_uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
     let sd_changed = false
     let n: u64 = 0
@@ -566,6 +570,11 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
         d.check_write(v, before, a, m)?
         if a == A_OBJECT_CLASS {
             d.change_classes(mut o, m)?
+            continue
+        }
+        if a == A_FSMO_ROLE_OWNER && !v.token.is_system {
+            if !seizing { fail fault(UNWILLING, 0x57, "Seize one role at a time, and nothing else with it") }
+            d.check_seizure(v, before, mut o, m)?
             continue
         }
         if a == o.rdn_attr || a == A_NAME { fail fault(NOT_ON_RDN, 0x20b1, "Use a rename to change the name") }
@@ -833,6 +842,7 @@ pub fn Dit.delete(mut d: Dit, v: Viewer, id: u64, how: How) fails { Fault } {
     order.reverse()
     for at in order {
         let x = d.edit(at)?
+        d.check_master(v, at, d.class_name(x), [])?
         if is_protected(x) && !v.token.is_system { fail fault(UNWILLING, 0x2015, "${d.dn(at)} is a critical system object") }
         d.bury(move x)?
     }
@@ -942,6 +952,7 @@ pub fn Dit.rename(mut d: Dit, v: Viewer, id: u64, new_rdn: str, new_parent: Opti
     let o = d.edit(id)?
     if o.is_deleted() { fail no_object("") }
     if o.parent == 0 { fail fault(UNWILLING, 0x2015, "A naming context cannot be renamed") }
+    d.check_master(v, id, d.class_name(o), [])?
     let rdns = parse_dn(new_rdn)?
     if rdns.len() != 1 { fail fault(INVALID_DN, 0x2081, "The new name must be one component") }
     let rdn = rdns.get_cloned(0) ?? Rdn { attr: "", value: "" }
@@ -1082,6 +1093,7 @@ pub fn Dit.enable_feature(mut d: Dit, value: str) fails { Fault } {
     let guid = sec.Guid.parse(value[cut + 1..].clone()) catch { _ => fail fault(UNWILLING, 0x57, "The feature GUID is not valid") }
     if guid != guid_of("766ddcd8-acd0-445e-f3b9-a7f9b6744f2a") { fail fault(UNWILLING, 0x57, "Only the Recycle Bin feature is known") }
     if d.recycle_bin() { fail fault(VALUE_EXISTS, 0x2083, "The feature is already on") }
+    d.check_acts(.Naming)?
     let .Some(services) = d.directory_service() else { fail no_object("") }
     let .Some(list) = d.child_named(services, "Optional Features") else { fail no_object("") }
     let .Some(feature) = d.child_named(list, "Recycle Bin Feature") else { fail no_object("") }

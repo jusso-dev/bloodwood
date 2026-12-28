@@ -144,6 +144,11 @@ pub struct Dit {
     pub seen: Map<sec.Guid, u64> = Map.new()
     /// Unix seconds. The caller sets this before each operation.
     pub now: i64 = 0
+    /// This server has partners but has not heard from any since it started. It may have lost a
+    /// role in the meantime, so it does not act in one where that would do lasting harm.
+    pub settling: bool = false
+    /// Roles that an administrator has seized for this server since it started.
+    pub confirmed: Vec<Role> = []
     /// Encrypts secret attributes in stored records.
     priv record_key: Vec<u8>
     priv objs: Map<u64, Obj>
@@ -160,6 +165,7 @@ pub struct Dit {
     priv old_heads: Heads = Heads {}
     priv old_next: u64 = 0
     priv old_seen: Map<sec.Guid, u64> = Map.new()
+    priv old_confirmed: Vec<Role> = []
     priv schema_dirty: bool = false
 }
 
@@ -401,6 +407,7 @@ pub fn Dit.begin(mut d: Dit) {
     d.old_heads = d.heads
     d.old_next = d.next_id
     d.old_seen = d.seen.clone()
+    d.old_confirmed = d.confirmed.clone()
     d.schema_dirty = false
 }
 
@@ -419,6 +426,7 @@ pub fn Dit.abort(mut d: Dit) {
     d.heads = d.old_heads
     d.next_id = d.old_next
     d.seen = d.old_seen.clone()
+    d.confirmed = d.old_confirmed.clone()
     d.in_tx = false
 }
 

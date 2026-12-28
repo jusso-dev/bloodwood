@@ -47,7 +47,8 @@ Everything here has been used by software that Bloodwood did not write.
 
 Several servers can share a domain. Each takes changes and pulls the others'
 changes over TLS, and conflicts settle the same way everywhere. SYSVOL files are
-changed on the PDC emulator and copied to the rest. This uses
+changed on the PDC emulator and copied to the rest. The operations master roles
+move between servers with `bloodwood roles take` or `samba-tool`. This uses
 Bloodwood's own protocol, so a Windows domain controller cannot take part.
 
 It also has password and lockout policies, fine-grained password policies,
@@ -55,7 +56,7 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, restoring deleted objects, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 660 work and
+with sources and an honest status for each. Of 6,342 items, about 680 work and
 have tests, about 720 are partial, and **the rest are not started**. The large
 missing pieces are trusts with Windows domains, replication with Windows servers,
 NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.

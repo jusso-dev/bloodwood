@@ -1,0 +1,164 @@
+/// Moving operations master roles between servers.
+///
+/// The server that wants a role asks its holder over the encrypted connection that replication
+/// uses. The holder writes the new owner's name and answers with every change that the other lacks,
+/// that one included. Whatever goes wrong on the way, at most one server acts in the role.
+///
+/// The PDC emulator also owns the files in SYSVOL, and the other servers copy it. So its role only
+/// goes to a server whose files are the same already. Until they are, the answer holds the files
+/// that differ, and the other server asks again.
+namespace dc
+
+/// A role that a client asked this server to take, which its holder has yet to give.
+pub struct RoleWish {
+    pub role: dir.Role
+    /// Seize the role if its holder cannot be asked.
+    pub seize: bool = false
+    /// What the client's answer has to refer to: an LDAP message number or a SOAP message id.
+    pub id: i64 = 0
+    pub relates_to: str = ""
+    /// The server program has been told.
+    pub asked: bool = false
+}
+
+/// Note that a wish has been passed on, and return its role.
+pub fn mark_asked(mut wish: Option<RoleWish>) -> Option<dir.Role> {
+    let .Some(w) = std.mem.replace(mut wish, .None) else { return .None }
+    let role = w.role
+    w.asked = true
+    wish = .Some(w)
+    .Some(role)
+}
+
+pub enum RolePath {
+    /// This server holds the role already.
+    Here
+    /// Ask the server with this host name.
+    Ask(str)
+}
+
+/// The host name of a server, from its NTDS Settings object.
+pub fn Core.server_host(c: Core, dsa: u64) -> str {
+    let .Some(o) = c.dit.get(dsa) else { return "" }
+    if c.dit.get(o.parent) is .Some(s) { s.text(dir.A_DNS_HOST_NAME) } else { "" }
+}
+
+/// Whether `v` may take a role for this server, and whom to ask for it.
+pub fn Core.role_path(c: Core, v: dir.Viewer, r: dir.Role) -> RolePath fails { dir.Fault } {
+    c.dit.check_may_move(v, r)?
+    if c.dit.has_role(r) {
+        c.dit.check_acts(r)?
+        return .Here
+    }
+    let host = if c.dit.role_owner(r) is .Some(id) { c.server_host(id) } else { "" }
+    if host.is_empty() { fail role_lost("Nobody holds the ${r.name()} role") }
+    .Ask(host)
+}
+
+priv const W_NO_CONTACT: u32 = 0x20af
+
+/// ERROR_DS_COULDNT_CONTACT_FSMO: the holder never answered.
+pub fn role_lost(why: str) -> dir.Fault { dir.fault(dir.UNAVAILABLE, W_NO_CONTACT, why) }
+
+/// The holder is there, but the role did not come. ERROR_DS_UNWILLING_TO_PERFORM
+pub fn role_kept(why: str) -> dir.Fault { dir.fault(dir.UNWILLING, 0x2035, why) }
+
+/// Whether a role may be seized after a failure to move it. A holder that answers is alive, and
+/// would go on acting. Not being sure of one's own role is the other case.
+pub fn may_seize(f: dir.Fault) -> bool { f.win == W_NO_CONTACT || f.win == 0x21a2 && f.code == dir.BUSY }
+
+/// The request for a role: its name, what this server has, and for the PDC emulator its files.
+pub fn Core.role_request(c: Core, r: dir.Role) -> Vec<u8> needs { Files } {
+    let out: Vec<u8> = []
+    block(mut out, dir.text_bytes(r.name()))
+    block(mut out, dir.encode_vector(c.dit.vector()))
+    let files: Vec<u8> = if r is .Pdc { mirror_list() } else { [] }
+    block(mut out, files)
+    out
+}
+
+/// How an answer to a request for a role starts.
+priv const ROLE_GIVEN: u8 = 1
+priv const ROLE_FILES_FIRST: u8 = 2
+
+/// Give a role to the server that asks for it. The answer holds every change it lacks, or the
+/// files that it needs before it can have the role.
+pub fn Core.hand_over(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs { Store, Files, std.sys.Random } fails { dir.Fault } {
+    let bad = dir.fault(dir.UNWILLING, 0x57, "The request is not valid")
+    // A server may ask only for itself.
+    let dsa = c.dsa_of(v.account)
+    if dsa == 0 { fail dir.fault(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for a role") }
+    let r = dir.Cursor { d: value, at: 0 }
+    let parts: (str, Vec<(sec.Guid, u64)>, Vec<u8>) = try { (r.text()?, dir.decode_vector(r.block()?)?, r.block()?.to_vec()) } catch { _ => fail bad }
+    let .Some(role) = dir.role_named(parts.0) else { fail bad }
+    c.dit.check_acts(role)?
+    let out: Vec<u8> = []
+    if role is .Pdc {
+        let (answer, alike) = mirror_answer(parts.2) catch { _ => fail bad }
+        if !alike {
+            out.push(ROLE_FILES_FIRST)
+            out.push_bytes(answer)
+            return out
+        }
+    }
+    c.dit.begin()
+    let done = try c.dit.give_role(role, dsa)
+    c.finish(done.is_ok())?
+    if done is .Err(f) { fail f.clone() }
+    c.log("gave the ${role.name()} role to ${c.server_host(dsa)}")
+    out.push(ROLE_GIVEN)
+    out.push_bytes(c.dit.changes(parts.1))
+    out
+}
+
+/// The NTDS Settings object of the domain controller with this account, or 0.
+priv fn Core.dsa_of(c: Core, account: u64) -> u64 {
+    let .Some(o) = c.dit.get(account) else { return 0 }
+    if (o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & dir.UAC_SERVER == 0 { return 0 }
+    for x in c.all_dsas() { if c.controller_of(x) is .Some(k) { if k.computer == account { return x } } }
+    0
+}
+
+/// Take in the holder's answer. Returns whether the role arrived. If not, ask again.
+pub fn Core.take_role(mut c: Core, r: dir.Role, answer: [u8]) -> bool needs { Store, Files, std.sys.Random } fails { dir.Fault } {
+    let bad = dir.fault(dir.OTHER, 0x57, "The holder's answer is damaged")
+    if answer.len() < 2 { fail bad }
+    if answer[0] == ROLE_FILES_FIRST {
+        let (_, lost) = mirror_apply(answer[1..]) catch { _ => fail bad }
+        if lost > 0 { fail role_kept("$lost SYSVOL files could not be copied here, so the role stays where it is") }
+        return false
+    }
+    if answer[0] != ROLE_GIVEN { fail bad }
+    let _ = c.take_changes(answer[1..])?
+    if !c.dit.has_role(r) { fail role_kept("The ${r.name()} role did not arrive") }
+    c.log("took the ${r.name()} role")
+    true
+}
+
+/// Take a role whose holder is lost.
+pub fn Core.seize_role(mut c: Core, v: dir.Viewer, r: dir.Role) needs { Store, std.sys.Random } fails { dir.Fault } {
+    let .Some(id) = c.dit.role_object(r) else { fail dir.no_object("") }
+    let m = dir.Mod { kind: .Replace, attr: "fSMORoleOwner", values: [dir.text_bytes(c.dit.dn(c.dit.heads.dsa))] }
+    c.transact(v, v.name, [.Modify { dn: c.sure_name(id), mods: [m] }], dir.How { is_private: true })?
+}
+
+/// Only the PDC emulator may be found under the DNS name for it. Whenever something changed, its
+/// holder makes sure that the record names it and nobody else.
+pub fn Core.keep_pdc_record(mut c: Core) needs { Store, std.sys.Random } {
+    if !c.is_pdc() { return }
+    let .Some(z) = c.zone_for("_ldap._tcp.pdc._msdcs.${c.dit.dns_domain()}") else { return }
+    let mine: dns.Data = .Srv { priority: 0, weight: 100, port: c.config.ldap_port, target: c.host_name() }
+    let now = c.records_at(z.0.id, z.1)
+    let same = if now.len() == 1 { if now[0].data is .Srv { port, target, .. } { port == c.config.ldap_port && dir.fold(target) == dir.fold(c.host_name()) } else { false } } else { false }
+    if same { return }
+    c.dit.begin()
+    let done = try {
+        c.put_record(z.0.id, z.1, dns.T_SRV, mine, 600)?
+        if c.dit.child_named(z.0.id, z.1) is .Some(id) {
+            let value = dns.Stored { kind: dns.T_SRV, serial: 1, ttl: 600, hours: 0, data: mine }.encode()
+            c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "dnsRecord", values: [value] }], dir.How {})?
+        }
+        true
+    } catch { dir.Fault { .. } => false }
+    let _ = try c.finish(done)
+}

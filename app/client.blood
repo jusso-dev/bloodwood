@@ -48,6 +48,12 @@ priv fn Client.receive(mut c: Client) -> ldap.Response needs { std.sys.Net } fai
     }
 }
 
+/// Send one request and return its result, whatever it is.
+pub fn Client.try_call(mut c: Client, op: ldap.Op) -> ldap.Outcome needs { std.sys.Net } fails { Failure } {
+    let _ = c.send(op, [])?
+    loop { if c.receive()?.reply is .Result { outcome, .. } { return outcome.clone() } }
+}
+
 /// Send one request and return its result. A failure becomes a [[Failure]] with the server's text.
 pub fn Client.call(mut c: Client, op: ldap.Op, controls: Vec<ldap.Control>) needs { std.sys.Net } fails { Failure } {
     let _ = c.send(op, controls)?
@@ -70,7 +76,7 @@ pub fn Client.ask(mut c: Client, oid: str, value: Vec<u8>) -> Vec<u8> needs { st
 }
 
 /// `00000005: Access denied: ...` reads better without the number.
-priv fn readable(o: ldap.Outcome) -> str {
+pub fn readable(o: ldap.Outcome) -> str {
     let t = o.text
     let cut = t.find(": ") ?? 0
     let text: str = if cut == 8 { t[10..].clone() } else { t.clone() }

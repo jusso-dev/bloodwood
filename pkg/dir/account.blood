@@ -227,16 +227,12 @@ pub fn Dit.take_rid(mut d: Dit) -> u32 fails { Fault } {
     next.to_u32()
 }
 
-priv fn Dit.rid_manager(d: Dit) -> Option<u64> {
+pub fn Dit.rid_manager(d: Dit) -> Option<u64> {
     let .Some(system) = d.child_named(d.heads.domain, "System") else { return .None }
     d.child_named(system, "RID Manager$$")
 }
 
-pub fn Dit.is_rid_master(d: Dit) -> bool {
-    let .Some(id) = d.rid_manager() else { return false }
-    let .Some(o) = d.get(id) else { return false }
-    o.target(A_FSMO_ROLE_OWNER) == .Some(d.heads.dsa)
-}
+pub fn Dit.is_rid_master(d: Dit) -> bool { d.has_role(.Rid) }
 
 /// Whether this server should ask the RID master for another block: it has used half of its last.
 pub fn Dit.wants_rids(d: Dit) -> bool {
@@ -248,10 +244,23 @@ pub fn Dit.wants_rids(d: Dit) -> bool {
     (o.int(A_RID_ALLOCATION_POOL) ?? 0) == pool && left < RID_BLOCK / 2
 }
 
+/// Throw away this server's RIDs, after a restore from a backup for example. The next account
+/// takes them from a new block. The value has to be the domain's SID (MS-ADTS section 3.1.1.3.3.11).
+pub fn Dit.drop_rid_pool(mut d: Dit, values: Vec<Vec<u8>>) fails { Fault } {
+    if values.len() != 1 || values[0] != d.sid_realm().domain.b { fail fault(UNWILLING, 0x57, "Give the domain's SID, in binary form") }
+    let .Some(set_id) = d.child_named(d.heads.computer, "RID Set") else { fail no_object("") }
+    let set = d.edit(set_id)?
+    // Used up to the last one, with no second block waiting.
+    let pool = set.int(A_RID_ALLOCATION_POOL) ?? 0
+    d.set_int(mut set, A_RID_PREVIOUS_ALLOCATION_POOL, pool)
+    d.set_int(mut set, A_RID_NEXT_RID, pool >> 32)
+    d.put(move set)
+}
+
 /// As RID master, give a server's RID Set its next block.
 pub fn Dit.grant_rid_block(mut d: Dit, set_id: u64) fails { Fault } {
     let .Some(manager_id) = d.rid_manager() else { fail fault(UNWILLING, 0x2010, "There is no RID manager") }
-    if !d.is_rid_master() { fail fault(UNWILLING, 0x2010, "This server is not the RID master") }
+    d.check_acts(.Rid)?
     let manager = d.edit(manager_id)?
     let free = manager.int(A_RID_AVAILABLE_POOL) ?? 0
     let start = free & 0xffff_ffff

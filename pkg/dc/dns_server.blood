@@ -60,7 +60,7 @@ priv fn Core.zones(c: Core) -> Vec<Zone> {
 }
 
 /// The closest zone above a name, and the name relative to it (`@` for the zone itself).
-priv fn Core.zone_for(c: Core, name: str) -> Option<(Zone, str)> {
+pub fn Core.zone_for(c: Core, name: str) -> Option<(Zone, str)> {
     let best: Option<Zone> = .None
     for z in c.zones() {
         if name != z.name && !name.ends_with(".${z.name}") { continue }
@@ -72,7 +72,7 @@ priv fn Core.zone_for(c: Core, name: str) -> Option<(Zone, str)> {
     .Some((z, rel))
 }
 
-priv fn Core.records_at(c: Core, zone: u64, rel: str) -> Vec<dns.Stored> {
+pub fn Core.records_at(c: Core, zone: u64, rel: str) -> Vec<dns.Stored> {
     let out: Vec<dns.Stored> = []
     let .Some(id) = c.dit.child_named(zone, rel) else { return out }
     let .Some(o) = c.dit.get(id) else { return out }

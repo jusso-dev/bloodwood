@@ -66,7 +66,7 @@ priv fn is_root_name(name: str) -> bool {
     dir.fold(name) is "currenttime" | "subschemasubentry" | "dsservicename" | "namingcontexts" | "defaultnamingcontext" | "schemanamingcontext"
         | "configurationnamingcontext" | "rootdomainnamingcontext" | "supportedcontrol" | "supportedldapversion" | "supportedldappolicies"
         | "highestcommittedusn" | "supportedsaslmechanisms" | "dnshostname" | "ldapservicename" | "servername" | "supportedcapabilities"
-        | "issynchronized" | "isglobalcatalogready" | "domainfunctionality" | "forestfunctionality" | "domaincontrollerfunctionality" | "supportedextension"
+        | "issynchronized" | "validfsmos" | "isglobalcatalogready" | "domainfunctionality" | "forestfunctionality" | "domaincontrollerfunctionality" | "supportedextension"
 }
 
 pub fn not_an_attribute(name: str) -> web.Fault {

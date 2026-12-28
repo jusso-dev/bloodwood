@@ -3,20 +3,12 @@
 /// answers with what to remove and what to write.
 namespace dc
 
-/// Whether this server holds the PDC emulator role.
-pub fn Core.is_pdc(c: Core) -> bool { c.pdc() == .Some(c.dit.heads.dsa) }
-
-priv fn Core.pdc(c: Core) -> Option<u64> {
-    let .Some(o) = c.dit.get(c.dit.heads.domain) else { return .None }
-    o.target(dir.A_FSMO_ROLE_OWNER)
-}
+/// Whether this server acts as the PDC emulator.
+pub fn Core.is_pdc(c: Core) -> bool { c.dit.acts_as(.Pdc) }
 
 /// The host name of the PDC emulator.
 pub fn Core.pdc_host(c: Core) -> str {
-    let .Some(id) = c.pdc() else { return "" }
-    let .Some(dsa) = c.dit.get(id) else { return "" }
-    let .Some(server) = c.dit.get(dsa.parent) else { return "" }
-    server.text(dir.A_DNS_HOST_NAME)
+    if c.dit.role_owner(.Pdc) is .Some(id) { c.server_host(id) } else { "" }
 }
 
 priv struct Item {
@@ -47,8 +39,10 @@ priv fn walk(path: str, mut out: Vec<Item>) needs { Files } {
         if f.is_dir {
             out.push(Item { path: p.clone(), is_dir: true, hash: [] })
             walk(p, mut out)
-        } else if read_whole(p, f.size) is .Some(b) {
-            out.push(Item { path: p, is_dir: false, hash: std.crypto.sha256(b).to_vec() })
+        } else {
+            // A file that cannot be read now has no hash. It is there, and nothing more is known.
+            let hash: Vec<u8> = if read_whole(p, f.size) is .Some(b) { std.crypto.sha256(b).to_vec() } else { [] }
+            out.push(Item { path: p, is_dir: false, hash })
         }
     }
 }
@@ -72,8 +66,8 @@ pub fn mirror_list() -> Vec<u8> needs { Files } {
     out
 }
 
-/// The owner's answer to a list.
-pub fn mirror_answer(list: [u8]) -> Vec<u8> needs { Files } fails { dir.Corrupt } {
+/// The owner's answer to a list, and whether the two sides are the same already.
+pub fn mirror_answer(list: [u8]) -> (Vec<u8>, bool) needs { Files } fails { dir.Corrupt } {
     let theirs: Map<str, Item> = Map.new()
     let r = dir.Cursor { d: list, at: 0 }
     for _i in 0..r.u32()? {
@@ -86,11 +80,18 @@ pub fn mirror_answer(list: [u8]) -> Vec<u8> needs { Files } fails { dir.Corrupt 
     walk("", mut mine)
     let keep: Set<str> = Set.new()
     let puts: Vec<Item> = []
+    let alike = true
     for i in mine {
         let same = if theirs.get_cloned(i.path) is .Some(t) { t.is_dir == i.is_dir && t.hash == i.hash } else { false }
         // A file whose contents changed is replaced where it is.
         let there = if theirs.get_cloned(i.path) is .Some(t) { t.is_dir == i.is_dir } else { false }
         if there { let _ = keep.insert(i.path.clone()) }
+        if !i.is_dir && i.hash.is_empty() {
+            // The other server keeps whatever it has of a file that cannot be read here.
+            let _ = keep.insert(i.path.clone())
+            alike = false
+            continue
+        }
         if !same { puts.push(i.clone()) }
     }
     let gone: Vec<str> = []
@@ -107,7 +108,8 @@ pub fn mirror_answer(list: [u8]) -> Vec<u8> needs { Files } fails { dir.Corrupt 
         if !i.is_dir {
             let .Some(f) = Files.stat(i.path) else { continue }
             if n > 0 && body.len() + f.size > MIRROR_ROUND { break }
-            data = read_whole(i.path, f.size) ?? []
+            let .Some(b) = read_whole(i.path, f.size) else { continue }
+            data = b
         }
         body.push_u32_le(if i.is_dir { 1 } else { 0 })
         put_block(mut body, dir.text_bytes(i.path))
@@ -116,7 +118,7 @@ pub fn mirror_answer(list: [u8]) -> Vec<u8> needs { Files } fails { dir.Corrupt 
     }
     out.push_u32_le(n)
     out.push_bytes(body)
-    out
+    (out, alike && gone.is_empty() && puts.is_empty())
 }
 
 /// A path that stays inside the share, whatever the sender says.
@@ -126,20 +128,21 @@ priv fn safe_path(p: str) -> bool {
     true
 }
 
-/// Carry out the owner's answer. Returns how many changes it held.
-pub fn mirror_apply(answer: [u8]) -> u64 needs { Files } fails { dir.Corrupt } {
+/// Carry out the owner's answer. Returns how many changes were made, and how many could not be.
+pub fn mirror_apply(answer: [u8]) -> (u64, u64) needs { Files } fails { dir.Corrupt } {
     let r = dir.Cursor { d: answer, at: 0 }
     let n: u64 = 0
+    let lost: u64 = 0
     for _i in 0..r.u32()? {
         let p = r.text()?
-        if safe_path(p) && Files.remove(p) { n += 1 }
+        if safe_path(p) && Files.remove(p) { n += 1 } else { lost += 1 }
     }
     for _i in 0..r.u32()? {
         let is_dir = r.u32()? == 1
         let p = r.text()?
         let data = r.block()?
         if !safe_path(p) { continue }
-        if if is_dir { Files.make(p, true) } else { Files.replace(p, data) } { n += 1 }
+        if if is_dir { Files.make(p, true) } else { Files.replace(p, data) } { n += 1 } else { lost += 1 }
     }
-    n
+    (n, lost)
 }

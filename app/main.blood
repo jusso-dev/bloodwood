@@ -35,6 +35,9 @@ Administer a running server:
             Both sides need the same password. 'list' on each side shows what to type on the other.
             Incoming lets users of this domain use the partner's services.
   roles                          Show which server holds each operations master role.
+            take ROLE... [--seize]
+            Move roles to this server: schema, naming, pdc, rid, infrastructure, or all.
+            --seize takes a role whose holder is gone for good. Never start that server again.
   repl                           Show what this server has replicated, and from where.
   feature   enable recycle-bin
   keytab    SPN --account NAME --out FILE
@@ -194,6 +197,7 @@ priv fn run(home: str)
         .Ok(d) => try {
             let core = dc.Core.new(d.clone(), s.config())
             core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
+            core.dit.settling = partners.len() > 0
             let server = load_tls(home, core.host_name())?
             defer server.close()
             let watcher = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
