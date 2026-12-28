@@ -22,6 +22,8 @@ start)
     sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$home/bloodwood.conf"
     # LAB_SETTINGS turns on switches that are off by default: "allow_netlogon=true other=value"
     for s in ${LAB_SETTINGS:-}; do sed -i.bak "s/^${s%%=*} = .*/${s%%=*} = ${s#*=}/" "$home/bloodwood.conf"; done
+    # LAB_FILES is the most files and connections that the server may have open.
+    [ -z "${LAB_FILES:-}" ] || ulimit -n "$LAB_FILES"
     $bin serve > "$home/server.log" 2>&1 &
     echo $! > "$home.pid"
     for _ in $(seq 1 60); do [ -S "$home/ldapi" ] && break; kill -0 $! 2>/dev/null || break; sleep 0.2; done

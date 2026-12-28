@@ -125,7 +125,7 @@ pub fn Core.take_role(mut c: Core, r: dir.Role, answer: [u8]) -> bool needs { St
     let bad = dir.fault(dir.OTHER, 0x57, "The holder's answer is damaged")
     if answer.len() < 2 { fail bad }
     if answer[0] == ROLE_FILES_FIRST {
-        let (_, lost) = mirror_apply(answer[1..]) catch { _ => fail bad }
+        let (_, lost, _) = mirror_apply(answer[1..]) catch { _ => fail bad }
         if lost > 0 { fail role_kept("$lost SYSVOL files could not be copied here, so the role stays where it is") }
         return false
     }

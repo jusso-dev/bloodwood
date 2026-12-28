@@ -717,6 +717,30 @@ test "a server that cannot read its own files tells nobody to remove theirs" {
     provide { NoFiles } { assert mirror_answer([0, 0, 0, 0])? is .Some(_) }
 }
 
+/// A share with a file that can be seen and not read.
+layer LockedFile: Files {
+    fn stat(_path: str) -> Option<FileInfo> { .Some(FileInfo { name: "a", is_dir: false, size: 3, modified: 0 }) }
+    fn list(path: str) -> Option<Vec<FileInfo>> { .Some(if path.is_empty() { [FileInfo { name: "a", is_dir: false, size: 3, modified: 0 }] } else { [] }) }
+    fn read(_path: str, _offset: u64, _len: u64) -> Option<Vec<u8>> { .None }
+    fn make(_path: str, _is_dir: bool) -> bool { false }
+    fn write(_path: str, _offset: u64, _data: [u8]) -> bool { false }
+    fn replace(_path: str, _data: [u8]) -> bool { false }
+    fn resize(_path: str, _len: u64) -> bool { false }
+    fn remove(_path: str) -> bool { false }
+    fn rename(_from: str, _to: str) -> bool { false }
+}
+
+test "a copy is whole only when the owner left nothing out" {
+    provide { NoFiles } {
+        let all = mirror_answer([0, 0, 0, 0])? ?? ([], false)
+        assert mirror_apply(all.0)?.2
+        // An older owner does not say.
+        assert !mirror_apply(all.0.view_of()[..all.0.len() - 1])?.2
+    }
+    let some = provide { LockedFile } { mirror_answer([0, 0, 0, 0])? ?? ([], true) }
+    provide { NoFiles } { assert !mirror_apply(some.0)?.2 }
+}
+
 test "a new server has to say how it is reached" {
     let good = JoinRequest { host: "dc2", invocation: sec.Guid { b: [3; 16] }, password: "x", address: "127.0.0.1:636", ca_pem: dir.text_bytes("-----BEGIN CERTIFICATE-----\nAA==\n") }
     assert JoinRequest.decode(good.encode())?.address == good.address

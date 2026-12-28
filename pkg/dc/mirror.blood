@@ -85,6 +85,8 @@ pub fn mirror_answer(list: [u8]) -> Option<(Vec<u8>, bool)> needs { Files } fail
     let keep: Set<str> = Set.new()
     let puts: Vec<Item> = []
     let alike = true
+    // Whether everything that the owner has is in this answer or on the other side already.
+    let whole = true
     for i in mine {
         let same = if theirs.get_cloned(i.path) is .Some(t) { t.is_dir == i.is_dir && t.hash == i.hash } else { false }
         // A file whose contents changed is replaced where it is.
@@ -94,6 +96,7 @@ pub fn mirror_answer(list: [u8]) -> Option<(Vec<u8>, bool)> needs { Files } fail
             // The other server keeps whatever it has of a file that cannot be read here.
             let _ = keep.insert(i.path.clone())
             alike = false
+            whole = false
             continue
         }
         if !same { puts.push(i.clone()) }
@@ -110,9 +113,9 @@ pub fn mirror_answer(list: [u8]) -> Option<(Vec<u8>, bool)> needs { Files } fail
     for i in puts {
         let data: Vec<u8> = []
         if !i.is_dir {
-            let .Some(f) = Files.stat(i.path) else { continue }
-            if n > 0 && body.len() + f.size > MIRROR_ROUND { break }
-            let .Some(b) = read_whole(i.path, f.size) else { continue }
+            let .Some(f) = Files.stat(i.path) else { whole = false; continue }
+            if n > 0 && body.len() + f.size > MIRROR_ROUND { whole = false; break }
+            let .Some(b) = read_whole(i.path, f.size) else { whole = false; continue }
             data = b
         }
         body.push_u32_le(if i.is_dir { 1 } else { 0 })
@@ -122,6 +125,7 @@ pub fn mirror_answer(list: [u8]) -> Option<(Vec<u8>, bool)> needs { Files } fail
     }
     out.push_u32_le(n)
     out.push_bytes(body)
+    out.push(if whole { 1 } else { 0 })
     .Some((out, alike && gone.is_empty() && puts.is_empty()))
 }
 
@@ -132,8 +136,9 @@ priv fn safe_path(p: str) -> bool {
     true
 }
 
-/// Carry out the owner's answer. Returns how many changes were made, and how many could not be.
-pub fn mirror_apply(answer: [u8]) -> (u64, u64) needs { Files } fails { dir.Corrupt } {
+/// Carry out the owner's answer. Returns how many changes were made, how many could not be, and
+/// whether everything that the owner has is here now.
+pub fn mirror_apply(answer: [u8]) -> (u64, u64, bool) needs { Files } fails { dir.Corrupt } {
     let r = dir.Cursor { d: answer, at: 0 }
     let n: u64 = 0
     let lost: u64 = 0
@@ -145,8 +150,10 @@ pub fn mirror_apply(answer: [u8]) -> (u64, u64) needs { Files } fails { dir.Corr
         let is_dir = r.u32()? == 1
         let p = r.text()?
         let data = r.block()?
-        if !safe_path(p) { continue }
+        if !safe_path(p) { lost += 1; continue }
         if if is_dir { Files.make(p, true) } else { Files.replace(p, data) } { n += 1 } else { lost += 1 }
     }
-    (n, lost)
+    // Older servers do not say whether something was left out.
+    let whole = r.at < answer.len() && r.take(1)?[0] == 1
+    (n, lost, whole && lost == 0)
 }

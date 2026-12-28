@@ -18,7 +18,8 @@ run() { # suite, offset
         armor) settings=kerberos_armoring=required ;;
         channel) settings=netlogon_kerberos=true script=winbind extra="-e KERBEROS_CHANNEL=1" ;;
     esac
-    LAB_OFFSET=$2 LAB_SETTINGS=$settings tests/interop/lab.sh start "$lab" || return 1
+    # The crowd in the ldap suite should find the end of what the server may open.
+    LAB_FILES=$([ "$1" = ldap ] && echo 256) LAB_OFFSET=$2 LAB_SETTINGS=$settings tests/interop/lab.sh start "$lab" || return 1
     if [ "$1" = trust ]; then
         # A second forest, half a step up from the first.
         LAB_DOMAIN=wattle.example.test LAB_NETBIOS=WATTLE LAB_OFFSET=$(($2 + 500)) tests/interop/lab.sh start "$lab-b" || return 1
@@ -40,7 +41,7 @@ run() { # suite, offset
     if [ "$1" = ldap ]; then
         tests/interop/ldap.sh "$lab" "$2"; local r=$?
         # Last, because it leaves the server with fewer connections to give.
-        python3 -I tests/interop/crowd_check.py $((10636 + $2)) Red-Gum-Sap-2027 300; r=$((r + $?))
+        python3 -I tests/interop/crowd_check.py $((10636 + $2)) Red-Gum-Sap-2027 300 "$(cat "$lab.pid")"; r=$((r + $?))
         tests/interop/lab.sh stop "$lab"
         return $r
     fi

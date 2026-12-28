@@ -311,9 +311,8 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                     return
                 }
                 match (try dc.mirror_apply(value)) {
-                    .Ok((count, lost)) => {
-                        // Nothing left to do means that everything has arrived.
-                        if count == 0 && lost == 0 { l.core.dit.files_whole = true }
+                    .Ok((count, lost, whole)) => {
+                        if whole { l.core.dit.files_whole = true }
                         if count > 0 { l.core.log("copied $count SYSVOL changes from $host") }
                         if lost > 0 { l.core.log("$lost SYSVOL changes from $host could not be made here") }
                     }

@@ -41,6 +41,8 @@ pub struct Session {
     priv sasl: Sasl = .Idle
     /// The sign-in that is under way, or the last one.
     priv context: Option<gss.Context> = .None
+    /// Whose ticket it was. Nothing is done in that name before the sign-in is complete.
+    priv candidate: Option<(dir.Viewer, str)> = .None
     /// The security layer in force, and one that starts after the next answer. A client can sign in
     /// again inside a layer, which then holds until that sign-in is done (RFC 4513 section 5.2.1.7).
     priv layer: Option<Layer> = .None
@@ -503,6 +505,7 @@ priv fn Session.reset(mut s: Session, c: Core) {
     s.viewer = dir.Viewer.new(c.dit.anonymous_token(), 0)
     s.who = ""
     s.bound = false
+    s.candidate = .None
     s.watches = []
 }
 
@@ -616,7 +619,9 @@ priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
             s.reset(c)
             let w = s.welcome(mut c, id, token, mut out)
             let .Some(r) = w else { return }
-            s.bound = false
+            let named = (s.viewer.clone(), s.who.clone())
+            s.reset(c)
+            s.candidate = .Some(named)
             if r.reply.len() > 0 {
                 s.sasl = .WantEmpty
                 out.push_bytes(ldap.encode_bind(id, ldap.Outcome { code: 14 }, .Some(r.reply.clone())))
@@ -645,6 +650,9 @@ priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
                 out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
                 return
             }
+            let .Some(named) = std.mem.replace(mut s.candidate, .None) else { return }
+            s.viewer = named.0.clone()
+            s.who = named.1.clone()
             if layer != 1 { s.next_layer = .Some(Layer { context: ctx, sealed: layer == 4 }) }
             s.bound = true
             out.push_bytes(ldap.encode_bind(id, ldap.Outcome {}, .None))

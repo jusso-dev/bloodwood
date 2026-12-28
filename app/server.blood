@@ -31,6 +31,8 @@ pub struct Conn {
     read: u64 = 0
     more: bool = false
     ended: bool = false
+    /// It is on the list of connections to come back to.
+    queued: bool = false
     /// What the event queue watches this connection for.
     watched: Watched = .Reads
     /// For a connection this server opened: which partner, and how far it has got.
@@ -235,7 +237,13 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
                 if slot < l.conns.len() && l.ages[slot] & 0xffff_ffff == age { l.drive(mut poller, server, slot) }
             }
         }
-        for a in std.mem.replace(mut l.again, []) { if l.ages[a.0] == a.1 { l.drive(mut poller, server, a.0) } }
+        for a in std.mem.replace(mut l.again, []) {
+            if l.ages[a.0] != a.1 { continue }
+            let .Some(c) = std.mem.replace(mut l.conns[a.0], .None) else { continue }
+            c.queued = false
+            l.put_conn(mut poller, a.0, move c)
+            l.drive(mut poller, server, a.0)
+        }
         l.tend_asks(mut poller)
         for a in std.mem.replace(mut l.answers, []) {
             if a.0 >= l.conns.len() || l.ages[a.0] != a.1 { continue }
@@ -256,6 +264,9 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
         }
         if l.tick >= next_chore {
             l.sweep(mut poller)
+            // The shortage may be over by now. If not, the limit comes down again.
+            l.max_conns = std.num.min(l.max_conns + l.max_conns / 4, MAX_CONNS)
+            l.max_asks = std.num.min(l.max_asks * 2, 256)
             l.chores()
             next_chore = l.tick + 60
         }
@@ -335,7 +346,7 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
         let fd: std.os.Fd = match move got {
             .Ok(x) => x
             .Err(e) => {
-                if !(e.kind is .WouldBlock) { l.run_short(mut poller) }
+                if e.kind is .Other { code } { if code == std.os.EMFILE || code == std.os.ENFILE { l.run_short(mut poller) } }
                 return
             }
         }
@@ -392,7 +403,7 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
 {
     let taken = std.mem.replace(mut l.conns[slot], .None)
     let .Some(c) = taken else { return }
-    c.last_ns = std.sys.Clock.now()
+    if c.kind is .Partner { c.last_ns = std.sys.Clock.now() }
     let alive = true
     if c.kind is .Partner && c.step is .Connecting { alive = l.partner_connected(mut c) }
     // LDAPS starts its handshake with the first bytes that arrive.
@@ -410,10 +421,11 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
                 c.read = 0
                 c.ended = !c.receive()
             }
+            let work = c.has_work()
             l.process(mut c)
+            // The time that work here took is not silence. An event that brings nothing is.
+            if work { c.last_ns = std.sys.Clock.now() }
         }
-        // The time that work here took is not silence.
-        c.last_ns = std.sys.Clock.now()
         for q in std.mem.replace(mut c.questions, []) {
             if l.core.dns_forward(q) is .Some(f) { l.ask(mut poller, q, f.0, f.1, .Stream { slot, age: l.ages[slot] }) }
         }
@@ -421,10 +433,16 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
         if c.role_wanted() is .Some(r) { l.wanted.push((slot, l.ages[slot], r, false)) }
         let busy = c.has_work()
         if c.ended && !busy && !c.awaits_role() { c.closing = true }
+        let before = c.unsent()
         alive = c.send()
+        if c.unsent() < before { c.last_ns = std.sys.Clock.now() }
         if c.unsent() > MAX_UNSENT { alive = false }
-        if alive && busy && !c.closing && c.unsent() <= ENOUGH { l.again.push((slot, l.ages[slot])) }
-        let done = c.sent >= c.tx.len()
+        if alive && busy && !c.closing && !c.queued && c.unsent() <= ENOUGH {
+            c.queued = true
+            l.again.push((slot, l.ages[slot]))
+        }
+        // TLS may still hold some of what it took.
+        let done = c.unsent() == 0 && !c.wire.wants_write()
         if alive && done && c.closing { alive = false }
         if alive && done {
             let wants = if c.session is .Some(s) { s.start_tls } else { false }
@@ -432,6 +450,7 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
                 // What a client sent before TLS starts does not count after it.
                 c.inbox.clear()
                 c.read = 0
+                c.last_ns = std.sys.Clock.now()
                 alive = start_tls(mut c.wire, server)
             }
         }
@@ -443,14 +462,14 @@ priv fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServe
     }
     let writes = c.unsent() > 0 || c.wire.wants_write()
     // Data that nobody is going to read yet would raise the same event for ever.
-    let reads = c.unsent() <= ENOUGH && !c.ended && !c.awaits_role()
+    let reads = c.unsent() <= ENOUGH && !c.ended && !c.closing && !c.awaits_role()
     let now: Watched = if reads { if writes { .Both } else { .Reads } } else if writes { .Writes } else { .Nothing }
     if now != c.watched {
-        c.watched = now
         let want = std.sys.Interest.empty()
         if reads { want = want.with(.Readable) }
         if writes { want = want.with(.Writable) }
-        let _ = c.wire.watch(mut poller, conn_token(slot, l.ages[slot]), want)
+        c.wire.watch(mut poller, conn_token(slot, l.ages[slot]), want, c.watched is .Nothing)
+        c.watched = now
     }
     l.put_conn(mut poller, slot, move c)
 }
@@ -595,11 +614,22 @@ priv fn Wire.wants_write(w: Wire) -> bool {
     false
 }
 
-priv fn Wire.watch(w: Wire, mut poller: std.sys.Poller, token: std.sys.Token, want: std.sys.Interest) -> bool needs { std.sys.Poll } {
-    if w.fd is .Some(fd) { return (try std.sys.Poll.modify_fd(mut poller, std.os.Fd.borrow(fd), token, want)).is_ok() }
-    if w.shake is .Some(h) { return (try std.sys.Poll.modify_fd(mut poller, h.borrow_fd(), token, want)).is_ok() }
-    if w.stream is .Some(s) { return (try std.sys.Poll.modify_fd(mut poller, s.borrow_fd(), token, want)).is_ok() }
-    false
+/// Watch for `want`. The event queue does not take an empty wish, so then it lets go of the
+/// connection, and `anew` says that this was so before.
+priv fn Wire.watch(w: Wire, mut poller: std.sys.Poller, token: std.sys.Token, want: std.sys.Interest, anew: bool) needs { std.sys.Poll } {
+    if w.fd is .Some(fd) { watch_fd(mut poller, std.os.Fd.borrow(fd), token, want, anew) }
+    if w.shake is .Some(h) { watch_fd(mut poller, h.borrow_fd(), token, want, anew) }
+    if w.stream is .Some(s) { watch_fd(mut poller, s.borrow_fd(), token, want, anew) }
+}
+
+priv fn watch_fd(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, token: std.sys.Token, want: std.sys.Interest, anew: bool) needs { std.sys.Poll } {
+    let _ = if want.is_empty() {
+        try std.sys.Poll.deregister_fd(mut poller, fd)
+    } else if anew {
+        try std.sys.Poll.register_fd(mut poller, fd, token, want)
+    } else {
+        try std.sys.Poll.modify_fd(mut poller, fd, token, want)
+    }
 }
 
 priv fn Wire.close(move w: Wire, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
@@ -784,8 +814,6 @@ priv fn Loop.open_conns(l: Loop) -> u64 {
 /// The system gives no more descriptors. Hold fewer connections from now on, a quarter fewer than now.
 priv fn Loop.run_short(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let open = l.open_conns()
-    // A few connections cannot have used them up, so this is some passing trouble with one client.
-    if open < 32 { return }
     let most = std.num.max(open - open / 4, 32)
     if most < l.max_conns {
         l.max_conns = most
@@ -802,7 +830,9 @@ priv fn Loop.run_short(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.
 /// strangers cannot keep everyone else out. Returns false when there is none to spare.
 priv fn Loop.make_room(mut l: Loop, mut poller: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let at: Option<u64> = .None
-    let oldest = std.sys.Clock.now() - std.num.min(std.sys.Clock.now(), 2_000_000_000)
+    // Someone who has only just arrived gets half a second to sign in.
+    let now = std.sys.Clock.now()
+    let oldest = now - std.num.min(now, 500_000_000)
     for i in 0..l.conns.len() {
         if l.conns[i] is .Some(c) {
             if c.is_known() || c.last_ns >= oldest { continue }
