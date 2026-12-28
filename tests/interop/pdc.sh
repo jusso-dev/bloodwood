@@ -57,7 +57,7 @@ export -f sign bind password opinions count fresh
 for u in pip quin; do echo Tall-Tree-Moss-42 | $bw user add $u --home "$A" > /dev/null; done
 $bw policy set lockout-threshold=5 min-age=0 history=0 --home "$A" > /dev/null
 soon() { for _ in $(seq 1 40); do bash -c "$1" > /dev/null 2>&1 && return 0; sleep 0.25; done; bash -c "$1"; }
-export -f soon
+export -f soon signal_lab
 check "the second server knows the user" t 'soon "sign tcp Tall-Tree-Moss-42"'
 check "a password that only the PDC emulator knows signs in elsewhere, with Kerberos over TCP" t 'fresh 1 sign tcp'
 check "over UDP" t 'fresh 2 sign udp'
@@ -65,8 +65,21 @@ check "and with a simple bind" t 'fresh 3 bind'
 check "after that the second server fetches the password for itself" t 'n=$(opinions); password Red-Fern-Leaf-91; soon "sign tcp Red-Fern-Leaf-91" && sleep 1.5 && m=$(opinions) && sign tcp Red-Fern-Leaf-91 && [ "$(opinions)" = "$m" ]'
 check "a wrong password stays wrong, and counts once on each of them" t 'a=$(count $A) b=$(count $B); ! sign tcp wrong-one && [ $(count $A) = $((a + 1)) ] && [ $(count $B) = $((b + 1)) ] && ! bind wrong-one && [ $(count $A) = $((a + 2)) ] && [ $(count $B) = $((b + 2)) ]'
 check "requests behind a doubtful bind wait for it" t 'python3 -I tests/interop/pipeline_check.py $((10636 + OB)) pip@corp.example.test wrong-one Red-Fern-Leaf-91'
-check "guesses spread over both servers lock the account" t 'sign tcp Red-Fern-Leaf-91 && for i in 1 2 3 4 5; do sign tcp wrong-one; done; soon "! sign tcp Red-Fern-Leaf-91" && KRB5_CONFIG=$work/tcp.conf; $bw user show pip --home $A | grep -qi lock; r=$?; $bw user unlock pip --home $A > /dev/null; soon "sign tcp Red-Fern-Leaf-91"; exit $r'
+check "two Kerberos requests on one connection both get an answer" t 'python3 -I tests/interop/guess_check.py pair $((10088 + OB)) pip'
+locked() { $bw user show pip --home "$1" | grep -Eq '^ *locked +yes'; }
+unlock() { $bw user unlock pip --home "$A" > /dev/null; soon "sign tcp Red-Fern-Leaf-91"; }
+sign_first() { sed "s/:$((10088 + OB))/:$((10088 + OA))/" "$work/tcp.conf" > "$work/first.conf"; sign first "$1"; }
+export -f locked unlock sign_first
+unlock > /dev/null
+check "guesses spread over both servers lock the account" t '! locked $A && for i in 1 2 3; do sign tcp wrong-$i; sign_first wrong-more-$i; done; locked $A && soon "locked $B" && ! sign tcp Red-Fern-Leaf-91 && unlock'
+check "many guesses at once get no more tries than one after another" t 'sleep 1; python3 -I tests/interop/guess_check.py burst $((10636 + OB)) pip@corp.example.test 5 && soon "locked $B" && unlock'
+# Here the second server has the news, and the PDC emulator is behind for a moment.
+check "an old password never works again, whoever is behind" t 'old=Red-Fern-Leaf-91; for n in 1 2 3 4 5 6; do echo Blue-Moss-Leaf-$n | $bw user password quin --home $B > /dev/null; echo Grey-Moss-Leaf-$n | $bw user password pip --home $B > /dev/null; ! sign tcp $old && ! bind $old || { echo "try $n let the old one in"; exit 1; }; soon "sign_first Grey-Moss-Leaf-$n" && soon "sign tcp Grey-Moss-Leaf-$n" || exit 1; old=Grey-Moss-Leaf-$n; $bw user unlock pip --home $A > /dev/null; sleep 1.2; done; password Red-Fern-Leaf-91; unlock'
+check "somebody who no longer has to change the password gets in" t 'for n in 1 2 3 4 5 6; do b=$(opinions); $bw user set pip pwdLastSet=0 --home $A > /dev/null; soon "! sign tcp Red-Fern-Leaf-91 < /dev/null" || exit 1; sleep 1.2; echo Tall-Tree-Fern-$n | $bw user password quin --home $A > /dev/null; $bw user set pip pwdLastSet=-1 --home $A > /dev/null; bind Red-Fern-Leaf-91 || exit 1; [ $(opinions) -gt $b ] && exit 0; sleep 1; done; exit 1'
+check "the question follows the role to its holder" t '$bw roles take pdc --home $B && ! bind wrong-one && $bw roles take pdc --home $A && soon "$bw roles --home $B | grep -i pdc | grep -q CN=DC1," && unlock && sleep 1 && fresh 4 bind && password Red-Fern-Leaf-91 && unlock'
+# Stopped, it takes connections and says nothing.
+check "a silent PDC emulator costs one wait, not one for everybody" t 'signal_lab $A STOP; s=$SECONDS; ! bind wrong-one; first=$((SECONDS - s)); s=$SECONDS; ! bind wrong-two && ! sign tcp wrong-three && bind Red-Fern-Leaf-91; r=$?; rest=$((SECONDS - s)); signal_lab $A CONT; echo "$first s, then $rest s"; [ $r = 0 ] && [ $first -le 5 ] && [ $rest -le 2 ]'
 signal_lab "$A" || { echo "FAIL  the first server is not running"; fails=$((fails + 1)); }; sleep 1
-check "without the PDC emulator the second server answers for itself, and quickly" t 's=$SECONDS; ! sign tcp wrong-one && sign tcp Red-Fern-Leaf-91 && ! bind wrong-one && bind Red-Fern-Leaf-91 && [ $((SECONDS - s)) -le 9 ]'
+check "without the PDC emulator the second server answers for itself, and quickly" t 's=$SECONDS; ! sign tcp wrong-one && sign tcp Red-Fern-Leaf-91 && ! bind wrong-one && bind Red-Fern-Leaf-91; r=$?; echo "$((SECONDS - s)) s"; [ $r = 0 ] && [ $((SECONDS - s)) -le 5 ]'
 echo "$fails failed"
 exit $((fails > 0))

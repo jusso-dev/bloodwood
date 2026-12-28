@@ -231,7 +231,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     l.collect_at = l.tick + 600
     while !((try std.sys.Signals.try_recv(signals)).ok() is .Some(.Some(_))) {
         events.clear()
-        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(if l.again.is_empty() { 1_000_000_000 } else { 0 })) catch { _ => 0 }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(if !l.again.is_empty() { 0 } else if l.checks.is_empty() { 1_000_000_000 } else { 200_000_000 })) catch { _ => 0 }
         l.core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
         l.tick = (std.sys.Clock.now() / 1_000_000_000).to_i64()
         l.core.asks_pdc = l.can_check()
@@ -532,7 +532,15 @@ priv fn Conn.awaits_role(c: Conn) -> bool {
 priv fn Conn.has_work(c: Conn) -> bool {
     if c.awaits_role() { return false }
     let queued = if c.session is .Some(s) { s.paused } else { false }
-    queued || c.read < c.inbox.len() || (c.more && !c.ended)
+    queued || c.read < c.inbox.len() || c.has_message() || (c.more && !c.ended)
+}
+
+/// Whether a whole Kerberos request waits behind one that took a second opinion.
+priv fn Conn.has_message(c: Conn) -> bool {
+    if !(c.kind is .Kerberos) || c.rx.len() < 4 { return false }
+    let n: u64 = 0
+    for i in 0u64..4 { n = (n << 8) | c.rx[i].to_u64() }
+    c.rx.len() >= 4 + n
 }
 
 /// Whether anyone has signed in here, or needs no sign-in.
@@ -720,7 +728,7 @@ priv fn Loop.process(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.s
         let piece: Vec<u8> = []
         let queued = if c.session is .Some(s) { s.paused } else { false }
         if !queued {
-            if c.read >= c.inbox.len() { return }
+            if c.read >= c.inbox.len() && !c.has_message() { return }
             let to = std.num.min(c.read + PIECE, c.inbox.len())
             piece = c.inbox.view_range(c.read, to).to_vec()
             c.read = to
@@ -777,7 +785,7 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
         }
         let a = l.answer(c.kind, q, 65535)
         if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
-            c.doubts.push((dc.doubt_request(q), d, a))
+            c.doubts.push((l.core.doubt_request(d.account, q), d, a))
             c.checking = true
             return
         }
@@ -818,7 +826,7 @@ priv fn Loop.one_datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) -
     let from: Option<[u8; 4]> = if info.addr.ip() is .V4(ip) { .Some(ip.octets()) } else { .None }
     let a: Vec<u8> = if kind is .Ldap { l.core.ping(data, from) } else { l.answer(kind, data, 512) }
     if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
-        l.check(dc.doubt_request(data), .Datagram { index, to: info.addr }, d, a)
+        l.check(l.core.doubt_request(d.account, data), .Datagram { index, to: info.addr }, d, a)
         return true
     }
     // A reply too big for one datagram sends the client to TCP instead.

@@ -280,7 +280,9 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                 return
             }
             // An older server refuses, which is no yes either.
-            l.verdicts.push((r.id, if outcome.code == 0 { value } else { [] }))
+            // Neither does one that has lost the role since it was asked.
+            let counts = outcome.code == 0 && l.pdc_partner() == .Some(c.partner)
+            l.verdicts.push((r.id, if counts { value } else { [] }))
             continue
         }
         if outcome.code != 0 && !(c.step is .Telling | .AskingRids) {

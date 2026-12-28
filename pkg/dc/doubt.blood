@@ -27,20 +27,57 @@ pub struct DoubtfulBind {
 priv const KERBEROS: u8 = 1
 priv const PASSWORD: u8 = 2
 
+/// How every question starts: its kind, the account, and since when this server has the account's
+/// password. A yes means something only when the PDC emulator has a newer one.
+priv fn Core.question(c: Core, kind: u8, account: u64) -> Vec<u8> {
+    let out: Vec<u8> = [kind]
+    let .Some(o) = c.dit.get(account) else { return out }
+    let s = password_stamp(o)
+    out.push_bytes(o.guid.b)
+    out.push_u32_le(s.version)
+    out.push_u64_le(s.when.to_u64())
+    out.push_bytes(s.origin.b)
+    out.push_u64_le(s.origin_usn)
+    out
+}
+
+/// When the password, or the order to change it, was last set. Both write this attribute.
+priv fn password_stamp(o: dir.Obj) -> dir.Stamp {
+    if o.find(dir.A_PWD_LAST_SET) is .Some(a) { a.stamp } else { dir.Stamp { version: 0, when: 0, origin: sec.Guid { b: [0; 16] }, origin_usn: 0, usn: 0 } }
+}
+
 /// The question for a Kerberos request, which goes to the PDC emulator as it came.
-pub fn doubt_request(request: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = [KERBEROS]
+pub fn Core.doubt_request(c: Core, account: u64, request: [u8]) -> Vec<u8> {
+    let out = c.question(KERBEROS, account)
     out.push_bytes(request)
     out
 }
 
-/// Note a failed sign-in: as a doubt when somebody can be asked, or else as a wrong password.
+/// Note a failed sign-in: as a doubt when somebody can be asked, or else as a wrong password. Until a
+/// doubt is settled it counts towards a lockout like any other, or many guesses at once would be free.
 pub fn Core.doubt_or_count(mut c: Core, d: Doubt) needs { Store, std.sys.Random } {
     if c.asks_pdc {
         c.doubt = .Some(d)
+        if d.count { let _ = c.waiting.insert(d.account, (c.waiting.get_cloned(d.account) ?? 0) + 1) }
     } else if d.count {
         c.note_sign_in(d.account, false)
     }
+}
+
+/// A doubt waits no longer. This has to be called once for each.
+pub fn Core.end_doubt(mut c: Core, d: Doubt) {
+    if !d.count { return }
+    let n = c.waiting.get_cloned(d.account) ?? 0
+    if n > 1 { let _ = c.waiting.insert(d.account, n - 1) } else { let _ = c.waiting.remove(d.account) }
+}
+
+/// Settle a doubt: count it, or clear the count. Returns whether the sign-in stands. A yes says nothing
+/// about an account that has been switched off or locked here in the meantime.
+pub fn Core.settle_doubt(mut c: Core, d: Doubt, accepted: bool) -> bool needs { Store, std.sys.Random } {
+    c.end_doubt(d)
+    let fine = if c.dit.get(d.account) is .Some(o) { accepted && c.dit.sign_in_refusal(o, false).is_none() && !c.is_shut_out(o) } else { false }
+    if fine { c.note_sign_in(d.account, true) } else if d.count { c.note_sign_in(d.account, false) }
+    fine
 }
 
 /// The question for this session's bind, once.
@@ -48,8 +85,7 @@ pub fn Session.bind_doubt(mut s: Session, c: Core) -> Option<Vec<u8>> {
     let .Some(b) = s.doubt.clone() else { return .None }
     if b.asked { return .None }
     b.asked = true
-    let out: Vec<u8> = [PASSWORD]
-    if c.dit.get(b.doubt.account) is .Some(o) { out.push_bytes(o.guid.b) }
+    let out = c.question(PASSWORD, b.doubt.account)
     out.push_bytes(dir.text_bytes(b.password))
     s.doubt = .Some(b)
     .Some(out)
@@ -60,33 +96,37 @@ pub fn Session.bind_doubt(mut s: Session, c: Core) -> Option<Vec<u8>> {
 pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs { Store, std.sys.Random } fails { dir.Fault } {
     if c.dsa_of(v.account) == 0 { fail dir.fault(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for this") }
     if !c.is_pdc() { fail dir.fault(dir.UNWILLING, 0x57, "This server is not the PDC emulator") }
-    if value.len() < 2 { return [] }
-    if value[0] == KERBEROS {
-        let a = c.kdc(value[1..])
+    // The last word is spoken here.
+    c.asks_pdc = false
+    let r = dir.Cursor { d: value, at: 0 }
+    let head = try {
+        let kind = r.take(1)?[0]
+        let g = r.guid()?
+        (kind, g, dir.Stamp { version: r.u32()?, when: r.u64()?.to_i64(), origin: r.guid()?, origin_usn: r.u64()?, usn: 0 })
+    } catch { _ => return [] }
+    let .Some(id) = c.dit.by_guid(head.1) else { return [] }
+    let newer = if c.dit.get(id) is .Some(o) { dir.newer(password_stamp(o), head.2) } else { false }
+    // A wrong password is counted here either way. An old one that is still right here is no yes.
+    let yes: Vec<u8> = []
+    if head.0 == KERBEROS {
+        let request = krb.decode_kdc_request(value[r.at..]) catch { _ => return [] }
+        if request.kind != krb.AS_REQ { return [] }
+        let a = c.kdc(value[r.at..])
         // Application tag 11 is a ticket. Everything else is some error.
-        return if a.len() > 0 && a[0] == 0x6b { a } else { [] }
+        if a.len() > 0 && a[0] == 0x6b { yes = a }
+    } else if head.0 == PASSWORD {
+        let password = std.text.from_utf8_slice(value[r.at..]) catch { _ => return [] }
+        if c.check_password(id, password) is .None { yes = [1] }
     }
-    if value[0] != PASSWORD || value.len() < 17 { return [] }
-    let g = sec.Guid.from_bytes(value[1..17]) catch { _ => return [] }
-    let password = std.text.from_utf8_slice(value[17..]) catch { _ => return [] }
-    let .Some(id) = c.dit.by_guid(g) else { return [] }
-    if c.check_password(id, password) is .None { [1] } else { [] }
+    if newer { yes } else { [] }
 }
 
-/// The PDC emulator has spoken, or stayed silent. Answer the bind, and go on with what the client sent
-/// in the meantime.
-pub fn Session.doubt_settled(mut s: Session, mut c: Core, accepted: bool, mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
+/// Answer the bind that waited, and go on with what the client sent in the meantime. The doubt itself is
+/// settled already, by [[Core.settle_doubt]].
+pub fn Session.doubt_settled(mut s: Session, mut c: Core, fine: bool, mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
     let .Some(b) = std.mem.replace(mut s.doubt, .None) else { return true }
-    // A password says nothing about an account that has been switched off here.
-    let fine = if c.dit.get(b.doubt.account) is .Some(o) { accepted && c.dit.sign_in_refusal(o, false).is_none() && !c.is_shut_out(o) } else { false }
-    let o = if fine {
-        c.note_sign_in(b.doubt.account, true)
-        s.sign_in(c, b.doubt.account)
-        ldap.Outcome {}
-    } else {
-        if b.doubt.count { c.note_sign_in(b.doubt.account, false) }
-        sign_in_error(b.why)
-    }
+    if fine { s.sign_in(c, b.doubt.account) }
+    let o = if fine { ldap.Outcome {} } else { sign_in_error(b.why) }
     s.send(ldap.encode_bind(b.id, o, .None), mut out) catch { _ => return false }
     s.feed(mut c, [], mut out)
 }

@@ -62,6 +62,8 @@ pub struct Core {
     /// failed.
     pub asks_pdc: bool = false
     pub doubt: Option<Doubt> = .None
+    /// Wrong passwords that still wait for its opinion, by account.
+    pub waiting: Map<u64, i64> = Map.new()
     /// Wrong passwords that could not be saved, by account: how many, and when the last one was.
     priv unsaved: Map<u64, (i64, i64)> = Map.new()
     /// One line about each partner, kept by the server program.
@@ -123,11 +125,17 @@ priv fn Core.lock_window(c: Core, id: u64) -> i64 {
 /// Whether an account is locked, counting wrong passwords that could not be saved.
 pub fn Core.is_shut_out(c: Core, o: dir.Obj) -> bool {
     if c.dit.is_locked(o) { return true }
-    let .Some((n, last)) = c.unsaved.get_cloned(o.id) else { return false }
+    let (n, last) = c.unsaved.get_cloned(o.id) ?? (0, 0)
+    let waiting = c.waiting.get_cloned(o.id) ?? 0
+    if n == 0 && waiting == 0 { return false }
+    if c.dit.now - last > c.lock_window(o.id) { n = 0 }
     let p = c.dit.policy_for(o.id)
+    // The saved count starts again when its window has passed.
+    let saved = o.int(dir.A_BAD_PWD_COUNT) ?? 0
+    if p.lock_window > 0 && dir.filetime(c.dit.now) - (o.int(dir.A_BAD_PASSWORD_TIME) ?? 0) > p.lock_window { saved = 0 }
     // Nobody locks out the built-in administrator.
     if o.sid() is .Some(s) { if s.rid() == 500 { return false } }
-    p.lock_after > 0 && c.dit.now - last <= c.lock_window(o.id) && n + (o.int(dir.A_BAD_PWD_COUNT) ?? 0) >= p.lock_after
+    p.lock_after > 0 && n + waiting + saved >= p.lock_after
 }
 
 /// Remember an authenticator. Returns false when it has been seen before.

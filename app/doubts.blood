@@ -14,7 +14,8 @@ pub enum Asker {
 pub struct Check {
     id: i64
     value: Vec<u8>
-    asker: Asker
+    /// Several when a client sends the same request again.
+    askers: Vec<Asker>
     doubt: dc.Doubt
     /// The answer for the client if the PDC emulator does not say yes.
     fallback: Vec<u8>
@@ -26,11 +27,11 @@ pub struct Check {
 priv const CHECK_NS: u64 = 3_000_000_000
 /// Sign-ins that may wait at a time. The rest are answered from here.
 priv const MAX_CHECKS: u64 = 64
-/// Seconds without questions after the PDC emulator could not be reached.
-priv const REST: i64 = 15
+/// Seconds without questions after the PDC emulator could not be reached, or did not answer.
+priv const REST: i64 = 30
 
 /// The partner that holds the PDC emulator role.
-priv fn Loop.pdc_partner(l: Loop) -> Option<u64> {
+pub fn Loop.pdc_partner(l: Loop) -> Option<u64> {
     let host = dir.fold(l.core.pdc_host())
     for i in 0..l.pulls.len() { if !l.pulls[i].retired && dir.fold(l.pulls[i].partner.host) == host { return .Some(i) } }
     .None
@@ -43,29 +44,48 @@ pub fn Loop.can_check(l: Loop) -> bool {
 
 /// Queue a question.
 pub fn Loop.check(mut l: Loop, value: Vec<u8>, asker: Asker, doubt: dc.Doubt, fallback: Vec<u8>) needs { std.sys.Clock } {
-    // A client that hears nothing asks again, and that is still one attempt.
-    if asker is .Datagram { .. } { if l.checks.any({ x => x.value == value }) { return } }
+    // A Kerberos client that hears nothing sends the same request again, perhaps in another way. That is
+    // one attempt with several places to answer to. Two binds are always two attempts.
+    if !(asker is .Bind { .. }) {
+        for i in 0..l.checks.len() {
+            if l.checks[i].value != value { continue }
+            l.core.end_doubt(doubt)
+            if !l.checks[i].askers.any({ x => same_asker(x, asker) }) { l.checks[i].askers.push(asker.clone()) }
+            return
+        }
+    }
     l.check_id = l.check_id % 1_000_000 + 1
-    l.checks.push(Check { id: l.check_id, value: value.clone(), asker: asker.clone(), doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + CHECK_NS })
+    l.checks.push(Check { id: l.check_id, value: value.clone(), askers: [asker.clone()], doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + CHECK_NS })
     l.core.asks_pdc = l.can_check()
+}
+
+priv fn same_asker(a: Asker, b: Asker) -> bool {
+    if a is .Datagram { index, to } { if b is .Datagram { index: other, to: there } { return index == other && to == there } }
+    false
 }
 
 /// Send new questions, and pass on answers and silences.
 pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer)
     needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
-    if l.checks.any({ x => !x.sent }) {
-        if l.check_line is .None {
-            let dialled = if l.pdc_partner() is .Some(i) { l.dial_for_checks(mut poller, i) } else { false }
-            if !dialled {
-                l.check_rest = l.tick + REST
-                for x in l.checks { l.verdicts.push((x.id, [])) }
-            }
-        }
-        if l.check_line is .Some((slot, age)) { l.send_checks(mut poller, server, slot, age) }
+    // Only the present holder of the role is asked, whoever it was a moment ago.
+    if l.check_line is .Some((slot, age)) {
+        let right = if l.ages[slot] == age { if l.conns[slot] is .Some(c) { l.pdc_partner() == .Some(c.partner) } else { false } } else { false }
+        if !right { l.drop_line(mut poller) }
     }
+    l.ask_checks(mut poller, server)
     let now = std.sys.Clock.now()
-    for x in l.checks { if now >= x.until_ns { l.verdicts.push((x.id, [])) } }
+    let silent = false
+    for x in l.checks {
+        if now < x.until_ns { continue }
+        l.verdicts.push((x.id, []))
+        silent = true
+    }
+    if silent {
+        // Do not let everyone else wait for nothing as well.
+        l.check_rest = l.tick + REST
+        l.drop_line(mut poller)
+    }
     for v in std.mem.replace(mut l.verdicts, []) {
         let at: Option<u64> = .None
         for i in 0..l.checks.len() { if l.checks[i].id == v.0 { at = .Some(i) } }
@@ -74,6 +94,34 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
         l.checks.retain({ y => y.id != x.id })
         l.settle_check(mut poller, server, x, v.1)
     }
+    // An answer may have led straight to the next question.
+    l.ask_checks(mut poller, server)
+}
+
+/// Close the connection for questions.
+priv fn Loop.drop_line(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let .Some((slot, age)) = l.check_line else { return }
+    l.check_line = .None
+    if l.ages[slot] != age { return }
+    if std.mem.replace(mut l.conns[slot], .None) is .Some(c) {
+        l.checks_ended(c)
+        c.close(mut poller)
+    }
+}
+
+priv fn Loop.ask_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer)
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    if !l.checks.any({ x => !x.sent }) { return }
+    if l.check_line is .None {
+        let resting = l.tick < l.check_rest
+        let dialled = if resting { false } else if l.pdc_partner() is .Some(i) { l.dial_for_checks(mut poller, i) } else { false }
+        if !dialled {
+            if !resting { l.check_rest = l.tick + REST }
+            for x in l.checks { if !x.sent { l.verdicts.push((x.id, [])) } }
+        }
+    }
+    if l.check_line is .Some((slot, age)) { l.send_checks(mut poller, server, slot, age) }
 }
 
 priv fn Loop.send_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, slot: u64, age: u64)
@@ -97,41 +145,41 @@ priv fn Loop.send_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tl
 priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, x: Check, yes: Vec<u8>)
     needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
-    if yes.len() > 0 {
+    // Whether or not the client is still there, the attempt counts.
+    let fine = l.core.settle_doubt(x.doubt, yes.len() > 0)
+    if fine {
         // It knows a password that this server lacks.
         if l.pdc_partner() is .Some(i) { l.core.nudged.push(l.pulls[i].partner.host.clone()) }
         l.core.log("the PDC emulator accepted a sign-in that failed here")
     }
-    if x.asker is .Bind { slot, age } {
-        if l.ages[slot] != age { return }
-        let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
-        let out: Vec<u8> = []
-        if std.mem.replace(mut c.session, .None) is .Some(s) {
-            if !s.doubt_settled(mut l.core, yes.len() > 0, mut out) { c.closing = true }
-            c.session = .Some(s)
+    let a = if fine { yes.clone() } else { x.fallback.clone() }
+    for who in x.askers {
+        match who {
+            .Datagram { index, to } => {
+                let _ = try std.sys.Net.send_to(l.datagrams[index].fd, to, if a.len() > 1400 { l.core.too_big() } else { a.clone() })
+            }
+            .Stream { slot, age } => {
+                if l.ages[slot] != age { continue }
+                let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { continue }
+                c.checking = false
+                c.tx.push_u32_be(a.len().to_u32())
+                c.tx.push_bytes(a)
+                l.put_conn(mut poller, slot, move c)
+                l.drive(mut poller, server, slot)
+            }
+            .Bind { slot, age } => {
+                if l.ages[slot] != age { continue }
+                let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { continue }
+                let out: Vec<u8> = []
+                if std.mem.replace(mut c.session, .None) is .Some(s) {
+                    if !s.doubt_settled(mut l.core, fine, mut out) { c.closing = true }
+                    c.session = .Some(s)
+                }
+                c.tx.push_bytes(out)
+                l.put_conn(mut poller, slot, move c)
+                l.drive(mut poller, server, slot)
+            }
         }
-        c.tx.push_bytes(out)
-        l.put_conn(mut poller, slot, move c)
-        l.drive(mut poller, server, slot)
-        return
-    }
-    if yes.is_empty() && x.doubt.count { l.core.note_sign_in(x.doubt.account, false) }
-    let a = if yes.is_empty() { x.fallback.clone() } else { yes.clone() }
-    match x.asker {
-        .Datagram { index, to } => {
-            if a.len() > 1400 { a = l.core.too_big() }
-            let _ = try std.sys.Net.send_to(l.datagrams[index].fd, to, a)
-        }
-        .Stream { slot, age } => {
-            if l.ages[slot] != age { return }
-            let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
-            c.checking = false
-            c.tx.push_u32_be(a.len().to_u32())
-            c.tx.push_bytes(a)
-            l.put_conn(mut poller, slot, move c)
-            l.drive(mut poller, server, slot)
-        }
-        .Bind { .. } => {}
     }
 }
 

@@ -1,0 +1,69 @@
+"""Failed sign-ins, many or two at a time.
+  guess_check.py burst LDAPS_PORT NAME THRESHOLD   wrong binds on 40 connections at once
+  guess_check.py pair KERBEROS_PORT ACCOUNT        two wrong Kerberos requests in one TCP message"""
+import os, socket, ssl, struct, sys, threading, time
+
+
+def tl(k, b):
+    n = len(b)
+    return bytes([k]) + (bytes([n]) if n < 128 else b"\x82" + struct.pack(">H", n)) + b
+
+
+def number(n):
+    return tl(2, n.to_bytes(n.bit_length() // 8 + 1, "big"))
+
+
+def name(kind, *parts):
+    return tl(0x30, tl(0xA0, number(kind)) + tl(0xA1, tl(0x30, b"".join(tl(0x1B, p) for p in parts))))
+
+
+def request(nonce, account):
+    realm = b"CORP.EXAMPLE.TEST"
+    body = tl(0x30, tl(0xA0, tl(3, b"\0\0\0\0\0")) + tl(0xA1, name(1, account)) + tl(0xA2, tl(0x1B, realm)) + tl(0xA3, name(2, b"krbtgt", realm))
+              + tl(0xA5, tl(0x18, b"20370101000000Z")) + tl(0xA7, number(nonce)) + tl(0xA8, tl(0x30, number(18))))
+    proof = tl(0x30, tl(0xA0, number(18)) + tl(0xA2, tl(4, os.urandom(56))))
+    pa = tl(0x30, tl(0x30, tl(0xA1, number(2)) + tl(0xA2, tl(4, proof))))
+    return tl(0x6A, tl(0x30, tl(0xA1, number(5)) + tl(0xA2, number(10)) + tl(0xA3, pa) + tl(0xA4, body)))
+
+
+port, who = int(sys.argv[2]), sys.argv[3].encode()
+if sys.argv[1] == "pair":
+    s = socket.create_connection(("127.0.0.1", port), timeout=6)
+    a, b = request(11, who), request(12, who)
+    t = time.time()
+    s.sendall(struct.pack(">I", len(a)) + a + struct.pack(">I", len(b)) + b)
+    s.shutdown(socket.SHUT_WR)
+    got = b""
+    while True:
+        part = s.recv(4096)
+        if not part:
+            break
+        got += part
+    sizes = []
+    while len(got) >= 4:
+        n = struct.unpack(">I", got[:4])[0]
+        # KRB-ERROR with code 24, a failed proof of the password.
+        sizes.append(got[4:5] == b"\x7e" and b"\xa6\x03\x02\x01\x18" in got[4 : 4 + n])
+        got = got[4 + n :]
+    print(sizes, round(time.time() - t, 2))
+    sys.exit(sizes != [True, True])
+
+context = ssl.create_default_context()
+context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+lines = [context.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=10)) for _ in range(40)]
+answers = []
+
+
+def guess(i, s):
+    s.sendall(tl(0x30, tl(2, b"\1") + tl(0x60, tl(2, b"\3") + tl(4, who) + tl(0x80, b"guess-%d" % i))))
+    answers.append(s.recv(2000))
+
+
+threads = [threading.Thread(target=guess, args=x) for x in enumerate(lines)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+tried, locked = sum(b"data 52e" in a for a in answers), sum(b"data 775" in a for a in answers)
+print(f"{tried} guesses were checked, {locked} met a locked account")
+sys.exit(not (tried <= int(sys.argv[4]) and tried + locked == 40))
