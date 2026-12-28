@@ -7,7 +7,12 @@ pub fn Session.search(
     attrs: Vec<str>, opts: Options, mut out: Vec<u8>,
 ) {
     if base.is_empty() && scope == 0 {
-        out.push_bytes(ldap.encode_entry(id, "", c.root_dse(attrs, s.viewer)))
+        let shown = c.root_dse(attrs, s.viewer)
+        // Some clients send the locator ping as an ordinary search.
+        if attrs.any({ a => dir.fold(a) == "netlogon" }) {
+            if c.netlogon(filter, .None) is .Some(v) { shown.push(("Netlogon", [v])) }
+        }
+        out.push_bytes(ldap.encode_entry(id, "", shown))
         out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome {}, []))
         return
     }

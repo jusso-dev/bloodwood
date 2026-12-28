@@ -27,10 +27,13 @@ c7407360-20bf-11d0-a768-00aa006e0529	Domain-Password	Domain Password & Lockout P
 1131f6ac-9c07-11d1-f79f-00c04fc2dcd2	DS-Replication-Manage-Topology	Manage Replication Topology	256	19195a5b-6da0-11d0-afd3-00c04fd930c9 bf967a87-0de6-11d0-a285-00aa003049e2 bf967a8f-0de6-11d0-a285-00aa003049e2
 f98340fb-7c5b-4cdb-a00b-2ebdfa115a96	DS-Replication-Monitor-Topology	Monitor Active Directory Replication	256	19195a5b-6da0-11d0-afd3-00c04fd930c9 bf967a87-0de6-11d0-a285-00aa003049e2 bf967a8f-0de6-11d0-a285-00aa003049e2
 1131f6ab-9c07-11d1-f79f-00c04fc2dcd2	DS-Replication-Synchronize	Replication Synchronization	256	19195a5b-6da0-11d0-afd3-00c04fd930c9 bf967a87-0de6-11d0-a285-00aa003049e2 bf967a8f-0de6-11d0-a285-00aa003049e2
+e45795b2-9455-11d1-aebd-0000f80367c1	Email-Information	Phone and Mail Options	48	bf967aba-0de6-11d0-a285-00aa003049e2 bf967a9c-0de6-11d0-a285-00aa003049e2 4828cc14-1437-45bc-9b07-ad6f015e5f28
 05c74c5e-4deb-43b4-bd9f-86664c2a7fd5	Enable-Per-User-Reversibly-Encrypted-Password	Enable Per User Reversibly Encrypted Password	256	19195a5b-6da0-11d0-afd3-00c04fd930c9
+59ba2f42-79a2-11d0-9020-00c04fc2d3cf	General-Information	General Information	48	bf967aba-0de6-11d0-a285-00aa003049e2 4828cc14-1437-45bc-9b07-ad6f015e5f28
 b7b1b3de-ab09-4242-9e30-9980e5d322f7	Generate-RSoP-Logging	Generate Resultant Set of Policy (Logging)	256	bf967aa5-0de6-11d0-a285-00aa003049e2 19195a5b-6da0-11d0-afd3-00c04fd930c9
 b7b1b3dd-ab09-4242-9e30-9980e5d322f7	Generate-RSoP-Planning	Generate Resultant Set of Policy (Planning)	256	bf967aa5-0de6-11d0-a285-00aa003049e2 19195a5b-6da0-11d0-afd3-00c04fd930c9
 7c0e2a7c-a419-48e4-a995-10180aad54dd	Manage-Optional-Features	Manage Optional Features for Active Directory	256	ef9e60e0-56f7-11d1-a9c6-0000f80367c1
+bc0ac240-79a9-11d0-9020-00c04fc2d4cf	Membership	Group Membership	48	bf967aba-0de6-11d0-a285-00aa003049e2 4828cc14-1437-45bc-9b07-ad6f015e5f28
 ba33815a-4f93-4c76-87f3-57574bff8109	Migrate-SID-History	Migrate SID History	256	19195a5b-6da0-11d0-afd3-00c04fd930c9
 b4e60130-df3f-11d1-9c86-006008764d0e	msmq-Open-Connector	Open Connector Queue	256	bf967ab3-0de6-11d0-a285-00aa003049e2
 4b6e08c3-df3c-11d1-9c86-006008764d0e	msmq-Peek-computer-Journal	Peek Computer Journal	256	9a0dc344-c100-11d1-bbc5-0080c76670c0
@@ -42,7 +45,10 @@ b4e60130-df3f-11d1-9c86-006008764d0e	msmq-Open-Connector	Open Connector Queue	25
 06bd3200-df3e-11d1-9c86-006008764d0e	msmq-Receive	Receive Message	256	9a0dc343-c100-11d1-bbc5-0080c76670c0
 06bd3202-df3e-11d1-9c86-006008764d0e	msmq-Send	Send Message	256	9a0dc343-c100-11d1-bbc5-0080c76670c0 46b27aac-aafa-4ffb-b773-e5bf621ee87b
 a1990816-4298-11d1-ade2-00c04fd8d5cd	Open-Address-Book	Open Address List	256	3e74f60f-3e73-11d1-a9c0-0000f80367c1
+77b5b886-944a-11d1-aebd-0000f80367c1	Personal-Information	Personal Information	48	bf967aba-0de6-11d0-a285-00aa003049e2 5cb41ed0-0e4c-11d0-a286-00aa003049e2 bf967a86-0de6-11d0-a285-00aa003049e2 ce206244-5827-4a86-ba1c-1c0c386c1b64 4828cc14-1437-45bc-9b07-ad6f015e5f28
 91e647de-d96f-4b70-9557-d63ff4f3ccd8	Private-Information	Private Information	48	4828cc14-1437-45bc-9b07-ad6f015e5f28 bf967aba-0de6-11d0-a285-00aa003049e2
+e48d0154-bcf8-11d1-8702-00c04fb96050	Public-Information	Public Information	48	bf967aba-0de6-11d0-a285-00aa003049e2 bf967a86-0de6-11d0-a285-00aa003049e2 ce206244-5827-4a86-ba1c-1c0c386c1b64 4828cc14-1437-45bc-9b07-ad6f015e5f28
+037088f8-0ae1-11d2-b422-00a0c968f939	RAS-Information	Remote Access Information	48	bf967aba-0de6-11d0-a285-00aa003049e2 4828cc14-1437-45bc-9b07-ad6f015e5f28
 1131f6ae-9c07-11d1-f79f-00c04fc2dcd2	Read-Only-Replication-Secret-Synchronization	Read Only Replication Secret Synchronization	256	19195a5b-6da0-11d0-afd3-00c04fd930c9 bf967a87-0de6-11d0-a285-00aa003049e2 bf967a8f-0de6-11d0-a285-00aa003049e2
 45ec5156-db7e-47bb-b53f-dbeb2d03c40f	Reanimate-Tombstones	Reanimate Tombstones	256	19195a5b-6da0-11d0-afd3-00c04fd930c9 bf967a87-0de6-11d0-a285-00aa003049e2 bf967a8f-0de6-11d0-a285-00aa003049e2
 0bc1554e-0a99-11d1-adbb-00c04fd8d5cd	Recalculate-Hierarchy	Recalculate Hierarchy	256	f0f8ffab-1191-11d0-a060-00aa006c33ed
@@ -59,7 +65,10 @@ ab721a55-1e2f-11d0-9819-00aa0040529b	Send-To	Send To	256	bf967a9c-0de6-11d0-a285
 ccc2dc7d-a6ad-4a7a-8846-c04e3cc53501	Unexpire-Password	Unexpire Password	256	19195a5b-6da0-11d0-afd3-00c04fd930c9
 280f369c-67c7-438e-ae98-1d46f3c6f541	Update-Password-Not-Required-Bit	Update Password Not Required Bit	256	19195a5b-6da0-11d0-afd3-00c04fd930c9
 be2bb760-7f46-11d2-b9ad-00c04f79f805	Update-Schema-Cache	Update Schema Cache	256	bf967a8f-0de6-11d0-a285-00aa003049e2
+4c164200-20c0-11d0-a768-00aa006e0529	User-Account-Restrictions	Account Restrictions	48	bf967aba-0de6-11d0-a285-00aa003049e2 bf967a86-0de6-11d0-a285-00aa003049e2 ce206244-5827-4a86-ba1c-1c0c386c1b64 4828cc14-1437-45bc-9b07-ad6f015e5f28
 ab721a53-1e2f-11d0-9819-00aa0040529b	User-Change-Password	Change Password	256	bf967aba-0de6-11d0-a285-00aa003049e2 bf967a86-0de6-11d0-a285-00aa003049e2 ce206244-5827-4a86-ba1c-1c0c386c1b64 4828cc14-1437-45bc-9b07-ad6f015e5f28
 00299570-246d-11d0-a768-00aa006e0529	User-Force-Change-Password	Reset Password	256	bf967aba-0de6-11d0-a285-00aa003049e2 bf967a86-0de6-11d0-a285-00aa003049e2 ce206244-5827-4a86-ba1c-1c0c386c1b64 4828cc14-1437-45bc-9b07-ad6f015e5f28
+5f202010-79a5-11d0-9020-00c04fc2d4cf	User-Logon	Logon Information	48	bf967aba-0de6-11d0-a285-00aa003049e2 4828cc14-1437-45bc-9b07-ad6f015e5f28
 72e39547-7b18-11d1-adef-00c04fd8d5cd	Validated-DNS-Host-Name	Validated write to DNS host name	8	bf967a86-0de6-11d0-a285-00aa003049e2 ce206244-5827-4a86-ba1c-1c0c386c1b64
 f3a64788-5306-11d1-a9c5-0000f80367c1	Validated-SPN	Validated write to service principal name	8	bf967a86-0de6-11d0-a285-00aa003049e2 ce206244-5827-4a86-ba1c-1c0c386c1b64
+e45795b3-9455-11d1-aebd-0000f80367c1	Web-Information	Web Information	48	bf967aba-0de6-11d0-a285-00aa003049e2 5cb41ed0-0e4c-11d0-a286-00aa003049e2 4828cc14-1437-45bc-9b07-ad6f015e5f28
