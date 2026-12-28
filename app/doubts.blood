@@ -152,13 +152,14 @@ priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.T
 {
     // Whether or not the client is still there, the attempt counts.
     let again = l.core.try_again(x.doubt, x.value, x.request)
-    let fine = if again is .Some(b) { b.len() == 1 && b[0] == 1 } else { l.core.settle_doubt(x.doubt, yes.len() > 0) }
+    let why: Option<dir.Refusal> = if again is .Some(b) { b.1 } else { .None }
+    let fine = if again.is_some() { why.is_none() } else { l.core.settle_doubt(x.doubt, yes.len() > 0) }
     if fine && again.is_none() {
         // It knows a password that this server lacks.
         if l.pdc_partner() is .Some(i) { l.core.nudged.push(l.pulls[i].partner.host.clone()) }
         l.core.log("the PDC emulator accepted a sign-in that failed here")
     }
-    let a = again ?? (if fine { yes.clone() } else { x.fallback.clone() })
+    let a: Vec<u8> = if again is .Some(b) { b.0.clone() } else if fine { yes.clone() } else { x.fallback.clone() }
     for who in x.askers {
         match who {
             .Datagram { index, to } => {
@@ -178,7 +179,7 @@ priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.T
                 let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { continue }
                 let out: Vec<u8> = []
                 if std.mem.replace(mut c.session, .None) is .Some(s) {
-                    if !s.doubt_settled(mut l.core, fine, mut out) { c.closing = true }
+                    if !s.doubt_settled(mut l.core, fine, why, mut out) { c.closing = true }
                     c.session = .Some(s)
                 }
                 c.tx.push_bytes(out)

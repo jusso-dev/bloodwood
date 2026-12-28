@@ -99,8 +99,12 @@ pub fn Core.settle_doubt(mut c: Core, d: Doubt, accepted: bool) -> bool needs { 
 
 /// The password, or the order to change it, may have changed here while a question was out. Then its
 /// answer is about something else, and the sign-in is simply tried again here. Returns nothing when all is
-/// as it was, or else the answer to a Kerberos request, or whether a password is right, as one byte.
-pub fn Core.try_again(mut c: Core, d: Doubt, question: [u8], request: [u8]) -> Option<Vec<u8>> needs { Store, std.sys.Random } {
+/// as it was, or else the answer to a Kerberos request, and for a bind why it is refused, if it is.
+///
+/// When the password changes twice in a moment and only the first change has got here, the right one is
+/// refused once. Believing the old answer instead would let a password in that nobody has compared with
+/// what this server knows now.
+pub fn Core.try_again(mut c: Core, d: Doubt, question: [u8], request: [u8]) -> Option<(Vec<u8>, Option<dir.Refusal>)> needs { Store, std.sys.Random } {
     if question.is_empty() { return .None }
     let now = c.question(question[0], d.account)
     if question.len() >= now.len() { if std.slice.eq(question[..now.len()], now) { return .None } }
@@ -109,14 +113,14 @@ pub fn Core.try_again(mut c: Core, d: Doubt, question: [u8], request: [u8]) -> O
     let asks = c.asks_pdc
     c.asks_pdc = false
     let out: Vec<u8> = []
+    let why: Option<dir.Refusal> = .Some(.BadPassword)
     if question[0] == KERBEROS {
         out = c.kdc(request)
     } else if question.len() > now.len() {
-        let password = std.text.from_utf8_slice(question[now.len()..]) ?? ""
-        out = [if c.check_password(d.account, password) is .None { 1 } else { 0 }]
+        why = c.check_password(d.account, std.text.from_utf8_slice(question[now.len()..]) ?? "")
     }
     c.asks_pdc = asks
-    .Some(out)
+    .Some((out, why))
 }
 
 /// The question for this session's bind, once.
@@ -162,10 +166,11 @@ pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> n
 
 /// Answer the bind that waited, and go on with what the client sent in the meantime. The doubt itself is
 /// settled already, by [[Core.settle_doubt]].
-pub fn Session.doubt_settled(mut s: Session, mut c: Core, fine: bool, mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
+/// `why` is the reason for a no, when it is no longer the first one.
+pub fn Session.doubt_settled(mut s: Session, mut c: Core, fine: bool, why: Option<dir.Refusal>, mut out: Vec<u8>) -> bool needs { Store, Files, std.sys.Random } {
     let .Some(b) = std.mem.replace(mut s.doubt, .None) else { return true }
     if fine { s.sign_in(c, b.doubt.account) }
-    let o = if fine { ldap.Outcome {} } else { sign_in_error(b.why) }
+    let o = if fine { ldap.Outcome {} } else { sign_in_error(why ?? b.why) }
     s.send(ldap.encode_bind(b.id, o, .None), mut out) catch { _ => return false }
     s.feed(mut c, [], mut out)
 }
