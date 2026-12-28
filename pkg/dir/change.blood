@@ -102,6 +102,11 @@ priv fn Dit.sam_type(d: Dit, o: Obj) -> Option<i64> {
     .Some(0x3000_0000)
 }
 
+/// The primary group that goes with a kind of account.
+priv fn usual_group(uac: i64) -> i64 {
+    if uac & UAC_SERVER != 0 { 516 } else if uac & UAC_PARTIAL_SECRETS != 0 { 521 } else if uac & UAC_WORKSTATION != 0 { 515 } else { 513 }
+}
+
 /// Check userAccountControl and set what follows from it.
 priv fn Dit.apply_uac(d: Dit, v: Viewer, mut o: Obj, old: i64, wanted: i64) fails { Fault } {
     let uac = wanted
@@ -124,7 +129,7 @@ priv fn Dit.apply_uac(d: Dit, v: Viewer, mut o: Obj, old: i64, wanted: i64) fail
         }
     }
     d.set_int(mut o, A_USER_ACCOUNT_CONTROL, uac)
-    let primary: i64 = if uac & UAC_SERVER != 0 { 516 } else if uac & UAC_PARTIAL_SECRETS != 0 { 521 } else if uac & UAC_WORKSTATION != 0 { 515 } else { 513 }
+    let primary = usual_group(uac)
     let kind_changed = (old ^ uac) & (UAC_KIND | UAC_PARTIAL_SECRETS) != 0
     if o.int(A_PRIMARY_GROUP_ID).is_none() || (kind_changed && old != 0) { d.set_int(mut o, A_PRIMARY_GROUP_ID, primary) }
     if d.sam_type(o) is .Some(t) { d.set_int(mut o, A_SAM_ACCOUNT_TYPE, t) }
@@ -300,6 +305,17 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
     let uac: Option<i64> = .None
     for m in attrs {
         let .Some(a) = d.schema.attr_id(m.attr) else { fail fault(NO_SUCH_ATTRIBUTE, 0x57, "Unknown attribute '${m.attr}'") }
+        // The quota gives a new computer, and no say in who controls it or what it may do.
+        if by_quota {
+            match a {
+                A_OBJECT_CLASS | A_SAM_ACCOUNT_NAME | A_USER_ACCOUNT_CONTROL | A_UNICODE_PWD | A_DNS_HOST_NAME | A_SERVICE_PRINCIPAL_NAME => {}
+                _ if a == want_rdn || a == A_NAME => {}
+                _ => fail denied("the machine account quota does not let you set '${m.attr}'")
+            }
+        }
+        // The account cannot be a member of any group yet, and this would make it one.
+        if a == A_PRIMARY_GROUP_ID && !v.token.is_system { fail fault(UNWILLING, 0x528, "The account is not a member of that group") }
+        if a == A_MSDS_ALLOWED_TO_DELEGATE_TO && !v.is_admin() { fail denied("only an administrator may set up delegation") }
         if m.values.len() == 0 { fail fault(CONSTRAINT, 0x57, "'${m.attr}' has no value") }
         if a == A_OBJECT_CLASS || a == A_DISTINGUISHED_NAME || a == A_INSTANCE_TYPE || a == A_OBJECT_CATEGORY { continue }
         if a == want_rdn || a == A_NAME {
@@ -358,7 +374,9 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
     }
     if is_user {
         if by_quota {
-            if o.has(A_MSDS_ALLOWED_TO_DELEGATE_TO) { fail denied("delegation") }
+            for a in [A_DNS_HOST_NAME, A_SERVICE_PRINCIPAL_NAME] {
+                if !d.names_itself(o, a, o.values(a)) { fail denied("the names have to be the computer's own") }
+            }
             if v.token.sids.get_cloned(0) is .Some(s) { d.set_one(mut o, A_MSDS_CREATOR_SID, s.b.clone()) }
         }
         if password is .Some(p) {
@@ -374,7 +392,9 @@ pub fn Dit.add(mut d: Dit, v: Viewer, dn: str, attrs: Vec<Mod>, how: How) -> u64
             (A_LAST_LOGON, 0), (A_LAST_LOGOFF, 0), (A_LOGON_COUNT, 0), (A_CODE_PAGE, 0), (A_COUNTRY_CODE, 0)] {
             if !o.has(pair.0) { d.set_int(mut o, pair.0, pair.1) }
         }
-        if o.int(A_PWD_LAST_SET) == .Some(-1) { d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now)) }
+        let set_at = o.int(A_PWD_LAST_SET) ?? 0
+        if set_at != 0 && set_at != -1 && password.is_none() && !v.token.is_system { fail fault(UNWILLING, 0x57, "pwdLastSet takes only 0 or -1") }
+        if set_at == -1 { d.set_int(mut o, A_PWD_LAST_SET, filetime(d.now)) }
     }
     if given.is_some() && !v.token.is_system && !v.is_admin() {
         // Only privileged callers may name another owner.
@@ -627,22 +647,23 @@ priv fn Dit.check_write(d: Dit, v: Viewer, o: Obj, a: u32, m: Mod) fails { Fault
             if (try d.resolve(bytes_text(m.values[0]))).ok() == .Some(v.account) { return }
         }
     }
+    if a == A_DNS_HOST_NAME && v.may(d, o, sec.VALIDATED_WRITE, [guid_of(W_DNS_NAME)]) && d.names_itself(o, a, m.values) { return }
+    if a == A_SERVICE_PRINCIPAL_NAME && v.may(d, o, sec.VALIDATED_WRITE, [guid_of(W_SPN)]) && d.names_itself(o, a, m.values) { return }
+    fail denied("you may not write '${ad.name}'")
+}
+
+/// Whether host names or service names are a computer's own, by its account name.
+priv fn Dit.names_itself(d: Dit, o: Obj, a: u32, values: Vec<Vec<u8>>) -> bool {
     let host = fold(o.text(A_SAM_ACCOUNT_NAME)).replace("$$", "")
     let full = "$host.${d.dns_domain()}"
-    if a == A_DNS_HOST_NAME && v.may(d, o, sec.VALIDATED_WRITE, [guid_of(W_DNS_NAME)]) {
-        if m.values.len() == 0 || fold(bytes_text(m.values[0])) == full { return }
+    if a == A_DNS_HOST_NAME { return values.all({ x => fold(bytes_text(x)) == full }) }
+    for x in values {
+        let parts = fold(bytes_text(x)).split("/")
+        if parts.len() < 2 || parts.len() > 3 { return false }
+        let name = parts[1].split(":")[0].clone()
+        if name != host && name != full && name != fold(o.text(A_DNS_HOST_NAME)) { return false }
     }
-    if a == A_SERVICE_PRINCIPAL_NAME && v.may(d, o, sec.VALIDATED_WRITE, [guid_of(W_SPN)]) {
-        let fine = true
-        for x in m.values {
-            let parts = fold(bytes_text(x)).split("/")
-            if parts.len() < 2 || parts.len() > 3 { fine = false; continue }
-            let name = parts[1].split(":")[0].clone()
-            if name != host && name != full && name != fold(o.text(A_DNS_HOST_NAME)) { fine = false }
-        }
-        if fine { return }
-    }
-    fail denied("you may not write '${ad.name}'")
+    true
 }
 
 /// Apply one modification to stored values (RFC 4511 section 4.6).
@@ -793,8 +814,10 @@ priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fau
                 for b in d.backs(o.id) { if b.attr == A_MEMBER && b.source == g { ok = true } }
             }
         }
-        let kind_changed = o.int(A_USER_ACCOUNT_CONTROL) != before.int(A_USER_ACCOUNT_CONTROL)
-        if !ok && !kind_changed { fail fault(UNWILLING, 0x528, "The account is not a member of that group") }
+        // Or it follows from a new kind of account.
+        let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0
+        let kind_changed = ((before.int(A_USER_ACCOUNT_CONTROL) ?? 0) ^ uac) & (UAC_KIND | UAC_PARTIAL_SECRETS) != 0
+        if !ok && !(kind_changed && primary == .Some(usual_group(uac))) { fail fault(UNWILLING, 0x528, "The account is not a member of that group") }
     }
 }
 

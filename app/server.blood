@@ -477,6 +477,12 @@ priv fn Conn.send(mut c: Conn) -> bool needs { std.sys.Net } {
     if c.sent >= c.tx.len() && c.sent > 0 {
         c.tx.clear()
         c.sent = 0
+    } else if c.sent > 1_048_576 && c.sent > c.tx.len() / 2 {
+        // A client that always leaves something unread must not keep what it has read here.
+        let rest = c.tx.view_range(c.sent, c.tx.len()).to_vec()
+        c.tx.clear()
+        c.tx.push_bytes(rest)
+        c.sent = 0
     }
     true
 }

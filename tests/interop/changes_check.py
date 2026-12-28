@@ -183,13 +183,37 @@ def code(n):
 check("only one filter is allowed", code(watch(bad, B, SUBTREE, ["cn"], "(cn=x)")) == 53)
 many = [watch(bad, O, BASE, ["cn"]) for _ in range(6)]
 check("one connection keeps five of these open", code(many[5]) == 11)
+below = f"OU=Below,{O}"
+admin.add(below, "organizationalUnit")
+admin.add(f"CN=leaf,{below}", "contact")
+deep = connect(ADMIN, client_strategy=ASYNC)
+n = watch(deep, O, SUBTREE, ["isDeleted"])
+admin.delete(below, controls=[("1.2.840.113556.1.4.805", True, None)])
+x = news(deep, n, 2)
+check("deleting a tree tells of everything in it", {y["dn"].split("\\0A")[0].split("\n")[0] for y in x} == {"OU=Below", "CN=leaf"}, x)
+n = watch(deep, f"CN=Ann Lee,{U}", BASE, ["lastLogonTimestamp", "lockoutTime"])
+admin.modify(B, {"lockoutThreshold": [(MODIFY_REPLACE, [2])]})
+for _ in range(2):
+    Connection(server, ANN[0], "wrong").bind()
+x = news(deep, n, 1)
+check("a locked account is news", len(x) == 1 and x[0]["raw_attributes"].get("lockoutTime", [b"0"]) != [b"0"], x)
+admin.modify(B, {"lockoutThreshold": [(MODIFY_REPLACE, [0])]})
+admin.modify(f"CN=Ann Lee,{U}", {"lockoutTime": [(MODIFY_REPLACE, [0])]})
+
 low = connect(ANN, client_strategy=ASYNC)
-n = watch(low, B, SUBTREE, ["cn", "nTSecurityDescriptor", "isDeleted"])
-admin.add(f"CN=hidden,CN=System,{B}", "container")
+n = watch(low, B, SUBTREE, ["cn", "isDeleted"])
+admin.add(f"CN=secret,CN=Deleted Objects,{B}", "container")
+hidden = admin.result["result"] == 0
 change(f"CN=quiet,{O}", description=(MODIFY_REPLACE, ["x"]))
 admin.delete(f"CN=quiet,{O}")
-x = news(low, n, 3)
-check("another user hears of changes too, and of a deletion they could see", any("DEL:" in y["dn"] for y in x) and not any(any(d for d in y["raw_attributes"].get("nTSecurityDescriptor", [])) for y in x), x)
-for c in (listen, bad, low, admin, ann):
+x = news(low, n, 2)
+check("another user hears of changes too, and of a deletion they could see", any("DEL:" in y["dn"] for y in x) and len(x) == 2, x)
+gone = x[-1]["dn"] if x else ""
+admin.modify(gone, {"description": [(MODIFY_REPLACE, ["y"])]}, controls=[("1.2.840.113556.1.4.417", True, None)])
+check("but not of what happens where they may not look", not hidden and not news(low, n, 1, 0.7))
+got, _, _ = sync(before, who=ann, own=True, values=True)
+s = got.get("CN=staff," + U, {})
+check("and DirSync does not give them the names of deleted members", s and not any(b"DEL:" in y for y in s.get("member;range=0-0", [])), s)
+for c in (listen, bad, deep, low, admin, ann):
     c.unbind()
 sys.exit(fails)

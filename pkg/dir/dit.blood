@@ -170,6 +170,8 @@ pub struct Dit {
     priv old_seen: Map<sec.Guid, u64> = Map.new()
     priv old_confirmed: Vec<Role> = []
     priv schema_dirty: bool = false
+    /// Goes up when the schema changes, because what someone may read depends on it.
+    pub epoch: u64 = 0
 }
 
 pub fn Dit.new(move schema: Schema, key: std.crypto.SipKey, move record_key: Vec<u8>, invocation: sec.Guid) -> Dit {
@@ -466,7 +468,24 @@ pub fn Dit.commit(mut d: Dit) -> bool {
             let was = d.undo.get_cloned(id) ?? .None
             // Sign-in counts and the like change only this server's copy, which is not news.
             if was is .Some(w) { if w.int(A_USN_CHANGED) == o.int(A_USN_CHANGED) { continue } }
-            d.changed.push(Changed { id, was_under: if was is .Some(w) { w.parent } else { 0 } })
+            let above: Vec<u64> = [id]
+            let at = o.parent
+            while at != 0 {
+                above.push(at)
+                at = if d.get(at) is .Some(p) { p.parent } else { 0 }
+            }
+            // Where it was before, by the parents that its own parents had then.
+            let old = if was is .Some(w) { w.parent } else { 0 }
+            at = old
+            while at != 0 {
+                above.push(at)
+                if d.undo.get_cloned(at) is .Some(.Some(p)) {
+                    at = p.parent
+                } else {
+                    at = if d.get(at) is .Some(p) { p.parent } else { 0 }
+                }
+            }
+            d.changed.push(Changed { id, parent: o.parent, old, above })
         }
     }
     d.undo.clear()

@@ -597,7 +597,11 @@ pub fn Dit.note_failure(mut d: Dit, id: u64) fails { Fault } {
     d.set_int(mut o, A_BAD_PASSWORD_TIME, now)
     // The built-in administrator is never locked out here, so that a lab cannot lose its only way in.
     let builtin_admin = if o.sid() is .Some(s) { s.rid() == 500 } else { false }
-    if p.lock_after > 0 && count >= p.lock_after && !builtin_admin { d.set_int(mut o, A_LOCKOUT_TIME, now) }
+    if p.lock_after > 0 && count >= p.lock_after && !builtin_admin {
+        d.set_int(mut o, A_LOCKOUT_TIME, now)
+        // Unlike the count, this reaches the other servers.
+        d.touch(mut o)
+    }
     d.put(move o)
 }
 
@@ -609,8 +613,16 @@ pub fn Dit.note_success(mut d: Dit, id: u64) fails { Fault } {
     d.set_int(mut o, A_LAST_LOGON, now)
     d.set_int(mut o, A_LOGON_COUNT, (o.int(A_LOGON_COUNT) ?? 0) + 1)
     if (o.int(A_BAD_PWD_COUNT) ?? 0) != 0 { d.set_int(mut o, A_BAD_PWD_COUNT, 0) }
-    if (o.int(A_LOCKOUT_TIME) ?? 0) != 0 { d.set_int(mut o, A_LOCKOUT_TIME, 0) }
-    if now - (o.int(A_LAST_LOGON_TIMESTAMP) ?? 0) > 9 * 86400 * TICKS { d.set_int(mut o, A_LAST_LOGON_TIMESTAMP, now) }
+    let news = false
+    if (o.int(A_LOCKOUT_TIME) ?? 0) != 0 {
+        d.set_int(mut o, A_LOCKOUT_TIME, 0)
+        news = true
+    }
+    if now - (o.int(A_LAST_LOGON_TIMESTAMP) ?? 0) > 9 * 86400 * TICKS {
+        d.set_int(mut o, A_LAST_LOGON_TIMESTAMP, now)
+        news = true
+    }
+    if news { d.touch(mut o) }
     d.put(move o)
 }
 

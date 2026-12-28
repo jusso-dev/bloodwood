@@ -390,3 +390,64 @@ test "a DirSync search loses nothing that changes between its pages" {
         }
     }
 }
+
+priv fn new_pc(name: str) -> Vec<Mod> { [put("objectClass", "computer"), put("sAMAccountName", "$name$$")] }
+
+priv fn numbers(d: Dit, v: Viewer, f: Filter) -> Synced fails { Fault } {
+    d.sync(v, "DC=corp,DC=example,DC=test", f, ["employeeNumber"], View {}, 1000, SyncAsk { flags: 0, max_bytes: 0, cookie: [] })?
+}
+
+test "a new account cannot name its own groups or powers" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let bob = new_user(mut d, "bob", "Blue-Gum-Leaf-88")?
+        d.modify(Viewer.system(), d.heads.domain, [Mod { kind: .Replace, attr: "ms-DS-MachineAccountQuota", values: [b"5"] }], How {})?
+        let v = as_user(d, bob)
+        let admin = as_user(d, d.resolve("CN=Administrator,CN=Users,DC=corp,DC=example,DC=test")?)
+        let place = "CN=Computers,DC=corp,DC=example,DC=test"
+        assert code_of(try d.add(v, "CN=pc1,$place", new_pc("pc1"), How {})) == 0
+        for extra in [put("primaryGroupID", "512"), put("msDS-AllowedToDelegateTo", "cifs/files"), put("description", "x"),
+            put_bytes("nTSecurityDescriptor", sec.Descriptor.parse("D:(A;;GA;;;WD)", d.sid_realm())?.to_bytes()),
+            put("servicePrincipalName", "HOST/dc1.corp.example.test"), put("dNSHostName", "dc1.corp.example.test")] {
+            let attrs = new_pc("pc2")
+            attrs.push(extra.clone())
+            assert (try d.add(v, "CN=pc2,$place", attrs, How {})).is_err()
+        }
+        let good = new_pc("pc3")
+        good.push(put("servicePrincipalName", "HOST/pc3.corp.example.test"))
+        good.push(put("dNSHostName", "pc3.corp.example.test"))
+        assert code_of(try d.add(v, "CN=pc3,$place", good, How {})) == 0
+        let _ = d.commit()
+        d.begin()
+        // Not even an administrator, and not together with a flag that has nothing to do with it.
+        let flags = Mod { kind: .Replace, attr: "userAccountControl", values: [b"66048"] }
+        let group = Mod { kind: .Replace, attr: "primaryGroupID", values: [b"512"] }
+        assert (try d.add(admin, "CN=eve,CN=Users,DC=corp,DC=example,DC=test", [put("objectClass", "user"), put("primaryGroupID", "512")], How {})).is_err()
+        assert (try d.modify(admin, bob, [flags.clone(), group], How {})).is_err()
+        assert code_of(try d.modify(admin, bob, [flags], How {})) == 0
+        d.abort()
+    }
+}
+
+test "the right to replicate does not open confidential attributes" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let ann = new_user(mut d, "ann", "New-Gum-Leaf-99")?
+        let bob = new_user(mut d, "bob", "Blue-Gum-Leaf-88")?
+        d.modify(Viewer.system(), bob, [Mod { kind: .Replace, attr: "employeeNumber", values: [b"1234"] }], How {})?
+        let _ = d.commit()
+        let v = as_user(d, ann)
+        let head = "DC=corp,DC=example,DC=test"
+        assert code_of(try numbers(d, v, .Present("objectClass"))) == INSUFFICIENT_ACCESS
+        v.token.sids.push(sec.Sid.parse("S-1-5-9")?)
+        assert numbers(d, v, .Present("objectClass"))?.entries.len() == 1
+        d.begin()
+        d.modify(Viewer.system(), d.resolve("CN=Employee-Number,CN=Schema,CN=Configuration,$head")?, [Mod { kind: .Replace, attr: "searchFlags", values: [b"128"] }], How {})?
+        let _ = d.commit()
+        d.rebuild_schema()?
+        assert numbers(d, v, .Present("objectClass"))?.entries.is_empty()
+        assert numbers(d, v, equal("employeeNumber", "1234"))?.entries.is_empty()
+    }
+}

@@ -116,6 +116,7 @@ pub fn Fields.class(f: Fields) -> ClassDef fails { Fault } {
 /// Build the schema again after schema objects changed. New attributes go last, so the numbers
 /// of existing ones do not move.
 pub fn Dit.rebuild_schema(mut d: Dit) fails { Fault } {
+    d.epoch += 1
     let attrs: Vec<AttrDef> = []
     let classes: Vec<ClassDef> = []
     let known: Map<str, str> = Map.new()

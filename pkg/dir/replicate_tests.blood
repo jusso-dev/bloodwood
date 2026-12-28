@@ -348,3 +348,45 @@ test "RIDs that a lost RID master handed out are never handed out again" {
 }
 
 priv fn free_rids(d: Dit) -> i64 { if d.get(d.rid_manager() ?? 0) is .Some(o) { (o.int(A_RID_AVAILABLE_POOL) ?? 0) & 0xffff_ffff } else { 0 } }
+
+priv fn ask_from(at: Vec<u8>) -> SyncAsk { SyncAsk { flags: 0, max_bytes: 0, cookie: at.clone() } }
+
+test "a DirSync cookie carries on at another server without a gap" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = servers(2)?
+        let d: Dit = l[0].clone()
+        d.begin()
+        let ann = make(mut d, "CN=ann,$PEOPLE", "user", 5001, "ann")?
+        d.modify(Viewer.system(), ann, set_text(.Replace, "description", "first"), How {})?
+        let _ = d.commit()
+        l[0] = d
+        pull(mut l, 1, 0)?
+        let head = "DC=corp,DC=example,DC=test"
+        let everyone: Filter = .Present("objectClass")
+        // A round that began on the first server, and a finished one.
+        let part = l[0].sync(Viewer.system(), head, everyone, [], View {}, 5, ask_from([]))?
+        assert part.more
+        let done: Vec<u8> = []
+        let _ = sync_all(l[0], mut done, 1000)?
+        assert sync_all(l[1], mut done.clone(), 1000)?.is_empty()
+
+        d = l[0].clone()
+        d.begin()
+        d.modify(Viewer.system(), ann, [Mod { kind: .Delete, attr: "description", values: [] }], How {})?
+        let _ = d.commit()
+        l[0] = d
+        pull(mut l, 1, 0)?
+        for start in [part.cookie, done] {
+            let at = start.clone()
+            let there = sync_all(l[1], mut at, 1000)?
+            // It is gone, which a client that has seen some of the data must be told.
+            assert there.any({ e => e.dn.starts_with("CN=ann,") && e.attrs.any({ a => a.0 == "description" && a.1.is_empty() }) })
+        }
+        // A server that has lost its latest changes cannot tell what this client is missing.
+        d = l[0].clone()
+        let now: Vec<u8> = []
+        let _ = sync_all(d, mut now, 1000)?
+        d.usn -= 1
+        assert code_of(try d.sync(Viewer.system(), head, everyone, [], View {}, 5, ask_from(now))) == PROTOCOL_ERROR
+    }
+}

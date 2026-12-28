@@ -395,10 +395,12 @@ priv fn Dit.settle_name(mut d: Dit, id: u64, parent: u64, rdn: str, stamp: Stamp
             } else {
                 b.rdn = conflict_name(b)
                 d.mark_name(mut b)
+                d.touch(mut b)
                 d.put(move b)
             }
         }
     }
+    d.touch(mut o)
     d.put(move o)
 }
 

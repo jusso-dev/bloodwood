@@ -12,6 +12,7 @@ pub struct Viewer {
     pub replicates: bool = false
     /// Answers already worked out: descriptor, attribute and whether the object is the caller's own.
     priv cache: Map<u64, bool> = Map.new()
+    priv epoch: u64 = 0
 }
 
 pub fn Viewer.new(move token: sec.Token, account: u64) -> Viewer { Viewer { token, account } }
@@ -46,6 +47,10 @@ pub fn Viewer.can_read(mut v: Viewer, d: Dit, o: Obj, attr: u32) -> bool {
     if def.secret { return false }
     if v.token.is_system || (v.replicates && def.search_flags & (SF_CONFIDENTIAL | SF_NOT_FOR_RODC) == 0) { return true }
     let own = if o.sid() is .Some(s) { v.token.has(s) } else { false }
+    if v.epoch != d.epoch {
+        v.cache.clear()
+        v.epoch = d.epoch
+    }
     let key = (o.sd << 33) | (attr.to_u64() << 1) | (if own { 1 } else { 0 })
     if v.cache.get_cloned(key) is .Some(known) { return known }
     let ok = false

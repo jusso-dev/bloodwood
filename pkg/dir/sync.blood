@@ -38,6 +38,8 @@ priv struct Place {
     upto: Vec<(sec.Guid, u64)> = []
     /// The last object sent in this round, or 0 between rounds.
     after: u64 = 0
+    /// The client has data already, so it has to hear of what is gone as well.
+    begun: bool = false
 }
 
 priv fn encode_place(nc: sec.Guid, server: sec.Guid, p: Place) -> Vec<u8> {
@@ -46,6 +48,7 @@ priv fn encode_place(nc: sec.Guid, server: sec.Guid, p: Place) -> Vec<u8> {
     out.push_bytes(nc.b)
     out.push_bytes(server.b)
     out.push_u64_le(p.after)
+    out.push(if p.begun { 1 } else { 0 })
     out.push_bytes(encode_vector(p.since))
     out.push_bytes(encode_vector(p.upto))
     out
@@ -57,12 +60,13 @@ priv fn decode_place(b: [u8], nc: sec.Guid, server: sec.Guid) -> Place fails { C
     if c.u32()? != COOKIE_MARK || c.guid()? != nc { fail Corrupt { at: 0 } }
     let from = c.guid()?
     let after = c.u64()?
+    let begun = c.take(1)?[0] == 1
     let since = vector_at(mut c)?
     let upto = vector_at(mut c)?
     if c.at != b.len() { fail Corrupt { at: c.at } }
     // Another server numbers its objects in its own way, so start the round again here.
-    if from != server { return Place { since } }
-    Place { since, upto, after }
+    if from != server { return Place { since, begun: begun || after != 0 } }
+    Place { since, upto, after, begun }
 }
 
 priv struct SyncPicks {
@@ -90,9 +94,19 @@ pub fn Dit.sync(d: Dit, v: Viewer, base: str, filter: Filter, attrs: Vec<str>, v
         shown.show_recycled = true
     }
     let place = decode_place(ask.cookie, head.guid, d.invocation) catch { _ => fail fault(PROTOCOL_ERROR, 0x203d, "Error processing control: the cookie is not one for this naming context") }
-    if place.after == 0 { place.upto = d.vector() }
+    let mine = d.vector()
+    // This server's numbers went back, as they do when it is restored from an old copy. What it has
+    // changed since then cannot be told apart from what the client has.
+    for e in place.since { if e.0 == d.invocation && e.1 > d.usn { fail fault(PROTOCOL_ERROR, 0x203d, "Error processing control: the cookie is newer than this server") } }
+    if place.after == 0 { place.upto = mine.clone() }
+    // The client can put anything in a cookie. Only the servers known here matter, and those are few.
     let has: Map<sec.Guid, u64> = Map.new()
-    for e in place.since { has.insert(e.0, e.1) }
+    for e in mine { has.insert(e.0, 0) }
+    for e in place.since { if has.contains(e.0) { has.insert(e.0, e.1) } }
+    let since: Vec<(sec.Guid, u64)> = []
+    for e in mine { since.push((e.0, has.get_cloned(e.0) ?? 0)) }
+    place.since = since
+    let sweep = Sweep { has, first: !place.begun, flags: ask.flags }
 
     let picks = SyncPicks { all: false, list: [], always: Set.new() }
     for n in attrs {
@@ -115,7 +129,7 @@ pub fn Dit.sync(d: Dit, v: Viewer, base: str, filter: Filter, attrs: Vec<str>, v
     let more = false
     for id in ids {
         if id <= place.after || sent.contains(id) || d.nc_of(id) != nc { continue }
-        let .Some(e) = d.changed_entry(mut eye, id, node, picks, shown, has, ask.flags)? else { continue }
+        let .Some(e) = d.changed_entry(mut eye, id, node, picks, shown, sweep)? else { continue }
         if entries.len() >= limit || bytes >= most {
             more = true
             break
@@ -125,7 +139,7 @@ pub fn Dit.sync(d: Dit, v: Viewer, base: str, filter: Filter, attrs: Vec<str>, v
             // Send parents that would come later now. They then come twice, which does no harm.
             let up = if d.get(id) is .Some(o) { o.parent } else { 0 }
             while up != 0 && up != nc {
-                if up > id && !sent.contains(up) { if d.changed_entry(mut eye, up, node, picks, shown, has, ask.flags)? is .Some(p) { due.push(p) } }
+                if up > id && !sent.contains(up) { if d.changed_entry(mut eye, up, node, picks, shown, sweep)? is .Some(p) { due.push(p) } }
                 up = if d.get(up) is .Some(o) { o.parent } else { 0 }
             }
             due.reverse()
@@ -141,17 +155,25 @@ pub fn Dit.sync(d: Dit, v: Viewer, base: str, filter: Filter, attrs: Vec<str>, v
         }
         place.after = id
     }
-    if !more { place = Place { since: place.upto.clone() } }
+    if !more { place = Place { since: place.upto.clone(), begun: true } }
     Synced { entries, more, cookie: encode_place(head.guid, d.invocation, place) }
+}
+
+/// What the client has, and how it wants the rest.
+priv struct Sweep {
+    has: Map<sec.Guid, u64>
+    first: bool
+    flags: i64
 }
 
 priv fn is_new(has: Map<sec.Guid, u64>, s: Stamp) -> bool { (has.get_cloned(s.origin) ?? 0) < s.origin_usn }
 
 /// What to send about one object, or nothing when no attribute the client wants has changed.
-priv fn Dit.changed_entry(d: Dit, mut v: Viewer, id: u64, node: Node, picks: SyncPicks, view: View, has: Map<sec.Guid, u64>, flags: i64) -> Option<Entry> fails { Fault } {
+priv fn Dit.changed_entry(d: Dit, mut v: Viewer, id: u64, node: Node, picks: SyncPicks, view: View, sweep: Sweep) -> Option<Entry> fails { Fault } {
     let .Some(o) = d.get(id) else { return .None }
+    let has = sweep.has
     // A new client has nothing to clear.
-    let first = has.len() == 0
+    let first = sweep.first
     let renamed = is_new(has, o.name_stamp)
     let wanted: Map<u32, str> = Map.new()
     for p in picks.list { wanted.insert(p.id, p.label.clone()) }
@@ -184,13 +206,15 @@ priv fn Dit.changed_entry(d: Dit, mut v: Viewer, id: u64, node: Node, picks: Syn
         if !picks.all && !wanted.contains(attr) { continue }
         if !v.can_read(d, o, attr) || !done.insert(attr) { continue }
         let label: str = wanted.get_cloned(attr) ?? d.schema.attr(attr).name.clone()
-        if x.1 && flags & SYNC_VALUES != 0 {
+        if x.1 && sweep.flags & SYNC_VALUES != 0 {
             // Added values are "range 1 to 1", and removed ones "range 0 to 0".
             let added: Vec<Vec<u8>> = []
             let removed: Vec<Vec<u8>> = []
             if o.find(attr) is .Some(a) {
                 for l in a.links {
                     if !is_new(has, l.stamp) || (first && !l.present) { continue }
+                    // A deletion takes the object out of its groups, which must not show its new name.
+                    if !l.present && !v.replicates { if d.get(value_id(l.value)) is .Some(t) { if t.is_deleted() || !v.can_see(d, t) { continue } } }
                     let .Some(s) = d.show_value(d.schema.attr(attr).syntax, l.value, view) else { continue }
                     if l.present { added.push(s) } else { removed.push(s) }
                 }
@@ -212,11 +236,14 @@ priv fn Dit.changed_entry(d: Dit, mut v: Viewer, id: u64, node: Node, picks: Syn
     .Some(Entry { id, dn: d.show_name(id, view.extended_dn), attrs: out })
 }
 
-/// An object that a finished transaction changed, and its parent before that.
-@derive(Copy)
+/// An object that a finished transaction changed.
 pub struct Changed {
     pub id: u64
-    pub was_under: u64
+    /// Its parent after the change and before it.
+    pub parent: u64
+    pub old: u64
+    /// Itself and everything above it, after and before.
+    pub above: Vec<u64>
 }
 
 /// A client's request to hear about changes.
@@ -234,13 +261,13 @@ pub fn Dit.watched_entry(d: Dit, mut v: Viewer, w: Watch, c: Changed) -> Option<
     let .Some(o) = d.get(c.id) else { return .None }
     let covered = match w.scope {
         .Base => c.id == w.base
-        .One => o.parent == w.base || c.was_under == w.base
-        .Subtree => d.is_under(c.id, w.base) || d.is_under(c.was_under, w.base)
+        .One => c.parent == w.base || c.old == w.base
+        .Subtree => c.above.contains(w.base)
     }
     if !covered { return .None }
     // Few people may list the deleted objects. Whoever could see this one before hears that it is gone.
     let may = v.can_see(d, o)
-    if !may && o.is_deleted() { if d.get(c.was_under) is .Some(p) { may = v.can_see_in(d, p, o) } }
+    if !may && o.is_deleted() { if d.get(c.old) is .Some(p) { may = v.can_see_in(d, p, o) } }
     if !may { return .None }
     (try d.show(mut v, o, d.pick_attrs(w.attrs), w.view)).ok()
 }
