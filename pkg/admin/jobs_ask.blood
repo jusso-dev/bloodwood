@@ -214,6 +214,39 @@ pub fn Console.pick_person(mut c: Console, attr: str) {
     c.run_picker()
 }
 
+/// The values of an attribute that can be typed: those that are text.
+pub fn text_values(e: Entry, name: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for v in e.values(name) {
+        let s = std.text.from_utf8_slice(v.view_of()) catch { _ => return .None }
+        for ch in s.chars() { if ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r' { return .None } }
+        out.push(s)
+    }
+    .Some(out)
+}
+
+/// Whether the server says that this account may write the attribute, and it is one to type.
+pub fn Console.may_edit(c: Console, name: str) -> bool {
+    if !c.has_open || !c.open.loaded { return false }
+    let want = std.text.lower(name)
+    // A name is changed by renaming, and a range is only part of a value.
+    if want == "cn" || want == "name" || want.contains(";") { return false }
+    let allowed = c.open.entry.texts("allowedAttributesEffective")
+    if !allowed.any({ a => std.text.lower(a) == want }) { return false }
+    text_values(c.open.entry, name).is_some()
+}
+
+pub fn Console.edit_attribute(mut c: Console, name: str) {
+    if !c.may_edit(name) { return }
+    let .Some(values) = text_values(c.open.entry, name) else { return }
+    let s = Sheet.new(.EditAttribute, "Edit ${shown(name)}")
+    s.attr = name.clone()
+    s.held = values.clone()
+    s.values = move values
+    if s.values.is_empty() { s.values.push("") }
+    c.show_sheet(move s)
+}
+
 pub fn Console.ask_remove(mut c: Console, dn: str) {
     let got: Option<(Row, Row)> = .None
     if c.has_open {
@@ -310,7 +343,21 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .Move => if s.parent.is_empty() { "Choose where to move to." } else { "" }
         .AddMembers | .AddToGroup => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .PickPerson => ""
+        .EditAttribute => if kept(s.values) == s.held { "Nothing is different." } else { "" }
     }
+}
+
+priv fn as_bytes(values: Vec<str>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for v in values { out.push(dir.text_bytes(v)) }
+    out
+}
+
+/// The values that would be written: empty boxes are not values.
+priv fn kept(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in values { if !v.is_empty() { out.push(v.clone()) } }
+    out
 }
 
 /// Send what the form holds. The form stays until the server has taken it.
@@ -384,6 +431,16 @@ pub fn Console.submit(mut c: Console) {
                     done = "Added ${several(c.sheet.targets, "objects")} to ${several(c.sheet.chosen, "groups")}"
                 }
                 .PickPerson => ok = false
+                .EditAttribute => {
+                    // What was read is removed and what was typed added, so that a change made in
+                    // between stops this one.
+                    let mods: Vec<dir.Mod> = []
+                    let next = kept(c.sheet.values)
+                    if !c.sheet.held.is_empty() { mods.push(dir.Mod { kind: .Delete, attr: c.sheet.attr.clone(), values: as_bytes(c.sheet.held) }) }
+                    if !next.is_empty() { mods.push(dir.Mod { kind: .Add, attr: c.sheet.attr.clone(), values: as_bytes(next) }) }
+                    steps.push(Step { what: "change ${shown(c.sheet.attr)}", op: .Modify { dn: c.open.dn.clone(), mods } })
+                    done = "Changed ${shown(c.sheet.attr)}"
+                }
             }
             if ok { c.sheet.busy = true }
         }

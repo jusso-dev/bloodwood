@@ -210,7 +210,13 @@ priv fn attributes_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("part", parts[i], mono) } }
         }
     }
-    if names.is_empty() { say(mut v, "none", "No attribute has that in its name.", l.muted, 12.0) }
+    // An attribute that has no value yet is set by typing its whole name in the filter.
+    let typed_name = c.attr_filter.trim()
+    if !typed_name.is_empty() && !o.entry.has(typed_name) && c.may_edit(typed_name) {
+        button(mut v, "set", "Set ${admin.shown(typed_name.clone())}…", .Soft, l, .EditAttribute(typed_name.clone()))
+    } else if names.is_empty() {
+        say(mut v, "none", "No attribute has that in its name.", l.muted, 12.0)
+    }
     v.col("all", ui.Box { gap: 5.0 }) { mut v =>
         for n in 0u64..names.len() {
             let a = names[n].1
@@ -220,16 +226,18 @@ priv fn attributes_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                     let t = fit(mut v, admin.shown(attr), NAME_W - 4.0, 11.5)
                     say(mut v, "t", t, l.muted, 11.5)
                 }
+                let editable = c.may_edit(attr)
                 v.col("values", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                     let count = o.entry.attrs[a].1.len()
                     for k in 0u64..std.num.min(count, 40) {
                         let text = admin.value_text(attr, o.entry.attrs[a].1[k].view_of())
-                        let t = fit(mut v, text, INNER - NAME_W - 10.0, 11.0, ui.FACE_MONO)
+                        let t = fit(mut v, text, INNER - NAME_W - (if editable { 56.0 } else { 10.0 }), 11.0, ui.FACE_MONO)
                         let st = v.style(ui.Style { color: .Some(l.text), font: ui.Font.sized(11.0, ui.FACE_MONO) })
                         v.row_ix(k, ui.Box {}) { mut v => v.text("v", t, st) }
                     }
                     if count > 40 { say(mut v, "more", "and ${count - 40} more values", l.faint, 11.0) }
                 }
+                if editable { button(mut v, "edit", "Edit", .Quiet, l, .EditAttribute(attr.clone())) }
             }
         }
     }

@@ -55,6 +55,11 @@ pub enum Msg {
     ToggleDark
     Help
     Escape
+    // Editing any attribute of the open object.
+    EditAttribute(str)
+    Value { at: u64, text: str }
+    DropValue(u64)
+    AddValue
     // Editing the open object.
     Field { attr: str, text: str }
     Flag(i64)

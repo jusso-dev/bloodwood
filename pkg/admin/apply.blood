@@ -5,7 +5,7 @@ namespace admin
 priv fn leaves(m: Msg) -> bool {
     match m {
         .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .SignOut | .CloseWindow => true
-        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword => true
+        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) => true
         _ => false
     }
 }
@@ -102,6 +102,16 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .ToggleDark => c.dark = !c.dark
         .Help => c.help = !c.help
         .Escape => c.escape()
+        .EditAttribute(name) => c.edit_attribute(name)
+        .Value { at, text } => if c.has_sheet && at < c.sheet.values.len() {
+            c.sheet.values[at] = typed(text)
+            c.sheet.problem = ""
+        }
+        .DropValue(at) => if c.has_sheet && at < c.sheet.values.len() {
+            let _ = try c.sheet.values.remove(at)
+            c.sheet.problem = ""
+        }
+        .AddValue => if c.has_sheet && c.sheet.values.len() < 200 { c.sheet.values.push("") }
         .Field { attr, text } => c.edit_field(attr, text)
         .Flag(bit) => if c.has_open { if c.open.draft.uac_writable { c.open.draft.uac_now = c.open.draft.uac_now ^ bit } }
         .MustChangeNext => if c.has_open { if c.open.draft.must_writable { c.open.draft.must_now = !c.open.draft.must_now } }
@@ -164,6 +174,7 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .Disable => .Disable
         .Unlock => .Unlock
         .ResetPassword => .ResetPassword
+        .EditAttribute(name) => .EditAttribute(name.clone())
         _ => .Dismiss
     }
 }

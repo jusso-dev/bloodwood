@@ -652,6 +652,55 @@ test "a value that would be drawn as something else is noticed" {
     assert typed("invoice‮gpj.exe") == "invoicegpj.exe"
 }
 
+test "any attribute the account may write can be edited, and a change in between is shown" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = admin_desk(mut core)
+        does(mut one, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut one, mut core, "Ann", "Lee", OTHER_PW)
+        let two = admin_desk(mut core)
+        does(mut two, mut core, .OpenDn("CN=Ann Lee,CN=Users,$DOMAIN"))
+
+        assert one.console.may_edit("otherTelephone")
+        assert !one.console.may_edit("objectSid")
+        assert !one.console.may_edit("cn")
+        does(mut one, mut core, .EditAttribute("otherTelephone"))
+        does(mut one, mut core, .Value { at: 0, text: "02 5550 0001" })
+        does(mut one, mut core, .AddValue)
+        does(mut one, mut core, .Value { at: 1, text: "02 5550 0002" })
+        does(mut one, mut core, .Submit)
+        expect_quiet(one)
+        assert !one.console.has_sheet
+        assert one.console.open.entry.texts("otherTelephone").len() == 2
+
+        // The second administrator still sees no number. Adding to an attribute that holds several
+        // keeps what the other added.
+        does(mut two, mut core, .EditAttribute("otherTelephone"))
+        does(mut two, mut core, .Value { at: 0, text: "02 5550 0009" })
+        does(mut two, mut core, .Submit)
+        assert !two.console.has_sheet
+        assert two.console.open.entry.texts("otherTelephone").len() == 3
+
+        // Changing a value that someone else has changed since is stopped, and said.
+        does(mut one, mut core, .Refresh)
+        does(mut one, mut core, .EditAttribute("otherTelephone"))
+        does(mut two, mut core, .EditAttribute("otherTelephone"))
+        does(mut one, mut core, .DropValue(0))
+        does(mut one, mut core, .Submit)
+        expect_quiet(one)
+        does(mut two, mut core, .Value { at: 0, text: "02 5550 0100" })
+        does(mut two, mut core, .Submit)
+        assert two.console.has_sheet
+        assert two.console.sheet.problem.contains("Someone else changed this")
+        assert two.console.sheet.values[0] == "02 5550 0100"
+        assert two.console.open.entry.texts("otherTelephone").len() == 2
+        // Saving again is a choice to replace what is there now.
+        does(mut two, mut core, .Submit)
+        assert !two.console.has_sheet
+        assert two.console.open.entry.texts("otherTelephone").contains("02 5550 0100")
+    }
+}
+
 test "dates and account expiry round-trip" {
     let .Some(v) = date_to_filetime("2027-03-31") else { return }
     assert filetime_to_date(v) == "2027-03-31"

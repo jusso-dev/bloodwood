@@ -132,6 +132,28 @@ priv fn destinations(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet
     }
 }
 
+priv fn value_boxes(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
+    say(mut v, "what", "The values of ${admin.shown(s.attr)}. An empty box is not a value.", l.muted, 11.5)
+    for i in 0u64..s.values.len() {
+        v.row_ix(i, ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let value = s.values[i].clone()
+            if admin.has_hidden(value) {
+                // A box would draw this as something else. It can be removed, but not retyped here.
+                v.col("shown", ui.Box { w: .Fill }) { mut v =>
+                    let t = fit(mut v, admin.shown(value), INNER - 80.0, 13.0)
+                    say(mut v, "t", t, l.text, 13.0)
+                }
+            } else {
+                v.col("box", ui.Box { w: .Fill }) { mut v =>
+                    input(mut v, "value", "Value", value, "Empty", .Fill, l, { move t => admin.Msg.Value { at: i, text: t.clone() } })
+                }
+            }
+            button(mut v, "drop", "✕", .Quiet, l, .DropValue(i))
+        }
+    }
+    button(mut v, "add", "Add a value", .Soft, l, .AddValue)
+}
+
 pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let s = c.sheet
     v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
@@ -193,6 +215,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 picker(mut v, s, "Search groups", l)
             }
             .PickPerson => picker(mut v, s, "Search people", l)
+            .EditAttribute => value_boxes(mut v, s, l)
         }
     }
     rule(mut v, "above-foot", l)
@@ -215,6 +238,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                     .AddMembers => "Add members"
                     .AddToGroup => "Add to groups"
                     .PickPerson => ""
+                    .EditAttribute => "Save"
                 }
                 button(mut v, "submit", if s.busy { "Working…" } else { verb }, .Main, l, .Submit)
             }

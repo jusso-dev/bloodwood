@@ -199,6 +199,15 @@ priv fn Console.opened_object(mut c: Console, d: Done) {
         if d.code != 0 && d.code != dir.NO_SUCH_OBJECT { c.complain(refusal("open that object", d.code, d.text)) }
         else { c.complain("That object no longer exists.") }
     }
+    if c.has_sheet && c.sheet.kind == .EditAttribute && c.has_open {
+        if text_values(c.open.entry, c.sheet.attr) is .Some(now) {
+            if now != c.sheet.held {
+                let other: str = if now.is_empty() { "nothing" } else { shown(std.text.join(now, ", ")) }
+                c.sheet.problem = "Someone else changed this to: $other. Your values are still here. Save again to replace theirs."
+                c.sheet.held = now
+            }
+        }
+    }
     if reload_groups { c.load_groups() }
     if reload_members { c.load_members() }
 }
@@ -314,7 +323,14 @@ priv fn Console.finish(mut c: Console) {
             }
         }
     }
-    if form_stays { return }
+    if form_stays {
+        // Read it again, so that the form can say what the other value is.
+        if c.has_sheet && c.sheet.kind == .EditAttribute && (job.last_code == 16 || job.last_code == 20) {
+            let dn = c.open.dn.clone()
+            c.load_object(dn)
+        }
+        return
+    }
     c.drop_new_password()
     if job.after == .Saved {
         if c.has_open {
