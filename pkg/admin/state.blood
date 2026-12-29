@@ -152,6 +152,8 @@ pub struct Console {
     pub domain_dns: str = ""
     pub config_dn: str = ""
     pub recycle_bin: bool = false
+    /// What was being sent when the connection went.
+    pub lost_while: str = ""
     /// What the domain asks of a new password, in words.
     pub rules: str = ""
     /// Filters the list of all attributes.

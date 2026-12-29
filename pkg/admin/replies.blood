@@ -89,6 +89,11 @@ priv fn Console.arrived(mut c: Console, d: Done) {
     c.config_dn = e.text("configurationNamingContext")
     c.phase = .Ready
     c.refused = ""
+    if !c.lost_while.is_empty() {
+        if again { c.complain("Signed in again. The connection was lost while trying to ${c.lost_while}: check whether it happened.") }
+        else { c.notice = .None }
+        c.lost_while = ""
+    }
     c.link.search(.Features, Search {
         base: "CN=Partitions,${c.config_dn}", scope: BASE, filter: everything(), attrs: ["msDS-EnabledFeature"],
     })
@@ -273,6 +278,7 @@ priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
         if d.code != 0 {
             let what = c.job.current() ?? "do that"
             c.job.failures.push(refusal(what, d.code, d.text))
+            c.job.refused.push(c.job.at)
             c.job.last_code = d.code
         }
         c.job.at += 1
@@ -346,8 +352,9 @@ priv fn Console.finish(mut c: Console) {
     // What was deleted or moved away is no longer there to show.
     let closing = false
     if c.has_open {
-        for s in job.steps {
-            if gone_with(s, c.open.dn) { closing = true }
+        for i in 0u64..job.steps.len() {
+            // Only what really went: a refused step changed nothing.
+            if !job.refused.contains(i) && gone_with(job.steps[i], c.open.dn) { closing = true }
         }
     }
     if closing { c.close_object() }

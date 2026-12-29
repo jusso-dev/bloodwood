@@ -112,6 +112,7 @@ pub fn Console.disconnected(mut c: Console, why: str) {
     c.phase = .Lost
     c.refused = why.clone()
     if lost is .Some(what) {
+        c.lost_while = what.clone()
         c.complain(lost_while(what))
         // The question, if one was up, is about a change that must be looked at again.
         c.close_question()
@@ -144,6 +145,7 @@ pub fn Console.sign_out(mut c: Console) {
     c.notice = .None
     c.held = .None
     c.refused = ""
+    c.lost_while = ""
 }
 
 // What fills the window.

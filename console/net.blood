@@ -15,7 +15,8 @@ pub struct Wire {
     priv sent: u64 = 0
 }
 
-pub fn Wire.open(w: Wire) -> bool { w.stream.is_some() }
+/// A connection that is not yet made.
+pub fn Wire.new() -> Wire { Wire {} }
 
 priv fn address_of(server: admin.Server) -> std.sys.SocketAddr
     needs { std.sys.Dns }

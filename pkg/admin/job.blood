@@ -31,6 +31,8 @@ pub struct Job {
     pub steps: Vec<Step> = []
     pub at: u64 = 0
     pub failures: Vec<str> = []
+    /// Which steps those were.
+    pub refused: Vec<u64> = []
     pub last_code: u32 = 0
     pub after: After = .Reload
     /// The object to show afterwards.

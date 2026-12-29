@@ -172,7 +172,7 @@ pub fn Console.ask_rename(mut c: Console) {
     let t = c.targets()
     if t.len() != 1 || t[0].kind == .Domain { return }
     let s = Sheet.new(.Rename, "Rename")
-    s.name = rdn_value(t[0].dn)
+    s.name = typed(rdn_value(t[0].dn))
     s.also_display = t[0].kind == .User
     s.targets = move t
     c.show_sheet(move s)

@@ -28,6 +28,16 @@ priv fn field_row(mut v: ui.View<admin.Msg>, at: u64, f: admin.Field, l: Look) {
                     if !f.now.is_empty() { button(mut v, "clear", "Clear", .Quiet, l, .ClearPerson(f.attr.clone())) }
                 }
             }
+        } else if f.writable && admin.has_hidden(f.now) {
+            // A box would draw this as something else, so it is written out, and only changed on request.
+            say(mut v, "label", f.label, l.muted, 11.5)
+            let t = fit(mut v, admin.shown(f.now), INNER, 13.0)
+            say(mut v, "value", t, l.text, 13.0)
+            v.row("hidden", row_box()) { mut v =>
+                say(mut v, "why", "Holds line breaks or hidden characters.", l.warn, 11.5)
+                gap(mut v, "far")
+                button(mut v, "clean", "Remove them", .Soft, l, .Field { attr: f.attr.clone(), text: admin.typed(f.now) })
+            }
         } else if f.writable {
             let changed = f.changed()
             say(mut v, "label", if changed { "${f.label} · changed" } else { f.label.clone() }, if changed { l.accent } else { l.muted }, 11.5)

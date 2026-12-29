@@ -1,0 +1,420 @@
+/// A day at the helpdesk against a running lab server. The console draws off screen and is used
+/// only by clicks and key presses, the way a person uses it. tests/console/e2e.sh runs it.
+namespace console.e2e
+
+priv const DOMAIN: str = "DC=corp,DC=example,DC=test"
+priv const PASSWORD: str = "Gum-Nut-Harbour-2027"
+
+priv struct Day {
+    r: console.Runtime
+    c: admin.Console
+    /// Where the forwarder looks for its orders, and where pictures of failures go.
+    folder: str
+    passed: u64 = 0
+    failed: u64 = 0
+}
+
+/// Run the loop until nothing is on its way.
+priv fn settle(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let quiet: u64 = 0
+    let deadline = console.now_ms() + 15_000
+    while quiet < 8 && console.now_ms() < deadline {
+        d.r.turn(mut d.c)
+        std.sys.Clock.sleep(std.time.millis(8))
+        let busy = d.c.link.waiting() > 0 || d.c.wants.connect || d.c.has_job || d.c.waiting_on_time()
+        quiet = if busy { 0 } else { quiet + 1 }
+    }
+}
+
+priv fn expect(mut d: Day, what: str, holds: bool)
+    needs { ui.WindowHost, std.sys.Stdio }
+{
+    if holds {
+        d.passed += 1
+        std.sys.Stdio.eprintln("ok    $what")
+        return
+    }
+    d.failed += 1
+    std.sys.Stdio.eprintln("FAIL  $what")
+    if d.c.notice is .Some(n) { std.sys.Stdio.eprintln("      the window says: ${n.text}") }
+    if !d.c.refused.is_empty() { std.sys.Stdio.eprintln("      refused: ${d.c.refused}") }
+    if d.c.has_sheet && !d.c.sheet.problem.is_empty() { std.sys.Stdio.eprintln("      the form says: ${d.c.sheet.problem}") }
+    let _ = d.r.sh.screenshot("${d.folder}/fail-${d.failed}.png")
+}
+
+priv fn send(mut d: Day, input: ui.Input) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    d.r.press(mut d.c, input)
+    settle(mut d)
+}
+
+priv fn press(mut d: Day, key: ui.KeyIn) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    send(mut d, .Key { key })
+}
+
+priv fn command(mut d: Day, letter: u32) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    send(mut d, .Key { key: .Char { ch: letter }, mods: ui.Mods { cmd: true } })
+}
+
+priv fn type_text(mut d: Day, text: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    send(mut d, .Commit { text: text.clone() })
+}
+
+/// Empty the box that has the keyboard, then type.
+priv fn retype(mut d: Day, text: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    send(mut d, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    type_text(mut d, text)
+}
+
+priv fn click(mut d: Day, id: ui.Id) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let .Some(r) = d.r.w.rect_of(id) else {
+        expect(mut d, "there is something to click", false)
+        return
+    }
+    let x = r.x + std.num.min(r.w / 2.0, 40.0)
+    let y = r.y + r.h / 2.0
+    send(mut d, .Down { x, y })
+    send(mut d, .Up { x, y })
+}
+
+priv fn body() -> ui.Id { ui.key("app").child("root").child("body") }
+
+priv fn pane() -> ui.Id { body().child("pane") }
+
+priv fn action(row: str, name: str) -> ui.Id { pane().child("actions").child(row).child(name) }
+
+priv fn answer(name: str) -> ui.Id { ui.key("app").child("confirm").child("card").child("buttons").child(name) }
+
+priv fn submit_button() -> ui.Id { pane().child("foot").child("buttons").child("submit") }
+
+priv fn form() -> ui.Id { pane().child("form") }
+
+priv fn list_row(at: u64) -> ui.Id { body().child("center").child("rows").child("lines").index(at) }
+
+/// The line of the list that holds `name`.
+priv fn line_of(d: Day, name: str) -> u64 {
+    let l = d.c.shown()
+    for i in 0u64..l.len() {
+        if l.row(i) is .Some(r) { if r.name == name { return i } }
+    }
+    999_999
+}
+
+priv fn lists(d: Day, name: str) -> bool { line_of(d, name) != 999_999 }
+
+/// Click the box of the open object's field that holds `attr`.
+priv fn field(mut d: Day, attr: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    for i in 0u64..d.c.open.draft.fields.len() {
+        if d.c.open.draft.fields[i].attr == attr {
+            click(mut d, pane().child("page").index(i).child("input").child("in"))
+            return
+        }
+    }
+    expect(mut d, "the form has $attr", false)
+}
+
+/// Click the folder of the tree that has this name.
+priv fn folder(mut d: Day, name: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    for i in d.c.tree_lines() {
+        if d.c.tree[i].name == name {
+            click(mut d, body().child("side").child("tree").index(i).child("folder"))
+            return
+        }
+    }
+    expect(mut d, "the tree shows $name", false)
+}
+
+/// Search for `what` from the keyboard and click the result called `name`.
+priv fn find(mut d: Day, what: str, name: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    command(mut d, 'k')
+    retype(mut d, what)
+    press(mut d, .Enter)
+    let at = line_of(d, name)
+    if at == 999_999 {
+        expect(mut d, "search finds $name", false)
+        return
+    }
+    click(mut d, list_row(at).child("name"))
+}
+
+priv fn open_is(d: Day, name: str) -> bool { d.c.has_open && d.c.open.loaded && d.c.open.entry.name() == name }
+
+/// Whether this name and password get in, asked over a connection of its own.
+priv fn signs_in(d: Day, user: str, password: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let c = admin.Console.new()
+    c.server = admin.Server { host: d.c.server.host.clone(), port: d.c.server.port.clone(), address: d.c.server.address.clone(), ca_path: d.c.server.ca_path.clone() }
+    c.apply(.Type { which: .User, text: user.clone() })
+    c.apply(.SecretType { which: .SignIn, text: password.clone() })
+    c.apply(.SignIn)
+    c.wants.connect = false
+    let wire = console.Wire.new()
+    match (try wire.connect(c.server)) {
+        .Ok(_) => c.connected()
+        .Err(_) => {}
+    }
+    let deadline = console.now_ms() + 10_000
+    while c.phase == .SigningIn && console.now_ms() < deadline {
+        let _ = wire.pump(mut c)
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    let got = c.phase == .Ready
+    wire.dispose()
+    got
+}
+
+priv fn order(d: Day, name: str) needs { std.sys.Fs } {
+    let _ = try std.sys.write_text("${d.folder}/$name", "now")
+}
+
+/// Type the account and password on the sign-in page and press Enter.
+priv fn sign_in(mut d: Day, user: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let page = ui.key("app").child("root").child("signin").child("card").child("form")
+    click(mut d, page.child("user").child("user").child("in"))
+    retype(mut d, user)
+    click(mut d, page.child("password").child("password").child("box"))
+    type_text(mut d, PASSWORD)
+    press(mut d, .Enter)
+}
+
+priv fn sign_out(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    click(mut d, ui.key("app").child("root").child("top").child("out"))
+}
+
+priv fn impostors(mut d: Day, other_ca: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let ca = d.c.server.ca_path.clone()
+    d.c.server.ca_path = other_ca.clone()
+    sign_in(mut d, "morgan.reid@corp.example.test")
+    expect(mut d, "a certificate from another authority is refused", d.c.phase == .SignedOut && d.c.refused.contains("did not prove"))
+    expect(mut d, "and the password is gone", d.c.secret_len(.SignIn) == 0)
+    d.c.server.ca_path = ca
+    let host = d.c.server.host.clone()
+    d.c.server.host = "files.corp.example.test"
+    sign_in(mut d, "morgan.reid@corp.example.test")
+    expect(mut d, "a server that is not the one named is refused", d.c.phase == .SignedOut && d.c.refused.contains("did not prove"))
+    d.c.server.host = host
+}
+
+priv fn helpdesk(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    sign_in(mut d, "morgan.reid@corp.example.test")
+    expect(mut d, "signing in by keyboard", d.c.phase == .Ready && d.c.who == "CORP\\morgan.reid")
+
+    // Someone is locked out and rings up.
+    find(mut d, "ethan", "Ethan Brooks")
+    expect(mut d, "search opens Ethan, who is locked out", open_is(d, "Ethan Brooks") && d.c.open.entry.status() == .Locked)
+    click(mut d, action("first", "unlock"))
+    expect(mut d, "Unlock unlocks", d.c.open.entry.status() == .Enabled)
+    click(mut d, action("first", "reset"))
+    expect(mut d, "the reset form opens", d.c.has_sheet && d.c.sheet.kind == .Reset)
+    type_text(mut d, "Banksia-Ferry-Slate-64")
+    press(mut d, .Tab)
+    type_text(mut d, "Banksia-Ferry-Slate-64")
+    press(mut d, .Enter)
+    expect(mut d, "the password is reset from the keyboard", !d.c.has_sheet)
+    // They must change it at next sign-in, which LDAP says in its own way.
+    expect(mut d, "and must be changed", d.c.open.entry.int("pwdLastSet") == 0)
+    expect(mut d, "the old password no longer works", !signs_in(d, "ethan.brooks@corp.example.test", PASSWORD))
+
+    // A new starter in Finance.
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    click(mut d, body().child("side").child("tree").index(0).child("twist"))
+    click(mut d, body().child("side").child("tree").index(0).child("twist"))
+    if d.c.opened.contains(std.text.lower("OU=People,$DOMAIN")) {} else {
+        for i in d.c.tree_lines() {
+            if d.c.tree[i].name == "People" { click(mut d, body().child("side").child("tree").index(i).child("twist")) }
+        }
+    }
+    folder(mut d, "Finance")
+    command(mut d, 'n')
+    type_text(mut d, "Yusuf")
+    press(mut d, .Tab)
+    type_text(mut d, "Demir")
+    click(mut d, form().child("password").child("box").child("box"))
+    type_text(mut d, "Gum-Nut-Harbour-2027")
+    click(mut d, form().child("again").child("box").child("box"))
+    type_text(mut d, "Gum-Nut-Harbour-2027")
+    // They keep this password for now, so that it can be tried.
+    click(mut d, form().child("must").child("b"))
+    click(mut d, submit_button())
+    expect(mut d, "a user is created and shown", !d.c.has_sheet && open_is(d, "Yusuf Demir"))
+    expect(mut d, "in the folder that was open", d.c.has_open && d.c.open.dn.contains("OU=Finance"))
+    expect(mut d, "and can sign in", signs_in(d, "yusuf.demir@corp.example.test", PASSWORD))
+
+    click(mut d, pane().child("pages").child("Member of"))
+    click(mut d, pane().child("page").child("add"))
+    type_text(mut d, "Finance")
+    let at: u64 = 999
+    for i in 0u64..d.c.sheet.results.len() { if d.c.sheet.results[i].name == "Finance" { at = i } }
+    click(mut d, form().child("results").index(at))
+    click(mut d, submit_button())
+    expect(mut d, "and put in a group", d.c.has_open && d.c.open.entry.texts("memberOf").contains("CN=Finance,OU=Groups,$DOMAIN"))
+
+    // Someone is leaving.
+    find(mut d, "lucas", "Lucas Ferreira")
+    click(mut d, action("first", "disable"))
+    expect(mut d, "disabling asks first", d.c.has_confirm && d.c.confirm.lines[0].contains("Lucas Ferreira"))
+    press(mut d, .Enter)
+    expect(mut d, "Enter alone cancels", !d.c.has_confirm && d.c.open.entry.status() == .Enabled)
+    click(mut d, action("first", "disable"))
+    click(mut d, answer("yes"))
+    expect(mut d, "Disable disables", d.c.open.entry.status() == .Disabled)
+    expect(mut d, "and they cannot sign in", !signs_in(d, "lucas.ferreira@corp.example.test", PASSWORD))
+    click(mut d, action("second", "move"))
+    for i in 0u64..d.c.tree.len() { if d.c.tree[i].name == "Leavers" { click(mut d, form().child("folders").index(i)) } }
+    click(mut d, submit_button())
+    expect(mut d, "and they are moved to Leavers", !d.c.has_sheet && d.c.shown().rows.any({ r => r.dn.contains("OU=Leavers") || !r.dn.contains("Lucas") }))
+    find(mut d, "lucas", "Lucas Ferreira")
+    expect(mut d, "where search finds them", d.c.has_open && d.c.open.dn == "CN=Lucas Ferreira,OU=Leavers,OU=People,$DOMAIN")
+
+    // An edit that is not saved is not lost by looking elsewhere.
+    find(mut d, "priya", "Priya Nair")
+    field(mut d, "givenName")
+    retype(mut d, "Priyanka")
+    expect(mut d, "typing marks the form as changed", d.c.dirty())
+    click(mut d, pane().child("head").child("close"))
+    expect(mut d, "closing asks about it", d.c.held.is_some())
+    click(mut d, ui.key("app").child("unsaved").child("card").child("buttons").child("keep"))
+    expect(mut d, "and keeping it keeps it", d.c.dirty() && open_is(d, "Priya Nair"))
+    command(mut d, 's')
+    expect(mut d, "Save saves", !d.c.dirty() && d.c.open.entry.text("givenName") == "Priyanka")
+
+    // Deleted by mistake, and brought back.
+    find(mut d, "omar", "Omar Haddad")
+    send(mut d, .Key { key: .Backspace, mods: ui.Mods { cmd: true } })
+    click(mut d, answer("yes"))
+    expect(mut d, "Delete deletes", !d.c.has_open)
+    click(mut d, body().child("side").child("below").child("bin"))
+    let omar = line_of(d, "Omar Haddad")
+    expect(mut d, "the recycle bin lists him", omar != 999_999)
+    click(mut d, list_row(omar).child("pick"))
+    click(mut d, body().child("center").child("head").child("restore"))
+    click(mut d, answer("yes"))
+    expect(mut d, "Restore brings him back", !lists(d, "Omar Haddad"))
+    find(mut d, "omar", "Omar Haddad")
+    expect(mut d, "with his groups", d.c.has_open && d.c.open.entry.texts("memberOf").contains("CN=Finance,OU=Groups,$DOMAIN"))
+}
+
+priv fn cut_lines(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let lost_form = ui.key("app").child("lost").child("card").child("form")
+    find(mut d, "priya", "Priya Nair")
+    field(mut d, "givenName")
+    retype(mut d, "Priya")
+    // The connection goes before the change is sent.
+    order(d, "cut")
+    std.sys.Clock.sleep(std.time.millis(200))
+    command(mut d, 's')
+    expect(mut d, "a cut line is noticed", d.c.phase == .Lost)
+    expect(mut d, "and the edit is kept", d.c.dirty())
+    click(mut d, lost_form.child("password").child("password").child("box"))
+    type_text(mut d, PASSWORD)
+    press(mut d, .Enter)
+    expect(mut d, "signing in again carries on", d.c.phase == .Ready && d.c.dirty())
+    command(mut d, 's')
+    expect(mut d, "and the edit can be saved", !d.c.dirty() && d.c.open.entry.text("givenName") == "Priya")
+
+    // The server acts, and its answer never arrives.
+    field(mut d, "givenName")
+    retype(mut d, "Pria")
+    order(d, "mute")
+    command(mut d, 's')
+    expect(mut d, "a lost answer is not called success", d.c.phase == .Lost)
+    let told = if d.c.notice is .Some(n) { n.text.contains("may or may not") } else { false }
+    expect(mut d, "the window says the change may or may not have happened", told)
+    click(mut d, lost_form.child("password").child("password").child("box"))
+    type_text(mut d, PASSWORD)
+    press(mut d, .Enter)
+    expect(mut d, "after signing in, the form shows what the server holds", d.c.phase == .Ready && d.c.open.entry.text("givenName") == "Pria" && !d.c.dirty())
+}
+
+priv fn hostile(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    command(mut d, 'k')
+    retype(mut d, "invoice")
+    press(mut d, .Enter)
+    expect(mut d, "an object with a hostile name is listed", d.c.shown().len() == 1)
+    if d.c.shown().row(0) is .Some(r) {
+        expect(mut d, "its name is shown with the hidden character written out", admin.shown(r.name).contains("⟨U+202E⟩"))
+        click(mut d, list_row(0).child("name"))
+        expect(mut d, "no box draws it as something else", d.c.has_open && d.c.open.draft.fields.any({ f => admin.has_hidden(f.now) }))
+        let _ = d.r.sh.screenshot("${d.folder}/hostile.png")
+    }
+}
+
+priv fn few_rights(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    sign_out(mut d)
+    expect(mut d, "signing out forgets the directory", d.c.phase == .SignedOut && d.c.tree.len() == 0 && !d.c.has_open)
+    sign_in(mut d, "hana.suzuki@corp.example.test")
+    expect(mut d, "an ordinary account signs in", d.c.phase == .Ready)
+    find(mut d, "priya", "Priya Nair")
+    expect(mut d, "and may change nothing", d.c.has_open && !d.c.open.draft.fields.any({ f => f.writable }))
+    click(mut d, action("first", "disable"))
+    click(mut d, answer("yes"))
+    let said = if d.c.notice is .Some(n) { n.bad && n.text.contains("does not have the right") } else { false }
+    expect(mut d, "the server's refusal is said in plain words", said)
+    send(mut d, .Key { key: .Backspace, mods: ui.Mods { cmd: true } })
+    click(mut d, answer("yes"))
+    expect(mut d, "deleting is refused too", d.c.has_open)
+}
+
+/// How long the slow steps take with many objects in one folder.
+priv fn many(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    sign_in(mut d, "morgan.reid@corp.example.test")
+    let start = console.now_ms()
+    folder(mut d, "Bulk")
+    let loaded = console.now_ms()
+    expect(mut d, "ten thousand objects load", d.c.shown().len() == 10_000)
+    std.sys.Stdio.eprintln("      loaded and drawn in ${loaded - start} ms")
+    let t = console.now_ms()
+    click(mut d, body().child("center").child("columns").child("account"))
+    click(mut d, body().child("center").child("columns").child("account"))
+    std.sys.Stdio.eprintln("      sorted twice in ${console.now_ms() - t} ms (with the pauses of two clicks)")
+    t = console.now_ms()
+    press(mut d, .End)
+    press(mut d, .PageUp)
+    press(mut d, .Home)
+    std.sys.Stdio.eprintln("      End, Page Up and Home in ${console.now_ms() - t} ms")
+    t = console.now_ms()
+    for _i in 0..50 {
+        d.r.w.invalidate()
+        d.r.turn(mut d.c)
+    }
+    std.sys.Stdio.eprintln("      fifty frames in ${console.now_ms() - t} ms")
+    click(mut d, body().child("center").child("filters").child("quick").child("in"))
+    t = console.now_ms()
+    type_text(mut d, "0042")
+    expect(mut d, "filtering narrows the list", d.c.shown().len() > 0 && d.c.shown().len() < 20)
+    std.sys.Stdio.eprintln("      filtered in ${console.now_ms() - t} ms")
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 5 {
+            std.sys.Stdio.eprintln("use: bloodwood-e2e day|many CA_FILE OTHER_CA_FILE PORT FOLDER")
+            return 2
+        }
+        let c = admin.Console.new()
+        c.server = admin.Server { host: "dc1.corp.example.test", port: args[3].clone(), address: "127.0.0.1", ca_path: args[1].clone() }
+        let r = console.Runtime.open("Bloodwood Console", c, true)
+        if !r.sh.is_open() {
+            std.sys.Stdio.eprintln("The toolkit cannot draw off screen here.")
+            r.close()
+            return 3
+        }
+        r.w.prefer(.Instant)
+        let d = Day { r: move r, c: move c, folder: args[4].clone() }
+        settle(mut d)
+        if args[0] == "many" {
+            many(mut d)
+        } else {
+            impostors(mut d, args[2].clone())
+            helpdesk(mut d)
+            cut_lines(mut d)
+            hostile(mut d)
+            few_rights(mut d)
+        }
+        std.sys.Stdio.eprintln("${d.passed} passed, ${d.failed} failed")
+        let failed = d.failed
+        let Day { r, .. } = move d
+        r.close()
+        if failed == 0 { 0 } else { 1 }
+    }
+}

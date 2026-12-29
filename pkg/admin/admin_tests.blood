@@ -490,6 +490,8 @@ test "an account with few rights sees what it may not do" {
         }
         does(mut ann, mut core, .Delete)
         does(mut ann, mut core, .Yes)
+        // What was not deleted is still on screen.
+        assert ann.console.has_open
         does(mut d, mut core, .Refresh)
         assert names(d).contains("Bob Tan")
     }
@@ -546,6 +548,8 @@ test "a lost connection in the middle of a save keeps the edits and says the cha
         pump(mut d, mut core)
         assert d.console.phase == .Ready
         assert d.console.dirty()
+        // The message no longer asks for what has just been done.
+        if d.console.notice is .Some(n) { assert n.text.starts_with("Signed in again.") && n.text.contains("save Ann Lee") } else { assert false }
         does(mut d, mut core, .Save)
         expect_quiet(d)
         assert d.console.open.entry.text("title") == "Analyst"
@@ -639,6 +643,13 @@ test "ten thousand objects are filtered, sorted and paged through" {
     l.quick = "user 123"
     l.arrange()
     assert l.len() == 11
+}
+
+test "a value that would be drawn as something else is noticed" {
+    assert has_hidden("invoice‮gpj.exe")
+    assert has_hidden("two\nlines")
+    assert !has_hidden("Zoë O'Brien")
+    assert typed("invoice‮gpj.exe") == "invoicegpj.exe"
 }
 
 test "dates and account expiry round-trip" {

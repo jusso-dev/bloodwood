@@ -44,6 +44,13 @@ pub fn shown_up_to(s: str, most: u64) -> str {
     out
 }
 
+/// Whether `s` holds anything that is not drawn as itself. A box that shows such a value would show
+/// something else than what is stored.
+pub fn has_hidden(s: str) -> bool {
+    for c in s.chars() { if hidden(c) { return true } }
+    false
+}
+
 /// What a person typed, without the control characters that a paste can carry in.
 pub fn typed(s: str) -> str {
     let out: str = ""
