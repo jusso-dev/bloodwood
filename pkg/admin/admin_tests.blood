@@ -1180,6 +1180,168 @@ test "someone about to lock themselves out is told" {
     }
 }
 
+const SPN: str = "f3a64788-5306-11d1-a9c5-0000f80367c1"
+
+priv fn entry_for(kind: u8, flags: u8, mask: u32, object: Option<str>, class: Option<str>, sid: sec.Sid) -> sec.Ace {
+    sec.Ace {
+        kind, flags, mask, sid: sid.clone(),
+        object: if object is .Some(o) { .Some(guid(o)) } else { .None }
+        inherits: if class is .Some(c) { .Some(guid(c)) } else { .None }
+    }
+}
+
+priv fn holder(dn: str, class: str, entries: Vec<sec.Ace>) -> Holder {
+    Holder { dn: dn.clone(), class: class.clone(), descriptor: sec.Descriptor { owner: .Some(sec.system()), group: .Some(sec.system()), dacl: .Some(entries.clone()) } }
+}
+
+/// What the object at the bottom gets when each folder passes down what it has.
+priv fn settle(mut list: Vec<Holder>) {
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        let up: Option<sec.Descriptor> = if i + 1 < list.len() { .Some(list[i + 1].descriptor.clone()) } else { .None }
+        list[i].descriptor = sec.with_inheritance(list[i].descriptor.clone(), up, guid(list[i].class), sec.system(), sec.system())
+    }
+}
+
+priv fn said(kind: Kind, list: Vec<Holder>, names: Names) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in describe(kind, list, names, []) { out.push("${std.text.join(g.what, ", ")} | ${g.applies} | ${rdn_value(g.from)}") }
+    out
+}
+
+test "an entry never says less than it gives" {
+    let desk = sec.builtin(551)
+    let names = Names.new()
+    names.guids.insert(SPN.clone(), GuidName { means: .Attribute, label: "servicePrincipalName" })
+    names.rights.insert(SPN.clone(), "service principal name")
+    let below = sec.CONTAINER_INHERIT | sec.INHERIT_ONLY
+    // One identifier stands for an attribute and for a limited write to it.
+    let one: Vec<Holder> = [holder("CN=a", CLASS_COMPUTER, [entry_for(sec.ALLOW_OBJECT, 0, sec.WRITE_PROPERTY, .Some(SPN), .None, desk)])]
+    assert said(.Computer, one, names) == ["Change servicePrincipalName | This object | "]
+    let two: Vec<Holder> = [holder("CN=a", CLASS_COMPUTER, [entry_for(sec.ALLOW_OBJECT, 0, sec.VALIDATED_WRITE, .Some(SPN), .None, desk)])]
+    assert said(.Computer, two, names) == ["Set service principal name, within limits | This object | "]
+    // Two halves of a job that reach different depths are not one job.
+    let near: Vec<Holder> = [holder("OU=a", CLASS_OU, [
+        entry_for(sec.ALLOW_OBJECT, below, sec.CONTROL_ACCESS, .Some(RIGHT_RESET_PASSWORD), .Some(CLASS_USER), desk)
+        entry_for(sec.ALLOW_OBJECT, below | sec.NO_PROPAGATE, 0x30, .Some(ATTR_PWD_LAST_SET), .Some(CLASS_USER), desk)
+    ])]
+    assert said(.Ou, near, names) == ["Reset the password | Users in this folder and below | ", "Change whether the password must be changed | Users directly in this folder | "]
+    // Without the mark for "only below", an entry for users counts on the folder as well.
+    let both: Vec<Holder> = [holder("OU=a", CLASS_OU, [entry_for(sec.ALLOW_OBJECT, sec.CONTAINER_INHERIT, sec.WRITE_DACL, .None, .Some(CLASS_USER), desk)])]
+    assert said(.Ou, both, names) == ["Change permissions | This folder, and users in this folder and below | "]
+    // What sets who may act as somebody else is named where it hides in a set.
+    let set: Vec<Holder> = [holder("CN=a", CLASS_COMPUTER, [entry_for(sec.ALLOW_OBJECT, 0, sec.WRITE_PROPERTY, .Some(SET_RESTRICTIONS), .None, desk)])]
+    assert said(.Computer, set, names)[0].contains("who may act for others")
+    // Bits without a name are not passed over.
+    let odd: Vec<Holder> = [holder("CN=a", CLASS_COMPUTER, [entry_for(sec.ALLOW, 0, 0x0100_0000, .None, .None, desk)])]
+    assert said(.Computer, odd, names)[0].contains("cannot name")
+    // A label from the directory can start with any character.
+    names.guids.insert(SPN.clone(), GuidName { means: .Class, label: "\u{e9}l\u{e8}ve" })
+    let class: Vec<Holder> = [holder("OU=a", CLASS_OU, [entry_for(sec.ALLOW_OBJECT, below, sec.WRITE_DACL, .None, .Some(SPN), desk)])]
+    assert said(.Ou, class, names)[0].contains("\u{e9}l\u{e8}ves in this folder and below")
+}
+
+test "an inherited entry is traced to the folder that it was set on" {
+    let desk = sec.builtin(551)
+    let names = Names.new()
+    let below = sec.CONTAINER_INHERIT | sec.INHERIT_ONLY
+    let reset = entry_for(sec.ALLOW_OBJECT, below, sec.CONTROL_ACCESS, .Some(RIGHT_RESET_PASSWORD), .Some(CLASS_USER), desk)
+    let shallow = reset.clone()
+    shallow.flags = below | sec.NO_PROPAGATE
+    let groups = reset.clone()
+    groups.inherits = .Some(guid(CLASS_GROUP))
+    // Two folders in between have entries that look the same and never get this far.
+    let list: Vec<Holder> = [holder("CN=user", CLASS_USER, []), holder("OU=near", CLASS_OU, []), holder("OU=shallow", CLASS_OU, [shallow, groups]), holder("DC=top", CLASS_OU, [reset])]
+    settle(mut list)
+    assert said(.User, list, names) == ["Reset the password | This object | top"]
+}
+
+test "a refusal from above that would win once cut off is pointed out" {
+    let desk = sec.builtin(551)
+    let deny = entry_for(sec.DENY, sec.CONTAINER_INHERIT, sec.WRITE_PROPERTY, .None, .None, desk)
+    let allow = entry_for(sec.ALLOW, 0, sec.WRITE_PROPERTY, .None, .None, desk)
+    let t = sec.Token { sids: [desk.clone()] }
+    let list: Vec<Holder> = [holder("OU=a", CLASS_OU, [allow.clone()]), holder("DC=top", CLASS_OU, [deny])]
+    settle(mut list)
+    assert sec.allowed(list[0].descriptor, t, .None, sec.WRITE_PROPERTY, [])
+    assert refusal_would_win(list[0])
+    assert !sec.allowed(outcome_of(cut_off_list(list[0]), list), t, .None, sec.WRITE_PROPERTY, [])
+    let calm: Vec<Holder> = [holder("OU=a", CLASS_OU, [allow]), holder("DC=top", CLASS_OU, [])]
+    settle(mut calm)
+    assert !refusal_would_win(calm[0])
+}
+
+test "what cannot be known is not answered" {
+    let desk = sec.builtin(551)
+    let t = sec.Token { sids: [desk.clone()] }
+    let names = Names.new()
+    let mine = holder("CN=a", CLASS_USER, [entry_for(sec.ALLOW, 0, sec.READ_PROPERTY, .None, .None, desk)])
+    let unread: Vec<Holder> = [mine.clone(), Holder { dn: "OU=b", class: CLASS_OU.clone(), descriptor: sec.Descriptor {} }]
+    let hidden: Vec<Holder> = [mine.clone(), holder("OU=b", CLASS_OU, [])]
+    let listed: Vec<Holder> = [mine.clone(), holder("OU=b", CLASS_OU, [entry_for(sec.ALLOW, 0, sec.LIST_CONTENTS, .None, .None, desk)])]
+    for w in [(unread, false, true), (hidden, false, false), (listed, true, false)] {
+        for a in answers(.User, w.0, t, names) {
+            if a.question == "See its details" { assert a.yes == w.1 && a.unsure == w.2 }
+            if a.question == "Delete it" { assert !a.yes && a.unsure == w.2 }
+        }
+    }
+}
+
+test "a folder above that changes meanwhile stops a unit from being cut off" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = helpdesk(mut core)
+        does(mut one, mut core, .OpenDn(DOMAIN))
+        does(mut one, mut core, .Turn(.Access))
+        hand_over(mut one, mut core, "Service desk", "Unlock accounts")
+        let two = admin_desk(mut core)
+        does(mut two, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut two, mut core, .Turn(.Access))
+        does(mut two, mut core, .Inheritance)
+        // It is taken away from the domain while the other window still shows it.
+        let at: u64 = 999
+        for i in 0u64..one.console.access.grants.len() { if one.console.access.grants[i].who == "Service desk" { at = i } }
+        does(mut one, mut core, .TakeBack(at))
+        does(mut one, mut core, .Yes)
+        expect_quiet(one)
+        does(mut two, mut core, .Yes)
+        let .Some(n) = two.console.notice else { assert false; return }
+        assert n.bad && n.text.contains("changed by someone else")
+        assert !two.console.access.cut_off
+        assert grants_of(two, "Service desk").is_empty()
+        // Asked again, with the lists as they are now, it goes through.
+        does(mut two, mut core, .Inheritance)
+        does(mut two, mut core, .Yes)
+        expect_quiet(two)
+        assert two.console.access.cut_off
+        assert grants_of(two, "Service desk").is_empty()
+    }
+}
+
+test "access is only offered to what it counts for" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        does(mut d, mut core, .NewGroup)
+        does(mut d, mut core, .Type { which: .Name, text: "Newsletter" })
+        does(mut d, mut core, .Toggle(.Security))
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        for word in ["Newsletter", "Service"] {
+            does(mut d, mut core, .HandOver)
+            does(mut d, mut core, .Type { which: .Picker, text: word.clone() })
+            later(mut d, mut core)
+            let offered = d.console.sheet.results.any({ r => r.name.starts_with(word) })
+            assert offered == (word == "Service")
+            does(mut d, mut core, .Cancel)
+        }
+    }
+}
+
 test "the identifiers in the console are the schema's" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("share/schema/attributes.tsv")? 

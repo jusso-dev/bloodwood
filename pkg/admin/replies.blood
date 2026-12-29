@@ -307,18 +307,24 @@ priv fn Console.counted(mut c: Console, d: Done) {
     }
 }
 
+const COMPARE_FALSE: u32 = 5
+const COMPARE_TRUE: u32 = 6
+
 priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
     let over = false
     if c.has_job {
         if c.job.id != job { return }
-        if d.code != 0 {
+        // A comparison answers yes or no by its code (RFC 4511 section 4.10).
+        let asks = c.job.at < c.job.steps.len() && c.job.steps[c.job.at].op is .Compare { .. }
+        let code: u32 = if asks && d.code == COMPARE_TRUE { 0 } else if asks && (d.code == COMPARE_FALSE || d.code == 0) { dir.ASSERTION_FAILED } else { d.code }
+        if code != 0 {
             let what = c.job.current() ?? "do that"
-            c.job.failures.push(refusal(what, d.code, d.text))
+            c.job.failures.push(refusal(what, code, d.text))
             c.job.refused.push(c.job.at)
-            c.job.last_code = d.code
+            c.job.last_code = code
         }
         c.job.at += 1
-        if d.code != 0 && c.job.chained {
+        if code != 0 && c.job.chained {
             // What comes after assumed that this worked.
             while c.job.at < c.job.steps.len() {
                 c.job.refused.push(c.job.at)
@@ -338,11 +344,18 @@ priv fn Console.finish(mut c: Console) {
     let job = std.mem.replace(mut c.job, Job {})
     c.has_job = false
     let failed = job.failures.len()
-    let worked = job.steps.len() - std.num.max(failed, job.refused.len())
+    // Comparisons change nothing, so they do not count as something done.
+    let worked: u64 = 0
+    let changes: u64 = 0
+    for i in 0u64..job.steps.len() {
+        if job.steps[i].op is .Compare { .. } { continue }
+        changes += 1
+        if !job.refused.contains(i) { worked += 1 }
+    }
     let message: str = if failed == 0 { job.done_text.clone() }
-        else if job.steps.len() == 1 { job.failures[0].clone() }
+        else if changes == 1 { job.failures[0].clone() }
         else if worked == 0 { "Nothing was changed. ${job.failures[0]}" }
-        else { "$worked of ${job.steps.len()} done. ${std.text.join(job.failures, " ")}" }
+        else { "$worked of $changes done. ${std.text.join(job.failures, " ")}" }
     let bad = failed > 0
     // A form that failed stays, with what was typed, and says why.
     let form_stays = false

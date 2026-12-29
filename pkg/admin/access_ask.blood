@@ -90,7 +90,13 @@ priv fn Console.ask_names(mut c: Console) {
         return
     }
     let sids: Vec<dir.Filter> = []
-    let schema: Vec<dir.Filter> = [.Equal { attr: "lDAPDisplayName", value: dir.text_bytes(c.access.holders[0].class) }]
+    // The classes of the folders above decide what reaches the object.
+    let schema: Vec<dir.Filter> = []
+    let classes: Set<str> = Set.new()
+    for h in c.access.holders {
+        if h.class.is_empty() || !classes.insert(h.class.clone()) { continue }
+        schema.push(.Equal { attr: "lDAPDisplayName", value: dir.text_bytes(h.class) })
+    }
     let rights: Vec<dir.Filter> = []
     let seen: Set<str> = Set.new()
     let owner: Vec<sec.Sid> = if c.access.holders[0].descriptor.owner is .Some(o) { [o.clone()] } else { [] }
@@ -134,9 +140,11 @@ pub fn Console.names_came(mut c: Console, d: Done) {
         if e.has("rightsGuid") {
             let bits = e.int("validAccesses")
             let name = e.text("displayName")
-            let means: Means = if bits & 0x30 != 0 { .PropertySet } else { .Right }
             let label: str = if bits & 0x8 != 0 && std.text.lower(name).starts_with("validated write to ") { name[19..].clone() } else { name }
-            c.access.names.guids.insert(std.text.lower(e.text("rightsGuid")), GuidName { means, label: shown(label) })
+            let id = std.text.lower(e.text("rightsGuid"))
+            // A set can share its identifier with one attribute in it. The set is the larger thing.
+            if bits & 0x30 != 0 { c.access.names.guids.insert(id, GuidName { means: .PropertySet, label: shown(label) }) }
+            else { c.access.names.rights.insert(id, shown(label)) }
         } else if e.has("schemaIDGUID") {
             let raw = e.values("schemaIDGUID")
             let id = guid_text(raw[0])
@@ -145,9 +153,12 @@ pub fn Console.names_came(mut c: Console, d: Done) {
             if !c.access.names.guids.contains(std.text.lower(id)) {
                 c.access.names.guids.insert(std.text.lower(id), GuidName { means: if class { .Class } else { .Attribute }, label: shown(name) })
             }
-            if class && std.text.lower(name) == std.text.lower(c.access.holders[0].class) {
-                c.access.holders[0].class = id.clone()
-                c.access.defaults = c.default_entries(e.text("defaultSecurityDescriptor"), id)
+            if class {
+                for i in 0u64..c.access.holders.len() {
+                    if std.text.lower(name) != std.text.lower(c.access.holders[i].class) { continue }
+                    c.access.holders[i].class = id.clone()
+                    if i == 0 { c.access.defaults = c.default_entries(e.text("defaultSecurityDescriptor"), id) }
+                }
             }
         } else if e.has("objectSid") {
             let r = row_of(e)
@@ -161,6 +172,8 @@ pub fn Console.names_came(mut c: Console, d: Done) {
     c.access.owner = if h.descriptor.owner is .Some(o) { c.access.names.who(o) } else { "Nobody" }
     c.access.cut_off = h.descriptor.control & sec.DACL_PROTECTED != 0
     c.access.grants = describe(c.open.kind, c.access.holders, c.access.names, c.access.defaults)
+    c.access.odd = 0
+    if h.descriptor.dacl is .Some(l) { for a in l { if !is_plain(a) { c.access.odd += 1 } } }
     c.access.loaded = true
 }
 
@@ -198,6 +211,8 @@ priv fn Console.locks_out(c: Console, next: sec.Descriptor) -> bool {
 }
 
 pub const LOCKS_OUT: str = "YOU LOSE THE RIGHT to change permissions here, so you could not undo this."
+
+pub const REFUSAL_WINS: str = "SOMETHING FORBIDDEN ABOVE is allowed here. Cut off, the refusal wins, and those people lose it."
 
 pub fn Console.may_change_access(c: Console) -> bool {
     if !c.access.loaded || !c.access.problem.is_empty() || c.access.holders.is_empty() { return false }
@@ -280,10 +295,21 @@ pub fn Console.switch_inheritance(mut c: Console) {
     } else {
         ["Later changes to the folders above will no longer reach it, or anything inside it.", "What it has from them now is kept, as its own."]
     }
+    if !c.access.cut_off && refusal_would_win(h) { lines.push(REFUSAL_WINS.clone()) }
     if c.locks_out(next) { lines.push(LOCKS_OUT.clone()) }
     let title: str = if c.access.cut_off { "Let $name inherit again?" } else { "Stop $name from inheriting?" }
-    let step = c.access_step("change the permissions of $name", next)
-    c.question(Confirm { title, lines, verb: if c.access.cut_off { "Inherit again" } else { "Stop inheriting" }, steps: [move step], done_text: "Changed what $name inherits" })
+    let steps: Vec<Step> = []
+    if !c.access.cut_off {
+        // Their entries are about to be copied, and the condition on the object says nothing about
+        // a folder above it. So each is checked right before.
+        for i in 1u64..c.access.holders.len() {
+            let up = c.access.holders[i]
+            if up.usn.is_empty() { continue }
+            steps.push(Step { what: "change the permissions of $name", op: .Compare { dn: up.dn.clone(), attr: "uSNChanged", value: dir.text_bytes(up.usn) } })
+        }
+    }
+    steps.push(c.access_step("change the permissions of $name", next))
+    c.question(Confirm { title, lines, verb: if c.access.cut_off { "Inherit again" } else { "Stop inheriting" }, steps: move steps, chained: true, done_text: "Changed what $name inherits" })
 }
 
 pub fn Console.check_access(mut c: Console) {
@@ -300,15 +326,24 @@ pub fn Console.ask_token(mut c: Console) {
     c.gen += 1
     c.token_gen = c.gen
     c.sheet.answers.clear()
+    c.sheet.groups_read = false
     c.sheet.sids = [sec.everyone(), sec.authenticated_users(), sec.this_organization()]
     c.sheet.waiting = 2
+    c.sheet.problem = ""
     let gen = c.token_gen
     c.link.search(.Token { gen }, Search { base: c.sheet.chosen[0].dn.clone(), scope: BASE, filter: everything(), attrs: ["objectSid", "sIDHistory", "tokenGroups"] })
     // Groups that hold everyone, or everyone who has signed in.
     let crowd: Vec<dir.Filter> = []
-    for s in ["S-1-1-0", "S-1-5-11", "S-1-5-15"] {
+    let common: Vec<str> = ["S-1-1-0", "S-1-5-11", "S-1-5-15"]
+    if c.sheet.chosen[0].kind == .Computer && c.sheet.chosen[0].uac & UAC_SERVER != 0 {
+        c.sheet.sids.push(sec.enterprise_dcs())
+        common.push("S-1-5-9")
+    }
+    for s in common {
         crowd.push(.Extended { rule: dir.RULE_IN_CHAIN, attr: "member", value: dir.text_bytes("CN=$s,CN=ForeignSecurityPrincipals,${c.domain_dn}"), dn_attrs: false })
     }
+    // `tokenGroups` says the same for accounts. A group that is in others may not carry it.
+    crowd.push(.And([security_group(), .Extended { rule: dir.RULE_IN_CHAIN, attr: "member", value: dir.text_bytes(c.sheet.chosen[0].dn), dn_attrs: false }]))
     c.link.search(.Token { gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: .Or(move crowd), attrs: ["objectSid"], paged: true })
 }
 
@@ -321,6 +356,7 @@ pub fn Console.token_came(mut c: Console, d: Done) {
         return
     }
     for e in d.entries {
+        if e.has("tokenGroups") { c.sheet.groups_read = true }
         for attr in ["objectSid", "sIDHistory", "tokenGroups"] {
             for s in read_sids(e, attr) { if !c.sheet.sids.contains(s) { c.sheet.sids.push(s.clone()) } }
         }
@@ -328,5 +364,10 @@ pub fn Console.token_came(mut c: Console, d: Done) {
     if !d.complete { return }
     c.sheet.waiting -= 1
     if c.sheet.waiting > 0 || !c.access_ready() { return }
+    // Every account is in a group. Without them a refusal could be missed.
+    if !c.sheet.groups_read && !c.sheet.chosen.is_empty() && c.sheet.chosen[0].kind != .Group {
+        c.sheet.problem = "Your account may not see which groups they are in, so this cannot be worked out."
+        return
+    }
     c.sheet.answers = answers(c.open.kind, c.access.holders, sec.Token { sids: c.sheet.sids.clone() }, c.access.names)
 }

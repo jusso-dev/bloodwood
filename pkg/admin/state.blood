@@ -105,6 +105,8 @@ pub struct Sheet {
     /// What the chosen person can do, once that is known.
     pub answers: Vec<Answer> = []
     pub sids: Vec<sec.Sid> = []
+    /// Whether the server said which groups the chosen account is in.
+    pub groups_read: bool = false
     pub waiting: u64 = 0
     pub problem: str = ""
     pub busy: bool = false
@@ -118,6 +120,8 @@ pub struct Confirm {
     pub lines: Vec<str> = []
     pub verb: str = ""
     pub steps: Vec<Step> = []
+    /// The first step that fails ends it.
+    pub chained: bool = false
     pub done_text: str = ""
     pub after: After = .Reload
     /// Set while the objects inside a container are being counted.

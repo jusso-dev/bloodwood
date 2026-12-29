@@ -11,7 +11,7 @@ priv fn grant_card(mut v: ui.View<admin.Msg>, at: u64, g: admin.Grant, editable:
             strong(mut v, "who", who, l.text, 13.0)
             // Many small rights read better as a sentence than as a column.
             let what: str = std.text.join(g.what, ", ")
-            let parts = wrap_words(mut v, if g.allow { what } else { "NOT ALLOWED: $what" }, room, 12.0, 4)
+            let parts = wrap_words(mut v, if g.allow { what } else { "NOT ALLOWED: $what" }, room, 12.0, 60)
             for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "t", parts[i], if g.allow { l.text } else { l.bad }, 12.0) } }
             let applies = fit(mut v, g.applies, room, 11.5)
             say(mut v, "on", applies, l.muted, 11.5)
@@ -80,6 +80,11 @@ pub fn access_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         fold_line(mut v, "standard", a.show_standard, "$standard that every ${std.text.lower(c.open.kind.label())} starts with", l, .FoldStandard)
         if a.show_standard { for i in 0u64..a.grants.len() { if !a.grants[i].inherited && a.grants[i].standard { grant_card(mut v, i, a.grants[i], editable, l) } } }
     }
+    if a.odd > 0 {
+        let text: str = if a.odd == 1 { "One more entry is" } else { "${a.odd} more entries are" }
+        let parts = wrap_words(mut v, "$text of a kind that this console cannot put in words, such as a conditional one. Changes made here leave them as they are.", INNER, 12.0, 4)
+        v.col("odd", ui.Box { gap: 2.0 }) { mut v => for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "o", parts[i], l.warn, 12.0) } } }
+    }
     let from = sources(a)
     for s in 0u64..from.len() {
         let whole_domain = admin.same_dn(from[s], c.domain_dn)
@@ -143,7 +148,7 @@ pub fn answers_list(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
         for i in 0u64..s.answers.len() {
             let a = s.answers[i]
             v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                v.col("mark", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v => strong(mut v, "m", if a.yes { "Yes" } else { "No" }, if a.yes { l.good } else { l.muted }, 12.5) }
+                v.col("mark", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v => strong(mut v, "m", if a.unsure { "?" } else if a.yes { "Yes" } else { "No" }, if a.yes { l.good } else { l.muted }, 12.5) }
                 say(mut v, "q", a.question, if a.yes { l.text } else { l.muted }, 12.5)
                 gap(mut v, "far")
                 if !a.why.is_empty() {

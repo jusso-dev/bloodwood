@@ -344,6 +344,7 @@ pub fn Console.choose(mut c: Console, dn: str) {
 
 pub fn Console.agree(mut c: Console) {
     let got: Option<(str, Vec<Step>, After, str)> = .None
+    let chained = c.has_confirm && c.confirm.chained
     if c.has_confirm {
         if c.confirm.counting || c.confirm.refused { return }
         // The question stays until it can be acted on.
@@ -357,7 +358,7 @@ pub fn Console.agree(mut c: Console) {
     }
     let .Some(g) = got else { return }
     c.close_question()
-    c.start(g.0, g.1, g.2, g.3)
+    c.start(g.0, g.1, g.2, g.3, chained)
 }
 
 priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {

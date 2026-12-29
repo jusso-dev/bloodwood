@@ -88,7 +88,7 @@ name you typed. The top bar always says which domain, server and account you are
 | See who has access | Access page. Each line says who, what they may do, and where; what a folder above passes down is listed under that folder |
 | Hand over a job | Access page of a folder, then Give access: tick jobs such as "Reset passwords", choose a group. It counts in that folder and below |
 | Take access away | Take away, beside what is set on the object itself. What is inherited is changed on the folder it comes from |
-| Check one person | Access page, Check someone: what they can do to this object, and through which group |
+| Check one person | Access page, Check someone: what they can do to this object, and through which group. A question mark means that your own account may not read what the answer hangs on |
 | Any attribute | Attributes page, then Edit beside it. To set one that has no value, type its name in the filter |
 
 Before anything is deleted, disabled or removed, the console lists what is affected and waits. The
@@ -98,11 +98,13 @@ keyboard starts on Cancel. For a folder it first counts what is inside.
 someone else changed it meanwhile, nothing is changed, the form shows their value beside yours, and
 saving again is your choice. Adding values to an attribute that holds several keeps what others added.
 
-**Permissions** are always replaced as a whole list, so the console sends the condition that nobody has
-changed the object since it was read (RFC 4528), and the server refuses the change otherwise. The
-console warns before a change that would take away your own right to undo it, marks rights that give a
-lot to everyone, and says when an account is one of the powerful ones whose permissions the server
-resets by itself.
+**Permissions** are always replaced as a whole list, so the console sends the condition that nobody
+has changed the object since it was read (RFC 4528), and the server refuses the change otherwise.
+Cutting a folder off from those above copies their entries, so those folders are checked as well,
+one by one, right before. That check is not in the same instant as the change: someone who edits a
+folder above within those few milliseconds is not noticed. The console warns before a change that
+would take away your own right to undo it, marks rights that give a lot to everyone, and says when
+an account is one of the powerful ones whose permissions the server resets by itself.
 
 **A lost connection.** The window stays as it was and asks for the password again. Typed forms and
 edits are kept. A change that was on its way is reported as "may or may not have happened".

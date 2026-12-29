@@ -35,7 +35,7 @@ pub const RIGHT_RESET_PASSWORD: str = "00299570-246d-11d0-a768-00aa006e0529"
 pub fn guid(text: str) -> sec.Guid { sec.Guid.parse(text) ?? sec.Guid { b: [0; 16] } }
 
 @derive(Copy, Eq, Show)
-pub enum Means { Attribute, PropertySet, Right, Class }
+pub enum Means { Attribute, PropertySet, Class }
 
 /// What a GUID in an entry stands for.
 pub struct GuidName {
@@ -47,15 +47,19 @@ pub struct GuidName {
 pub struct Names {
     pub sids: Map<str, Row>
     pub guids: Map<str, GuidName>
+    /// Special rights and limited writes. Some share their identifier with an attribute, so they
+    /// are kept apart: which one an entry means depends on its bits.
+    pub rights: Map<str, str>
 }
 
 pub fn Names.new() -> Names {
-    let n = Names { sids: Map.new(), guids: Map.new() }
+    let n = Names { sids: Map.new(), guids: Map.new(), rights: Map.new() }
     for k in KNOWN { n.guids.insert(k.0.clone(), GuidName { means: k.1, label: k.2.clone() }) }
+    n.rights.insert(RIGHT_RESET_PASSWORD.clone(), "reset the password")
     n
 }
 
-priv const KNOWN: [(str, Means, str); 24] = [
+priv const KNOWN: [(str, Means, str); 23] = [
     (CLASS_USER, .Class, "user"), (CLASS_PERSON, .Class, "user (inetOrgPerson)"), (CLASS_GROUP, .Class, "group"),
     (CLASS_COMPUTER, .Class, "computer"), (CLASS_OU, .Class, "organisational unit"), (CLASS_CONTACT, .Class, "contact"),
     (ATTR_PWD_LAST_SET, .Attribute, "whether the password must be changed"), (ATTR_LOCKOUT_TIME, .Attribute, "lockout"),
@@ -63,9 +67,10 @@ priv const KNOWN: [(str, Means, str); 24] = [
     (ATTR_GPLINK, .Attribute, "Group Policy links"), (ATTR_GPOPTIONS, .Attribute, "blocking of Group Policy"),
     (ATTR_TITLE, .Attribute, "job title"), (ATTR_DEPARTMENT, .Attribute, "department"), (ATTR_COMPANY, .Attribute, "company"),
     (ATTR_MANAGER, .Attribute, "manager"), (ATTR_DESCRIPTION, .Attribute, "description"), (ATTR_TELEPHONE, .Attribute, "telephone number"),
-    (SET_PERSONAL, .PropertySet, "contact details"), (SET_PUBLIC, .PropertySet, "public details"),
-    (SET_RESTRICTIONS, .PropertySet, "account restrictions"), (SET_MEMBERSHIP, .PropertySet, "group membership"),
-    ("59ba2f42-79a2-11d0-9020-00c04fc2d3cf", .PropertySet, "general details"), (RIGHT_RESET_PASSWORD, .Right, "reset the password"),
+    (SET_PERSONAL, .PropertySet, "contact details, certificates and encryption types"),
+    (SET_PUBLIC, .PropertySet, "public details, with the sign-in name, service names and certificate mapping"),
+    (SET_RESTRICTIONS, .PropertySet, "account options, expiry and who may act for others here"), (SET_MEMBERSHIP, .PropertySet, "group membership"),
+    ("59ba2f42-79a2-11d0-9020-00c04fc2d3cf", .PropertySet, "general details, with the logon name"),
 ]
 
 /// SIDs that no object in the domain carries.
@@ -100,6 +105,10 @@ priv fn Names.guid_label(n: Names, g: sec.Guid) -> GuidName {
     GuidName { means: .Attribute, label: "something this console does not know ($text)" }
 }
 
+priv fn Names.right_label(n: Names, g: sec.Guid) -> Option<str> {
+    n.rights.get_cloned(std.text.lower(g.text()))
+}
+
 /// An object on the way from the open one up to the domain, with its permissions.
 pub struct Holder {
     pub dn: str
@@ -111,6 +120,10 @@ pub struct Holder {
     pub guarded: bool = false
     pub sid: Option<sec.Sid> = .None
 }
+
+/// Whether its permissions could be read. An object without a list would let everyone in, which is
+/// not what an unread one means.
+pub fn Holder.known(h: Holder) -> bool { h.descriptor.dacl.is_some() }
 
 /// One thing that somebody may or may not do. Several entries can stand behind it.
 pub struct Grant {
@@ -145,6 +158,8 @@ pub struct Access {
     pub owner: str = ""
     /// It takes no entries from the folders above.
     pub cut_off: bool = false
+    /// How many entries are of a kind that cannot be put in words, such as conditional ones.
+    pub odd: u64 = 0
     /// Entries that every new object of its class gets.
     pub defaults: Vec<sec.Ace> = []
     pub show_standard: bool = false
@@ -194,7 +209,7 @@ pub fn folder_jobs() -> Vec<Job1> {
         ] },
         Job1 { label: "Unlock accounts", about: "After too many wrong passwords", on: .User, entries: [on_class(RW, .Some(ATTR_LOCKOUT_TIME), CLASS_USER)] },
         Job1 { label: "Enable and disable accounts", about: "Also sets the other account options", on: .User, entries: [on_class(RW, .Some(ATTR_UAC), CLASS_USER)] },
-        Job1 { label: "Change people's details", about: "Contact details, job title, department, company and manager", on: .User, entries: [
+        Job1 { label: "Change people's details", about: "Contact details, certificates, job title, department, manager", on: .User, entries: [
             on_class(RW, .Some(SET_PERSONAL), CLASS_USER), on_class(RW, .Some(ATTR_TITLE), CLASS_USER), on_class(RW, .Some(ATTR_DEPARTMENT), CLASS_USER),
             on_class(RW, .Some(ATTR_COMPANY), CLASS_USER), on_class(RW, .Some(ATTR_MANAGER), CLASS_USER),
         ] },
@@ -252,26 +267,30 @@ pub fn same_entry(a: sec.Ace, b: sec.Ace) -> bool {
 
 priv fn is_deny(a: sec.Ace) -> bool { a.kind == sec.DENY || a.kind == sec.DENY_OBJECT }
 
-priv fn is_plain(a: sec.Ace) -> bool { a.kind == sec.ALLOW || a.kind == sec.DENY || a.kind == sec.ALLOW_OBJECT || a.kind == sec.DENY_OBJECT }
+pub fn is_plain(a: sec.Ace) -> bool { a.kind == sec.ALLOW || a.kind == sec.DENY || a.kind == sec.ALLOW_OBJECT || a.kind == sec.DENY_OBJECT }
 
 /// Which objects an entry is about.
 priv fn applies_to(a: sec.Ace, folder: bool, names: Names) -> str {
-    if !folder { return "This object" }
     let goes_down = a.flags & sec.CONTAINER_INHERIT != 0
+    if !folder {
+        // A computer can hold objects as well, such as the keys of its disks.
+        if a.flags & sec.INHERITED != 0 || !goes_down { return "This object" }
+        return if a.flags & sec.INHERIT_ONLY != 0 { "Only what is inside this object" } else { "This object and what is inside it" }
+    }
     if !goes_down { return "This folder only" }
     let far: str = if a.flags & sec.NO_PROPAGATE != 0 { "directly in this folder" } else { "in this folder and below" }
-    if a.inherits is .Some(g) { return "${plural(names.guid_label(g).label)} $far" }
+    if a.inherits is .Some(g) {
+        let class = plural(names.guid_label(g).label)
+        // Without the mark that it is only for what is below, it counts here too.
+        return if a.flags & sec.INHERIT_ONLY != 0 { "$class $far" } else { "This folder, and ${std.text.lower(class)} $far" }
+    }
     if a.flags & sec.INHERIT_ONLY != 0 { "Everything $far" } else if a.flags & sec.NO_PROPAGATE != 0 { "This folder and what is directly in it" } else { "This folder and everything below" }
 }
 
 /// `user` as `Users`.
 priv fn plural(s: str) -> str {
     let out: str = if s.ends_with("y") { "${s[0..s.len() - 1]}ies" } else if s.ends_with("s") { s.clone() } else { "${s}s" }
-    if out.is_empty() { return out }
-    let first = std.text.lower(out[0..1].clone())
-    let upper: str = ""
-    for c in first.chars() { if c >= 'a' && c <= 'z' { std.text.push_scalar(mut upper, c - 32) } else { std.text.push_scalar(mut upper, c) } }
-    "$upper${out[1..]}"
+    plural_first(out)
 }
 
 /// What one entry lets somebody do.
@@ -280,24 +299,25 @@ priv fn rights_of(a: sec.Ace, names: Names) -> Vec<str> {
     let out: Vec<str> = []
     if a.object is .Some(g) {
         let n = names.guid_label(g)
-        match n.means {
-            .Class => {
-                if m & sec.CREATE_CHILD != 0 && m & sec.DELETE_CHILD != 0 { out.push("Create and delete ${std.text.lower(plural(n.label))}") }
-                else if m & sec.CREATE_CHILD != 0 { out.push("Create ${std.text.lower(plural(n.label))}") }
-                else if m & sec.DELETE_CHILD != 0 { out.push("Delete ${std.text.lower(plural(n.label))}") }
-            }
-            .Right => if m & sec.CONTROL_ACCESS != 0 { out.push(plural_first(n.label)) }
-            _ => {
-                if m & sec.WRITE_PROPERTY != 0 { out.push("Change ${n.label}") }
-                else if m & sec.READ_PROPERTY != 0 { out.push("See ${n.label}") }
-                if m & sec.CONTROL_ACCESS != 0 { out.push("See ${n.label}, although it is confidential") }
-            }
+        let kinds = std.text.lower(plural(n.label))
+        if m & sec.CREATE_CHILD != 0 && m & sec.DELETE_CHILD != 0 { out.push("Create and delete $kinds") }
+        else if m & sec.CREATE_CHILD != 0 { out.push("Create $kinds") }
+        else if m & sec.DELETE_CHILD != 0 { out.push("Delete $kinds") }
+        if m & sec.WRITE_PROPERTY != 0 { out.push("Change ${n.label}") }
+        else if m & sec.READ_PROPERTY != 0 { out.push("See ${n.label}") }
+        let right = names.right_label(g)
+        if m & sec.CONTROL_ACCESS != 0 {
+            if right is .Some(r) { out.push(plural_first(r)) } else { out.push("See ${n.label}, although it is confidential") }
         }
-        if m & sec.VALIDATED_WRITE != 0 { out.push(if n.means == .Attribute && n.label == "members" { "Add or remove themselves as a member" } else { "Set ${n.label}, within limits" }) }
+        if m & sec.VALIDATED_WRITE != 0 {
+            if n.label == "members" { out.push("Add or remove themselves as a member") }
+            else if right is .Some(r) { out.push("Set $r, within limits") }
+            else { out.push("Set ${n.label}, within limits") }
+        }
         // Bits that do not belong with an identifier are listed all the same.
         let rest = m & ~(sec.CREATE_CHILD | sec.DELETE_CHILD | sec.CONTROL_ACCESS | sec.WRITE_PROPERTY | sec.READ_PROPERTY | sec.VALIDATED_WRITE)
         if rest != 0 { out.append_move(plain_rights(rest)) }
-        if out.is_empty() { out.push("Nothing that this console can name (${n.label})") }
+        if out.is_empty() { out.push("Nothing") }
         return out
     }
     plain_rights(m)
@@ -336,23 +356,44 @@ priv fn plain_rights(m: u32) -> Vec<str> {
     if left & sec.DELETE_TREE != 0 { out.push("Delete it with everything inside") }
     if left & sec.WRITE_DACL != 0 { out.push("Change permissions") }
     if left & sec.WRITE_OWNER != 0 { out.push("Take ownership") }
+    // Waiting on an object (0x100000) means nothing here. Any other bit is worth a word.
+    if m & ~(sec.FULL_CONTROL | 0x10_0000) != 0 { out.push("Something else that this console cannot name") }
     if out.is_empty() { out.push("Nothing") }
     out
 }
 
-/// Which folder above passed this entry down: the nearest that has it as its own.
-priv fn source_of(a: sec.Ace, holders: Vec<Holder>) -> str {
+/// What each entry of a folder becomes on the object below it, worked out the way the server does.
+priv fn passed_down(holders: Vec<Holder>) -> Vec<Vec<(u64, sec.Ace)>> {
+    let out: Vec<Vec<(u64, sec.Ace)>> = [[]]
     for i in 1u64..holders.len() {
-        let .Some(list) = holders[i].descriptor.dacl else { continue }
-        for x in list {
-            if x.flags & sec.INHERITED != 0 || x.flags & sec.CONTAINER_INHERIT == 0 { continue }
-            if is_deny(x) != is_deny(a) || sec.map_generic(x.mask) != sec.map_generic(a.mask) || x.object != a.object { continue }
-            let by_creator = x.sid == sec.creator_owner() || x.sid == sec.creator_group()
-            if x.sid != a.sid && !by_creator { continue }
-            // An entry loses the class it was meant for once it has reached one.
-            if x.inherits != a.inherits && a.inherits.is_some() { continue }
-            return holders[i].dn.clone()
+        let below = holders[i - 1]
+        let step: Vec<(u64, sec.Ace)> = []
+        if holders[i].descriptor.dacl is .Some(list) {
+            for k in 0u64..list.len() {
+                let one = sec.Descriptor { dacl: .Some([list[k].clone()]) }
+                let got = sec.with_inheritance(sec.Descriptor {}, .Some(one), guid(below.class), below.descriptor.owner ?? sec.system(), below.descriptor.group ?? sec.system())
+                if got.dacl is .Some(l) { for x in l { step.push((k, x.clone())) } }
+            }
         }
+        out.push(move step)
+    }
+    out
+}
+
+/// Which folder above an inherited entry was set on: followed up one folder at a time, since the
+/// same words higher up can belong to an entry that never reaches this far.
+priv fn source_of(a: sec.Ace, holders: Vec<Holder>, passed: Vec<Vec<(u64, sec.Ace)>>) -> str {
+    let now = a.clone()
+    for i in 1u64..holders.len() {
+        let .Some(list) = holders[i].descriptor.dacl else { return "" }
+        let next: Option<u64> = .None
+        for p in passed[i] {
+            if !same_entry(p.1, now) { continue }
+            if list[p.0].flags & sec.INHERITED == 0 { return holders[i].dn.clone() }
+            if next.is_none() { next = .Some(p.0) }
+        }
+        let .Some(k) = next else { return "" }
+        now = list[k].clone()
     }
     ""
 }
@@ -374,10 +415,12 @@ pub fn describe(kind: Kind, holders: Vec<Holder>, names: Names, defaults: Vec<se
     let folder = kind.holds_objects()
     let used: Set<u64> = Set.new()
     let from: Vec<str> = []
-    for a in list { from.push(if a.flags & sec.INHERITED != 0 { source_of(a, holders) } else { "" }) }
-    // What says nothing about this object: meant for things that cannot be inside it.
+    let passed = passed_down(holders)
+    for a in list { from.push(if a.flags & sec.INHERITED != 0 { source_of(a, holders, passed) } else { "" }) }
+    // What says nothing about this object: handed down to it for things that it does not hold.
+    // The kinds that cannot be put in words are counted apart (`Access.odd`).
     for i in 0u64..list.len() {
-        if !is_plain(list[i]) || (!folder && list[i].flags & sec.INHERIT_ONLY != 0) { let _ = used.insert(i) }
+        if !is_plain(list[i]) || (!folder && list[i].flags & sec.INHERIT_ONLY != 0 && list[i].flags & sec.INHERITED != 0) { let _ = used.insert(i) }
     }
     let all_jobs = jobs_for(kind)
     all_jobs.sort_by({ a, b => if a.entries.len() > b.entries.len() { .Less } else if a.entries.len() < b.entries.len() { .Greater } else { .Equal } })
@@ -447,11 +490,14 @@ priv fn is_ordinary(a: sec.Ace) -> bool {
     false
 }
 
+priv const REACH: u8 = 0x02 | 0x04 | 0x08
+
 /// An entry on an object is a job's entry if it says the same. Once it has reached the class that
 /// it was meant for, it may no longer name it.
 priv fn fits_job(a: sec.Ace, job: sec.Ace, folder: bool) -> bool {
-    if alike(a, job) { return true }
-    if folder { return false }
+    // A folder's line says how far a job reaches, so all of its entries have to reach that far.
+    if folder { return alike(a, job) && a.flags & REACH == job.flags & REACH }
+    if a.flags & (sec.INHERIT_ONLY | sec.INHERITED) == sec.INHERIT_ONLY { return false }
     !is_deny(a) && sec.map_generic(a.mask) == sec.map_generic(job.mask) && a.object == job.object
 }
 
@@ -509,11 +555,26 @@ pub fn outcome_of(next: sec.Descriptor, holders: Vec<Holder>) -> sec.Descriptor 
     sec.with_inheritance(base, up, guid(holders[0].class), holders[0].descriptor.owner ?? sec.system(), holders[0].descriptor.group ?? sec.system())
 }
 
+/// Whether something is refused from above and allowed here. Here wins, until the refusal becomes
+/// one of the object's own entries.
+pub fn refusal_would_win(h: Holder) -> bool {
+    let .Some(list) = h.descriptor.dacl else { return false }
+    for d in list {
+        if !is_deny(d) || d.flags & sec.INHERITED == 0 { continue }
+        for a in list {
+            if a.flags & sec.INHERITED == 0 && is_plain(a) && !is_deny(a) && sec.map_generic(a.mask) & sec.map_generic(d.mask) != 0 { return true }
+        }
+    }
+    false
+}
+
 // What one person can do.
 
 pub struct Answer {
     pub question: str
     pub yes: bool
+    /// It hangs on something that this account may not read.
+    pub unsure: bool = false
     /// Through whom, or what stands in the way.
     pub why: str = ""
 }
@@ -578,13 +639,27 @@ pub fn answers(kind: Kind, holders: Vec<Holder>, t: sec.Token, names: Names) -> 
     let h = holders[0]
     for q in questions(kind) {
         let yes = sec.allowed(h.descriptor, t, h.sid, q.want, q.chain)
-        out.push(answer(q.question, yes, settled_by(h.descriptor, t, h.sid, q.want, q.chain, names)))
+        let a = answer(q.question, yes, settled_by(h.descriptor, t, h.sid, q.want, q.chain, names))
+        // An object is only shown to those who may list the folder that it is in.
+        if q.want == sec.READ_PROPERTY && yes && holders.len() > 1 {
+            let up = holders[1]
+            if !up.known() {
+                a = Answer { question: q.question.clone(), yes: false, unsure: true, why: "you may not see the folder's permissions" }
+            } else if !sec.allowed(up.descriptor, t, up.sid, sec.LIST_CONTENTS, []) {
+                a = Answer { question: q.question.clone(), yes: false, why: "the folder hides it from them" }
+            }
+        }
+        out.push(a)
     }
     // Deleting is allowed by the object, or by the folder that holds it.
     let own = sec.allowed(h.descriptor, t, h.sid, sec.DELETE, [])
     let by = settled_by(h.descriptor, t, h.sid, sec.DELETE, [], names)
     if !own && holders.len() > 1 {
         let up = holders[1]
+        if !up.known() {
+            out.push(Answer { question: "Delete it", yes: false, unsure: true, why: "you may not see the folder's permissions" })
+            return out
+        }
         let class: Vec<sec.Guid> = [guid(h.class)]
         if sec.allowed(up.descriptor, t, up.sid, sec.DELETE_CHILD, class) {
             own = true
