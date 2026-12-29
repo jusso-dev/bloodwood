@@ -96,6 +96,7 @@ pub fn Console.disconnected(mut c: Console, why: str) {
     let lost: Option<str> = if c.has_job { c.job.current() } else { .None }
     c.link = Link.new()
     c.drop_job()
+    c.held = .None
     c.wants.hang_up = true
     c.list.loading = false
     c.found.loading = false
@@ -146,6 +147,9 @@ pub fn Console.sign_out(mut c: Console) {
     c.held = .None
     c.refused = ""
     c.lost_while = ""
+    c.recycle_bin = false
+    c.rules = ""
+    c.attr_filter = ""
 }
 
 // What fills the window.
@@ -203,8 +207,10 @@ pub fn Console.load_object(mut c: Console, dn: str) {
 
 pub fn Console.load_groups(mut c: Console) {
     if !c.has_open { return }
-    c.groups_gen = c.gen + 1
-    c.gen += 1
+    c.groups_gen = fresh_gen(mut c)
+    c.open.groups.clear()
+    c.open.group_tree.clear()
+    c.open.groups_loaded = false
     let list: Vec<dir.Filter> = [.Extended { rule: dir.RULE_IN_CHAIN, attr: "member", value: dir.text_bytes(c.open.dn), dn_attrs: false }]
     // The token names the groups that come with the primary group, which no `member` value shows.
     let sids = c.open.entry.values("tokenGroups")
@@ -218,6 +224,9 @@ pub fn Console.load_members(mut c: Console) {
     let rid = sid_rid(c.open.entry)
     let dn = c.open.dn.clone()
     c.members_gen = fresh_gen(mut c)
+    c.open.members.clear()
+    c.open.member_tree.clear()
+    c.open.members_loaded = false
     let list: Vec<dir.Filter> = [.Extended { rule: dir.RULE_IN_CHAIN, attr: "memberOf", value: dir.text_bytes(dn), dn_attrs: false }]
     if rid != 0 { list.push(.Equal { attr: "primaryGroupID", value: dir.text_bytes("$rid") }) }
     c.link.search(.Members { gen: c.members_gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: .Or(move list), attrs: list_attrs(), paged: true })

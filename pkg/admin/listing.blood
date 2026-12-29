@@ -222,6 +222,15 @@ pub fn Listing.arrange(mut l: Listing) {
         })
     }
     l.order = move order
+    // A tick on something that is no longer in the list is taken away.
+    if !l.loading && l.marked.len() > 0 {
+        let still: Set<str> = Set.new()
+        for r in l.rows {
+            let key = std.text.lower(r.dn)
+            if l.marked.contains(key) { let _ = still.insert(key) }
+        }
+        l.marked = move still
+    }
     let at: u64 = 0
     if !held.is_empty() {
         for i in 0u64..l.order.len() {

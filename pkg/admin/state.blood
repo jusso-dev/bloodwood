@@ -48,6 +48,10 @@ pub struct Inspector {
     /// Everything that belongs to the group, at any depth.
     pub members: Vec<Membership> = []
     pub members_loaded: bool = false
+    /// The trees that are drawn, worked out once when everything has arrived.
+    pub group_tree: Vec<Line> = []
+    pub member_tree: Vec<Line> = []
+    pub people: u64 = 0
     pub saving: bool = false
     /// What a save found that someone else had done.
     pub clash: str = ""
@@ -112,6 +116,8 @@ pub struct Confirm {
     pub after: After = .Reload
     /// Set while the objects inside a container are being counted.
     pub counting: bool = false
+    /// The count failed, so there is nothing to agree to.
+    pub refused: bool = false
     /// Folders being deleted, how many have been counted, and what is in them.
     pub folders: u64 = 0
     pub counted: u64 = 0
@@ -304,29 +310,46 @@ priv fn in_list(list: Vec<str>, dn: str) -> bool {
     false
 }
 
-priv fn grow(all: Vec<Membership>, at: u64, depth: u64, upward: bool, mut seen: Set<str>, mut out: Vec<Line>) {
+/// For each object, those drawn under it: the groups that list it (`upward`), or what it lists.
+/// Looked up by name, so that ten thousand members take no longer than they must.
+priv fn under_each(all: Vec<Membership>, upward: bool) -> Vec<Vec<u64>> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0u64..all.len() { at.insert(std.text.lower(all[i].row.dn), i) }
+    let out: Vec<Vec<u64>> = []
+    for _i in 0u64..all.len() { out.push([]) }
+    for j in 0u64..all.len() {
+        for p in all[j].member_of {
+            if at.lookup(std.text.lower(p)) is .Some(i) {
+                if i == j { continue }
+                if upward { out[j].push(i) } else { out[i].push(j) }
+            }
+        }
+    }
+    if upward {
+        for i in 0u64..out.len() { out[i].sort() }
+    }
+    out
+}
+
+priv fn grow(all: Vec<Membership>, under: Vec<Vec<u64>>, at: u64, depth: u64, mut seen: Set<u64>, mut out: Vec<Line>) {
     if out.len() >= MOST_LINES || depth > 64 { return }
-    let key = std.text.lower(all[at].row.dn)
-    let again = seen.contains(key)
+    let again = seen.contains(at)
     out.push(Line { depth, row: all[at].row.clone(), again })
     if again { return }
-    let _ = seen.insert(key)
-    for i in 0u64..all.len() {
-        if i == at { continue }
-        let linked = if upward { in_list(all[at].member_of, all[i].row.dn) } else { in_list(all[i].member_of, all[at].row.dn) }
-        if linked { grow(all, i, depth + 1, upward, mut seen, mut out) }
-    }
+    let _ = seen.insert(at)
+    for i in under[at] { grow(all, under, i, depth + 1, mut seen, mut out) }
 }
 
 /// The groups of an object: the ones that list it, and under each the groups that list that one.
 pub fn Inspector.group_lines(o: Inspector) -> Vec<Line> {
     let out: Vec<Line> = []
-    let seen: Set<str> = Set.new()
-    let direct = o.entry.texts("memberOf")
+    let seen: Set<u64> = Set.new()
+    let under = under_each(o.groups, true)
+    let direct: Set<str> = Set.new()
+    for d in o.entry.texts("memberOf") { let _ = direct.insert(std.text.lower(d)) }
     let primary = o.entry.int("primaryGroupID")
     for i in 0u64..o.groups.len() {
-        let g = o.groups[i]
-        if in_list(direct, g.row.dn) || (primary != 0 && g.rid == primary) { grow(o.groups, i, 0, true, mut seen, mut out) }
+        if direct.contains(std.text.lower(o.groups[i].row.dn)) || (primary != 0 && o.groups[i].rid == primary) { grow(o.groups, under, i, 0, mut seen, mut out) }
     }
     out
 }
@@ -334,11 +357,11 @@ pub fn Inspector.group_lines(o: Inspector) -> Vec<Line> {
 /// The members of a group, and under each nested group its own members.
 pub fn Inspector.member_lines(o: Inspector) -> Vec<Line> {
     let out: Vec<Line> = []
-    let seen: Set<str> = Set.new()
+    let seen: Set<u64> = Set.new()
+    let under = under_each(o.members, false)
     let rid = sid_rid(o.entry)
     for i in 0u64..o.members.len() {
-        let m = o.members[i]
-        if in_list(m.member_of, o.dn) || (rid != 0 && m.primary_group == rid) { grow(o.members, i, 0, false, mut seen, mut out) }
+        if in_list(o.members[i].member_of, o.dn) || (rid != 0 && o.members[i].primary_group == rid) { grow(o.members, under, i, 0, mut seen, mut out) }
     }
     out
 }
@@ -350,7 +373,7 @@ pub fn sid_rid(e: Entry) -> i64 {
     s.rid().to_i64()
 }
 
-pub fn Inspector.direct_count(o: Inspector, lines: Vec<Line>) -> u64 {
+pub fn Inspector.direct_count(o: Inspector, lines: [Line]) -> u64 {
     let n: u64 = 0
     for l in lines { if l.depth == 0 { n += 1 } }
     n
@@ -407,11 +430,14 @@ pub fn Console.drop_sheet(mut c: Console) {
 }
 
 pub fn Console.question(mut c: Console, move q: Confirm) {
+    // A count that an earlier question asked for is no longer wanted.
+    c.new_count()
     c.confirm = move q
     c.has_confirm = true
 }
 
 pub fn Console.close_question(mut c: Console) {
+    c.new_count()
     c.has_confirm = false
     c.confirm = Confirm {}
 }

@@ -49,7 +49,9 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         .Bin => if c.recycle_bin { "Deleted objects can be restored with their groups." } else { "The recycle bin is off: restored objects come back without their groups or most details." }
     }
     v.row("head", ui.Box { h: .Fixed { pt: 66.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        let room = std.num.max(width - (if c.place == .Folder { 460.0 } else if c.place == .Bin { 260.0 } else { 160.0 }), 160.0)
+        // With little room the rarer buttons go; their keys still work.
+        let roomy = width >= 580.0
+        let room = std.num.max(width - (if c.place == .Folder { if roomy { 460.0 } else { 260.0 } } else if c.place == .Bin { 260.0 } else { 160.0 }), 160.0)
         v.col("titles", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
             let t = fit(mut v, title, room, 18.0)
             strong(mut v, "title", t, l.text, 18.0)
@@ -58,8 +60,10 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         }
         match c.place {
             .Folder => {
-                if !admin.same_dn(c.folder, c.domain_dn) { button(mut v, "props", "Folder properties", .Quiet, l, .OpenDn(c.folder.clone())) }
-                button(mut v, "ou", "New OU", .Soft, l, .NewOu)
+                if roomy {
+                    if !admin.same_dn(c.folder, c.domain_dn) { button(mut v, "props", "Folder properties", .Quiet, l, .OpenDn(c.folder.clone())) }
+                    button(mut v, "ou", "New OU", .Soft, l, .NewOu)
+                }
                 button(mut v, "group", "New group", .Soft, l, .NewGroup)
                 button(mut v, "user", "New user", .Main, l, .NewUser)
             }
@@ -76,11 +80,12 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
 
 priv fn filters(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32) {
     let picked = c.shown().marked.len()
+    let hidden = picked - std.num.min(picked, c.shown().picked().len())
     let back = v.style(ui.Style { bg: .Some(if picked > 0 { l.side } else { l.bg }) })
     v.row("filters", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: back }) { mut v =>
         if picked > 0 {
             let can = c.can()
-            strong(mut v, "count", "$picked selected", l.text, 12.5)
+            strong(mut v, "count", if hidden > 0 { "$picked selected, $hidden not shown" } else { "$picked selected" }, l.text, 12.5)
             v.spacer("sp", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
             if c.place == .Bin {
                 button(mut v, "restore", "Restore", .Soft, l, .Restore)
@@ -103,7 +108,7 @@ priv fn filters(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
             }
             gap(mut v, "far")
             let w = std.num.min(std.num.max(width - 440.0, 120.0), 240.0)
-            input(mut v, "quick", "Filter this list", c.shown().quick, "Filter this list", .Fixed { pt: w }, l, quick_typed)
+            input(mut v, "quick", "Filter this list", c.shown().quick, "Filter this list", .Fixed { pt: w }, l, quick_typed, .OpenCursor)
         }
     }
 }
@@ -166,6 +171,8 @@ priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns
         }
     }
     v.on_click(.Open(at))
+    v.on_key(.Enter, ui.Mods {}, .Open(at))
+    v.on_key(.Space, ui.Mods {}, .Mark(at))
     v.on_input({ move e =>
         match e.kind {
             .Down { .. } => if e.mods.cmd { ui.Reply<admin.Msg>.Send(.Mark(at)) } else if e.mods.shift { .Send(.MarkTo(at)) } else { .Pass }
@@ -261,7 +268,8 @@ priv fn scroll_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
 pub fn center(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let vp = v.vp()
     let pane: f32 = if c.has_sheet || c.has_open { PANE + 1.0 } else { 0.0 }
-    let width = std.num.max(vp.w - SIDE - 1.0 - pane, 320.0)
+    let tree: f32 = if tree_fits(c, vp.w) { SIDE + 1.0 } else { 0.0 }
+    let width = std.num.max(vp.w - tree - pane, 320.0)
     let cols = columns(width, c.place == .Bin, c.place != .Bin && has_states(c.shown()))
     v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         heading(mut v, c, l, width)

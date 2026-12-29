@@ -111,7 +111,8 @@ pub fn input(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, hint: 
         let st = v.style(ui.Style { bg: .Some(l.clear), color: .Some(ink), border_w: 0.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0), caret_ink: .Some(l.accent) })
         v.field("in", if hint.is_empty() { label } else { hint }, value, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }, send)
         // Bound to the text field itself, which is what has the keyboard.
-        if enter != .Nothing { v.on_key(.Enter, ui.Mods {}, enter.clone()) }
+        // Always bound, so that Enter in a box never falls through to the list behind it.
+        v.on_key(.Enter, ui.Mods {}, enter.clone())
     }
 }
 

@@ -30,6 +30,8 @@ pub struct Job {
     pub done_text: str = ""
     pub steps: Vec<Step> = []
     pub at: u64 = 0
+    /// Each step builds on the one before, so the first failure ends the job.
+    pub chained: bool = false
     pub failures: Vec<str> = []
     /// Which steps those were.
     pub refused: Vec<u64> = []

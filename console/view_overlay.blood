@@ -35,7 +35,7 @@ priv fn question(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
             gap(mut v, "far")
             button(mut v, "no", "Cancel", .Soft, l, .No)
-            if !q.counting { button(mut v, "yes", q.verb, .Main, l, .Yes) }
+            if !q.counting && !q.refused { button(mut v, "yes", q.verb, .Main, l, .Yes) }
         }
     }
 }

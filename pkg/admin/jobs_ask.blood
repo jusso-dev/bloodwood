@@ -4,8 +4,8 @@ namespace admin
 /// The objects that an action is about: the picked rows, or else the open object, or else the
 /// row that the keyboard is on.
 pub fn Console.targets(c: Console) -> Vec<Row> {
-    let picked = c.shown().picked()
-    if !picked.is_empty() { return picked }
+    // While anything is ticked, only ticked rows are acted on, even if none of them shows.
+    if c.shown().marked.len() > 0 { return c.shown().picked() }
     if c.has_open {
         if c.open.loaded && c.place != .Bin { return [row_of(c.open.entry)] }
     }
@@ -105,9 +105,20 @@ pub fn Console.new_group(mut c: Console) {
     c.show_sheet(move s)
 }
 
+/// The nearest folder, from `dn` upwards, that may hold an organisational unit. Containers such as
+/// Users may not.
+priv fn Console.holds_units(c: Console, dn: str) -> str {
+    let at = dn.clone()
+    while !at.is_empty() && !same_dn(at, c.domain_dn) {
+        for n in c.tree { if n.kind == .Ou && same_dn(n.dn, at) { return at } }
+        at = parent_dn(at)
+    }
+    c.domain_dn.clone()
+}
+
 pub fn Console.new_ou(mut c: Console) {
     let s = Sheet.new(.NewOu, "New organisational unit")
-    s.parent = c.sheet_parent()
+    s.parent = c.holds_units(c.sheet_parent())
     c.show_sheet(move s)
 }
 
@@ -163,7 +174,6 @@ pub fn Console.ask_delete(mut c: Console) {
     c.question(Confirm { title: "Delete ${several(rows, kinds(rows))}?", lines, verb: if rows.len() == 1 { "Delete" } else { "Delete ${several(rows, kinds(rows))}" }, steps, done_text: "Deleted ${several(rows, "objects")}", after: if folders > 0 { .ReloadTree } else { .Reload }, counting: folders > 0, folders })
     // A folder takes what is inside it, so say how much that is before asking.
     if folders > 0 {
-        c.new_count()
         for r in rows { if r.kind.holds_objects() { c.count_inside(r.dn) } }
     }
 }
@@ -225,12 +235,22 @@ pub fn text_values(e: Entry, name: str) -> Option<Vec<str>> {
     .Some(out)
 }
 
+/// Attributes that hold a password or a key. They have their own forms, or none.
+priv fn secret(name: str) -> bool {
+    let n = std.text.lower(name)
+    if n.contains("password") || n.contains("admpwd") || n.contains("pwdhistory") || n.contains("trustauth") { return true }
+    for s in ["unicodepwd", "dbcspwd", "supplementalcredentials", "currentvalue", "priorvalue", "initialauthincoming", "initialauthoutgoing", "msfve-recoverypassword"] {
+        if n == s { return true }
+    }
+    false
+}
+
 /// Whether the server says that this account may write the attribute, and it is one to type.
 pub fn Console.may_edit(c: Console, name: str) -> bool {
     if !c.has_open || !c.open.loaded { return false }
     let want = std.text.lower(name)
     // A name is changed by renaming, and a range is only part of a value.
-    if want == "cn" || want == "name" || want.contains(";") { return false }
+    if want == "cn" || want == "name" || want.contains(";") || secret(want) { return false }
     let allowed = c.open.entry.texts("allowedAttributesEffective")
     if !allowed.any({ a => std.text.lower(a) == want }) { return false }
     text_values(c.open.entry, name).is_some()
@@ -250,7 +270,7 @@ pub fn Console.edit_attribute(mut c: Console, name: str) {
 pub fn Console.ask_remove(mut c: Console, dn: str) {
     let got: Option<(Row, Row)> = .None
     if c.has_open {
-        if c.open.kind == .Group {
+        if c.open.page == .Members {
             for m in c.open.members {
                 if same_dn(m.row.dn, dn) { got = .Some((row_of(c.open.entry), m.row.clone())) }
             }
@@ -318,7 +338,12 @@ pub fn Console.choose(mut c: Console, dn: str) {
 pub fn Console.agree(mut c: Console) {
     let got: Option<(str, Vec<Step>, After, str)> = .None
     if c.has_confirm {
-        if c.confirm.counting { return }
+        if c.confirm.counting || c.confirm.refused { return }
+        // The question stays until it can be acted on.
+        if c.has_job {
+            c.complain("Still working on the last change. Try again in a moment.")
+            return
+        }
         let steps: Vec<Step> = []
         for s in c.confirm.steps { steps.push(s.clone()) }
         got = .Some((c.confirm.done_text.clone(), move steps, c.confirm.after, c.confirm.show.clone()))
@@ -445,7 +470,7 @@ pub fn Console.submit(mut c: Console) {
             if ok { c.sheet.busy = true }
         }
     }
-    if ok { c.start(done, steps, after, show) }
+    if ok { c.start(done, steps, after, show, c.sheet.kind == .Rename) }
 }
 
 /// Whether closing the form would lose something typed.
@@ -454,6 +479,17 @@ pub fn holds_typing(s: Sheet) -> bool {
         .NewUser | .NewGroup | .NewOu => !s.name.is_empty() || !s.first.is_empty() || !s.last.is_empty() || !s.description.is_empty()
         .AddMembers | .AddToGroup => !s.chosen.is_empty()
         _ => false
+    }
+}
+
+/// Whether the open form holds something that would be lost.
+pub fn Console.typed_form(c: Console) -> bool {
+    if !c.has_sheet { return false }
+    match c.sheet.kind {
+        .Reset => c.secret_len(.New) > 0 || c.secret_len(.Again) > 0
+        .Rename => c.sheet.targets.len() > 0 && c.sheet.name != typed(rdn_value(c.sheet.targets[0].dn))
+        .EditAttribute => kept(c.sheet.values) != c.sheet.held
+        _ => holds_typing(c.sheet)
     }
 }
 

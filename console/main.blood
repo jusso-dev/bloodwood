@@ -49,12 +49,12 @@ pub struct Runtime {
 
 /// `off_screen` draws the same frames into memory without opening a window, for the pictures and
 /// for tests.
-pub fn Runtime.open(title: str, c: admin.Console, off_screen: bool = false) -> Runtime needs { ui.WindowHost } {
+pub fn Runtime.open(title: str, c: admin.Console, off_screen: bool = false, wide: f32 = WIDE, high: f32 = HIGH) -> Runtime needs { ui.WindowHost } {
     let theme: ui.tokens.Theme = if c.dark { .Dark } else { .Light }
     let mode: ui.SurfaceMode = if off_screen { .Headless { scale: .Retina2x } } else { .Standard {} }
-    let sh = ui.Window.open(WIDE, HIGH, title, theme, mode)
+    let sh = ui.Window.open(wide, high, title, theme, mode)
     let _ = sh.set_min_size(1000.0, 640.0)
-    let w = ui.Scene.open<admin.Msg>(4096, WIDE, HIGH)
+    let w = ui.Scene.open<admin.Msg>(4096, wide, high)
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     Runtime { sh, w, events: std.buf.filled<ui.engine.HostEvent>(64, none), dark: c.dark, off_screen }
 }

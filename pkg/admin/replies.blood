@@ -81,7 +81,12 @@ priv fn Console.arrived(mut c: Console, d: Done) {
         c.place = .Folder
         c.query = ""
         c.asked = ""
+        c.notice = .None
+        c.attr_filter = ""
     }
+    // Asked again of whichever server answered.
+    c.recycle_bin = false
+    c.rules = ""
     c.who = e.text("msDS-PrincipalName")
     if c.who.is_empty() { c.who = c.user.clone() }
     c.domain_dn = domain.clone()
@@ -235,15 +240,22 @@ priv fn Console.gathered(mut c: Console, d: Done, groups: bool) {
     let failed: str = if d.complete && d.code != 0 && d.code != dir.SIZE_LIMIT { refusal("work out the memberships", d.code, d.text) } else { "" }
     if c.has_open {
         if groups {
-            if !c.open.groups_loaded { c.open.groups.clear() }
             c.open.groups.append_move(found)
             c.open.groups_loaded = d.complete
-            if d.complete { c.open.groups.sort_by(by_name) }
+            if d.complete {
+                c.open.groups.sort_by(by_name)
+                c.open.group_tree = c.open.group_lines()
+            }
         } else {
-            if !c.open.members_loaded { c.open.members.clear() }
             c.open.members.append_move(found)
             c.open.members_loaded = d.complete
-            if d.complete { c.open.members.sort_by(by_name) }
+            if d.complete {
+                c.open.members.sort_by(by_name)
+                c.open.member_tree = c.open.member_lines()
+                let people: u64 = 0
+                for m in c.open.members { if m.row.kind == .User { people += 1 } }
+                c.open.people = people
+            }
         }
     }
     if !failed.is_empty() { c.complain(failed) }
@@ -259,6 +271,13 @@ priv fn Console.offered(mut c: Console, d: Done) {
 }
 
 priv fn Console.counted(mut c: Console, d: Done) {
+    if c.has_confirm && d.complete && d.code != 0 {
+        c.confirm.counting = false
+        c.confirm.refused = true
+        c.confirm.lines.push(refusal("count what is inside, so nothing can be deleted", d.code, d.text))
+        c.new_count()
+        return
+    }
     if c.has_confirm {
         if !d.complete {
             // Pages of a count carry only names, which are added up as they arrive.
@@ -291,6 +310,13 @@ priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
             c.job.last_code = d.code
         }
         c.job.at += 1
+        if d.code != 0 && c.job.chained {
+            // What comes after assumed that this worked.
+            while c.job.at < c.job.steps.len() {
+                c.job.refused.push(c.job.at)
+                c.job.at += 1
+            }
+        }
         over = c.job.at >= c.job.steps.len()
     } else {
         return
@@ -304,7 +330,7 @@ priv fn Console.finish(mut c: Console) {
     let job = std.mem.replace(mut c.job, Job {})
     c.has_job = false
     let failed = job.failures.len()
-    let worked = job.steps.len() - failed
+    let worked = job.steps.len() - std.num.max(failed, job.refused.len())
     let message: str = if failed == 0 { job.done_text.clone() }
         else if job.steps.len() == 1 { job.failures[0].clone() }
         else if worked == 0 { "Nothing was changed. ${job.failures[0]}" }
@@ -340,7 +366,11 @@ priv fn Console.finish(mut c: Console) {
                 c.open.clash = "not saved"
             }
         }
-        if !bad { c.saved() }
+        if !bad {
+            c.saved()
+            // What was waiting may have been to sign out, and then there is nothing more to say.
+            if c.phase != .Ready { return }
+        }
         else {
             c.complain(message)
             let dn: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }

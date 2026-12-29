@@ -15,6 +15,15 @@ pub fn rows_that_fit(height: f32) -> u64 {
     (room / 34.0).to_u64()
 }
 
+/// The least room the list can do its work in.
+priv const LEAST_LIST: f32 = 560.0
+
+/// Whether the tree of folders is shown. In a narrow window it gives way while something is open
+/// beside the list, and comes back when that is closed.
+pub fn tree_fits(c: admin.Console, width: f32) -> bool {
+    !(c.has_sheet || c.has_open) || width - SIDE - PANE >= LEAST_LIST
+}
+
 pub fn draw(c: admin.Console, mut v: ui.View<admin.Msg>) {
     let l = look_for(c.dark)
     v.stack("app", ui.Box.fill()) { mut v =>
@@ -27,9 +36,11 @@ pub fn draw(c: admin.Console, mut v: ui.View<admin.Msg>) {
                 top_bar(mut v, c, l)
                 rule(mut v, "under-top", l)
                 v.row("body", ui.Box { h: .Fill }) { mut v =>
-                    side_bar(mut v, c, l)
                     let upright = v.style(ui.Style { bg: .Some(l.line) })
-                    v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: upright })
+                    if tree_fits(c, v.vp().w) {
+                        side_bar(mut v, c, l)
+                        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: upright })
+                    }
                     center(mut v, c, l)
                     if c.has_sheet || c.has_open {
                         v.rect("edge2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: upright })
@@ -96,21 +107,21 @@ pub fn sign_in_form(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         v.row("server", ui.Box { gap: 10.0 }) { mut v =>
             v.col("host", ui.Box {}) { mut v =>
                 labelled(mut v, "f", "Server name (as in its certificate)", l) { mut v =>
-                    input(mut v, "host", "Server name", c.server.host, "dc1.corp.example.test", .Fill, l, host_typed)
+                    input(mut v, "host", "Server name", c.server.host, "dc1.corp.example.test", .Fill, l, host_typed, .SignIn)
                 }
             }
             v.col("port", ui.Box { w: .Fixed { pt: 76.0 } }) { mut v =>
-                labelled(mut v, "f", "Port", l) { mut v => input(mut v, "port", "Port", c.server.port, "636", .Fill, l, port_typed) }
+                labelled(mut v, "f", "Port", l) { mut v => input(mut v, "port", "Port", c.server.port, "636", .Fill, l, port_typed, .SignIn) }
             }
         }
         labelled(mut v, "address", "IP address, if DNS does not know the name", l) { mut v =>
-            input(mut v, "address", "IP address", c.server.address, "Looked up in DNS", .Fill, l, address_typed)
+            input(mut v, "address", "IP address", c.server.address, "Looked up in DNS", .Fill, l, address_typed, .SignIn)
         }
         labelled(mut v, "ca", "Certificate authority file", l) { mut v =>
-            input(mut v, "ca", "Certificate authority file", c.server.ca_path, "/path/to/tls/ca.pem", .Fill, l, ca_typed)
+            input(mut v, "ca", "Certificate authority file", c.server.ca_path, "/path/to/tls/ca.pem", .Fill, l, ca_typed, .SignIn)
         }
         labelled(mut v, "user", "Account", l) { mut v =>
-            input(mut v, "user", "Account", c.user, "ann@corp.example.test or CORP\\ann", .Fill, l, user_typed)
+            input(mut v, "user", "Account", c.user, "ann@corp.example.test or CORP\\ann", .Fill, l, user_typed, .SignIn)
         }
         labelled(mut v, "password", "Password", l) { mut v =>
             secret(mut v, "password", "", .SignIn, c, l, .SignIn)
@@ -163,13 +174,18 @@ priv fn top_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             strong(mut v, "name", "Bloodwood", l.text, 15.0)
             say(mut v, "what", "Console", l.muted, 13.0)
         }
-        v.col("search", ui.Box { w: .Fixed { pt: 430.0 } }) { mut v =>
+        // The box gives way before the name of who is signed in does.
+        let room = std.num.max(std.num.min(v.vp().w - 700.0, 430.0), 260.0)
+        v.col("search", ui.Box { w: .Fixed { pt: room } }) { mut v =>
             input(mut v, "box", "Search the directory", c.query, "Search by name, account or e-mail      ⌘K", .Fill, l, query_typed, .Search)
         }
         gap(mut v, "space")
         v.col("who", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
-            strong(mut v, "account", admin.shown(c.who), l.text, 12.0)
-            say(mut v, "domain", "${admin.shown(c.domain_dns)} on ${admin.shown(c.server.host)}", l.muted, 11.0)
+            let most = std.num.max(v.vp().w - room - 560.0, 150.0)
+            let who = fit(mut v, admin.shown(c.who), most, 12.0)
+            strong(mut v, "account", who, l.text, 12.0)
+            let at = fit(mut v, "${admin.shown(c.domain_dns)} on ${admin.shown(c.server.host)}", most, 11.0)
+            say(mut v, "domain", at, l.muted, 11.0)
         }
         button(mut v, "theme", if c.dark { "Light theme" } else { "Dark theme" }, .Soft, l, .ToggleDark)
         button(mut v, "out", "Sign out", .Soft, l, .SignOut)
@@ -209,6 +225,7 @@ priv fn side_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                         say(mut v, "name", name, l.text, 12.5)
                     }
                     v.on_click(.OpenFolder(n.dn.clone()))
+                    v.on_key(.Enter, ui.Mods {}, .OpenFolder(n.dn.clone()))
                 }
             }
         }

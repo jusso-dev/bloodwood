@@ -190,3 +190,27 @@ test "Escape answers no to a question" {
     assert !b.c.has_confirm
     assert b.c.link.out.is_empty()
 }
+
+test "Enter in a form box does not open the row behind it" {
+    let b = bench(signed_in(5))
+    command(mut b, 'n')
+    type_text(mut b, "Ann")
+    press(mut b, .Enter)
+    assert b.c.has_sheet
+    assert b.c.sheet.first == "Ann"
+    assert !b.c.has_open
+    // Nor does a click on the list sweep the typing away.
+    click(mut b, row_id(2).child("name"))
+    assert b.c.has_sheet
+    assert b.c.sheet.first == "Ann"
+    assert !b.c.has_open
+}
+
+test "a name that cannot be typed into a plain box never falls through to the list" {
+    let b = bench(signed_in(5))
+    click(mut b, page().child("body").child("center").child("filters").child("quick").child("in"))
+    type_text(mut b, "Person 10003")
+    press(mut b, .Enter)
+    assert b.c.has_open
+    assert b.c.open.dn == "CN=Person 3,CN=Users,$DOMAIN"
+}

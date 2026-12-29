@@ -701,6 +701,263 @@ test "any attribute the account may write can be edited, and a change in between
     }
 }
 
+/// Fill in every box of the open object's forms, save, and read each value back from the server.
+priv fn fill_every_field(mut d: Desk, mut core: dc.Core, chosen: str) -> u64 needs { dc.Store, dc.Files, std.sys.Random } {
+    let want: Vec<(str, str)> = []
+    for i in 0u64..d.console.open.draft.fields.len() {
+        let attr = d.console.open.draft.fields[i].attr.clone()
+        let editor = d.console.open.draft.fields[i].editor
+        // The names that accounts are found by are left as they are.
+        if attr == "sAMAccountName" || attr == "userPrincipalName" { continue }
+        if !d.console.open.draft.fields[i].writable { dbg("${d.console.open.dn} $attr") }
+        assert d.console.open.draft.fields[i].writable
+        let value: str = match editor {
+            .Person => chosen.clone()
+            .Date => "2027-06-30"
+            .Line => if attr == "initials" { "QZ" } else { "new $attr" }
+        }
+        if editor == .Person {
+            does(mut d, mut core, .PickPerson(attr.clone()))
+            later(mut d, mut core)
+            does(mut d, mut core, .Choose(chosen.clone()))
+        } else {
+            does(mut d, mut core, .Field { attr: attr.clone(), text: value.clone() })
+        }
+        want.push((attr, value))
+    }
+    does(mut d, mut core, .Save)
+    expect_quiet(d)
+    assert !d.console.dirty()
+    for w in want {
+        let got: str = if w.0 == "accountExpires" { filetime_to_date(d.console.open.entry.int(w.0)) } else { d.console.open.entry.text(w.0) }
+        if got != w.1 { dbg("${w.0}: $got") }
+        assert got == w.1
+    }
+    want.len()
+}
+
+test "every field of the user, group, computer and unit forms is saved and read back" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Zed", "Boss", OTHER_PW)
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        let boss = "CN=Zed Boss,CN=Users,$DOMAIN"
+        assert fill_every_field(mut d, mut core, boss) == 20
+
+        new_group(mut d, mut core, "Developers")
+        assert fill_every_field(mut d, mut core, boss) == 4
+
+        // Asked for while looking at a plain container, a unit goes where one may be.
+        assert d.console.folder == "CN=Users,$DOMAIN"
+        new_ou(mut d, mut core, "Depot")
+        expect_quiet(d)
+        does(mut d, mut core, .OpenDn("OU=Depot,$DOMAIN"))
+        assert fill_every_field(mut d, mut core, boss) == 6
+
+        does(mut d, mut core, .OpenDn("CN=DC1,OU=Domain Controllers,$DOMAIN"))
+        assert fill_every_field(mut d, mut core, boss) == 3
+        does(mut d, mut core, .Disable)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert d.console.open.entry.status() == .Disabled
+
+        // A unit moves with what is inside it.
+        new_ou(mut d, mut core, "Sites")
+        does(mut d, mut core, .OpenDn("OU=Depot,$DOMAIN"))
+        does(mut d, mut core, .Move)
+        does(mut d, mut core, .MoveInto("OU=Sites,$DOMAIN"))
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        does(mut d, mut core, .OpenDn("OU=Depot,OU=Sites,$DOMAIN"))
+        assert d.console.open.loaded && d.console.open.entry.text("description") == "new description"
+    }
+}
+
+test "a rename that fails leaves the owner of that name alone" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+        does(mut d, mut core, .Field { attr: "displayName", text: "Robert Tan (Sales)" })
+        does(mut d, mut core, .Save)
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .Name, text: "Bob Tan" })
+        does(mut d, mut core, .Submit)
+        assert d.console.has_sheet
+        assert d.console.sheet.problem.contains("already there")
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .OpenDn("CN=Bob Tan,CN=Users,$DOMAIN"))
+        assert d.console.open.entry.text("displayName") == "Robert Tan (Sales)"
+    }
+}
+
+test "ticks that no longer match anything do not move an action onto something else" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        new_ou(mut d, mut core, "People")
+        new_ou(mut d, mut core, "Elsewhere")
+        does(mut d, mut core, .OpenFolder("OU=People,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+        does(mut d, mut core, .Disable)
+        does(mut d, mut core, .Yes)
+        let at = row_at(d, "Ann Lee")
+        does(mut d, mut core, .Mark(at))
+        assert d.console.targets().len() == 1 && d.console.targets()[0].name == "Ann Lee"
+        // Someone else moves the ticked one away.
+        let other = admin_desk(mut core)
+        does(mut other, mut core, .OpenDn("CN=Ann Lee,OU=People,$DOMAIN"))
+        does(mut other, mut core, .Move)
+        does(mut other, mut core, .MoveInto("OU=Elsewhere,$DOMAIN"))
+        does(mut other, mut core, .Submit)
+        does(mut d, mut core, .Refresh)
+        // The tick went with the row, so nothing is picked and the open object is what is left.
+        assert d.console.shown().marked.len() == 0
+
+        // The bin has no open object for an action to fall on.
+        assert d.console.has_open
+        does(mut d, mut core, .ShowBin)
+        assert !d.console.has_open
+    }
+}
+
+/// The number of the last request that is waiting to be sent.
+priv fn last_id(out: Vec<u8>) -> i64 {
+    let at: u64 = 0
+    let id: i64 = 0
+    while at < out.len() {
+        let n = ldap.message_len(out.view_of()[at..]) catch { _ => .None }
+        let .Some(len) = n else { break }
+        let q = ldap.decode_request(out.view_of()[at..at + len]) catch { _ => break }
+        id = q.id
+        at += len
+    }
+    id
+}
+
+test "a count that fails forbids the delete, and a late count changes no other question" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        new_ou(mut d, mut core, "People")
+        does(mut d, mut core, .OpenFolder(DOMAIN))
+        let at = row_at(d, "People")
+        does(mut d, mut core, .Mark(at))
+        d.console.apply(.Delete)
+        assert d.console.confirm.counting
+        let id = last_id(d.console.link.out)
+        d.console.link.out.clear()
+        d.console.receive(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome { code: dir.TIME_LIMIT }, []))
+        assert d.console.confirm.refused
+        d.console.apply(.Yes)
+        assert !d.console.has_job
+        d.console.apply(.No)
+
+        // A count that arrives after its question has gone.
+        d.console.apply(.Delete)
+        let late = last_id(d.console.link.out)
+        d.console.link.out.clear()
+        d.console.apply(.No)
+        d.console.apply(.Unmark)
+        d.console.question(Confirm { title: "Other", lines: ["one"] })
+        d.console.receive(ldap.encode_result(late, ldap.R_DONE, ldap.Outcome {}, []))
+        assert d.console.confirm.lines.len() == 1
+    }
+}
+
+test "members that arrive in several pages are all kept" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_group(mut d, mut core, "Big")
+        d.console.apply(.Turn(.Members))
+        let id = last_id(d.console.link.out)
+        d.console.link.out.clear()
+        let group = d.console.open.dn.clone()
+        let pages: u64 = 3
+        let next = id
+        for page in 0..pages {
+            let bytes: Vec<u8> = []
+            for i in 0u64..400 {
+                let n = page * 1000 + i
+                bytes.push_bytes(ldap.encode_entry(next, "CN=m$n,$DOMAIN", [("objectClass", [dir.text_bytes("user")]), ("name", [dir.text_bytes("m$n")]), ("memberOf", [dir.text_bytes(group)])]))
+            }
+            let cookie: Vec<u8> = if page + 1 < pages { [1, 2, 3, 4, 5, 6, 7, 8] } else { [] }
+            bytes.push_bytes(ldap.encode_result(next, ldap.R_DONE, ldap.Outcome {}, [ldap.Control { oid: "1.2.840.113556.1.4.319", value: ldap.encode_paged(0, cookie) }]))
+            d.console.receive(bytes)
+            if page + 1 < pages {
+                next = last_id(d.console.link.out)
+                d.console.link.out.clear()
+            }
+        }
+        assert d.console.open.members_loaded
+        assert d.console.open.members.len() == 1200
+        assert d.console.open.member_tree.len() == 1200
+        assert d.console.open.people == 1200
+    }
+}
+
+test "losing the connection while asking about unsaved edits does not leave the window stuck" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenDn("CN=Guest,CN=Users,$DOMAIN"))
+        does(mut d, mut core, .Field { attr: "title", text: "Visitor" })
+        does(mut d, mut core, .CloseObject)
+        assert d.console.held.is_some()
+        d.console.disconnected("The connection was closed.")
+        assert d.console.held.is_none()
+        d.console.apply(.SignOut)
+        assert d.console.phase == .SignedOut
+        assert d.console.notice.is_none()
+    }
+}
+
+test "removing from a group's own groups asks about the right one" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_group(mut d, mut core, "Inner")
+        new_group(mut d, mut core, "Outer")
+        does(mut d, mut core, .Turn(.Members))
+        add_to_open_group(mut d, mut core, "Inner")
+        does(mut d, mut core, .OpenDn("CN=Inner,CN=Users,$DOMAIN"))
+        does(mut d, mut core, .Turn(.MemberOf))
+        does(mut d, mut core, .RemoveMember("CN=Outer,CN=Users,$DOMAIN"))
+        assert d.console.confirm.title == "Remove Inner from Outer?"
+    }
+}
+
+test "two expiry dates set at once are not silently one" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = admin_desk(mut core)
+        does(mut one, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut one, mut core, "Ann", "Lee", OTHER_PW)
+        let two = admin_desk(mut core)
+        does(mut two, mut core, .OpenDn("CN=Ann Lee,CN=Users,$DOMAIN"))
+        does(mut one, mut core, .Field { attr: "accountExpires", text: "2027-01-10" })
+        does(mut two, mut core, .Field { attr: "accountExpires", text: "2028-06-30" })
+        does(mut one, mut core, .Save)
+        expect_quiet(one)
+        does(mut two, mut core, .Save)
+        assert filetime_to_date(two.console.open.entry.int("accountExpires")) == "2027-01-10"
+        assert !two.console.open.clash.is_empty()
+        does(mut two, mut core, .Save)
+        assert filetime_to_date(two.console.open.entry.int("accountExpires")) == "2028-06-30"
+        assert !two.console.may_edit("userPassword")
+        assert !two.console.may_edit("unicodePwd")
+        assert two.console.may_edit("employeeID")
+    }
+}
+
 test "dates and account expiry round-trip" {
     let .Some(v) = date_to_filetime("2027-03-31") else { return }
     assert filetime_to_date(v) == "2027-03-31"

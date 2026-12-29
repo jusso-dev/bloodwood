@@ -4,7 +4,7 @@
 /// It never opens a window: the same frames are drawn into memory by the toolkit's GPU renderer.
 ///
 ///   tests/console/lab.sh start LAB
-///   echo PASSWORD | build/bloodwood-shots LAB/tls/ca.pem 30636 OUTPUT_DIR
+///   echo PASSWORD | build/bloodwood-shots LAB/tls/ca.pem 30636 OUTPUT_DIR [WIDTH HEIGHT]
 namespace console.shots
 
 priv const DOMAIN: str = "DC=corp,DC=example,DC=test"
@@ -169,8 +169,8 @@ priv fn tour(mut s: Studio, password: str)
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 3 {
-            std.sys.Stdio.eprintln("use: bloodwood-shots CA_FILE LDAPS_PORT OUTPUT_DIR   (the password on standard input)")
+        if args.len() != 3 && args.len() != 5 {
+            std.sys.Stdio.eprintln("use: bloodwood-shots CA_FILE LDAPS_PORT OUTPUT_DIR [WIDTH HEIGHT]   (the password on standard input)")
             return 2
         }
         let password = (try std.sys.Stdio.read_all_bytes(4096)).ok()
@@ -178,7 +178,13 @@ pub fn main() -> u8 {
         let text = std.text.from_utf8_lossy(bytes.view_of()).trim().clone()
         let c = admin.Console.new()
         c.server = admin.Server { host: "dc1.corp.example.test", port: args[1].clone(), address: "127.0.0.1", ca_path: args[0].clone() }
-        let r = console.Runtime.open("Bloodwood Console", c, true)
+        let wide: f32 = console.WIDE
+        let high: f32 = console.HIGH
+        if args.len() == 5 {
+            wide = (std.num.parse_u64(args[3]) catch { _ => 1000 }).to_f32()
+            high = (std.num.parse_u64(args[4]) catch { _ => 640 }).to_f32()
+        }
+        let r = console.Runtime.open("Bloodwood Console", c, true, wide, high)
         if !r.sh.is_open() {
             r.close()
             return 2

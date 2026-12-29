@@ -35,6 +35,8 @@ pub struct Field {
     pub editor: Editor = .Line
     /// What the directory holds, as last read.
     pub was: str = ""
+    /// For a date: the value itself, which says more than the day.
+    pub raw: str = ""
     /// What the form shows.
     pub now: str = ""
     pub writable: bool = false
@@ -102,7 +104,8 @@ pub fn Draft.mods(d: Draft) -> Vec<dir.Mod> {
         if !f.changed() { continue }
         match f.editor {
             // The count of time has one value for "never" and another for "not set", so it is replaced.
-            .Date => if date_to_filetime(f.now) is .Some(t) { mods.push(replace(f.attr, "$t")) }
+            // What was read is removed, so that a date set meanwhile is not overwritten.
+            .Date => if date_to_filetime(f.now) is .Some(t) { swap(mut mods, f.attr, f.raw, "$t") }
             _ => swap(mut mods, f.attr, f.was, typed(f.now))
         }
     }
@@ -200,7 +203,7 @@ priv fn layout(kind: Kind) -> Vec<(Page, str, str, Editor)> {
         ]
         .Ou => [
             spec(.General, "description", "Description"),
-            spec(.General, "streetAddress", "Street"),
+            spec(.General, "street", "Street"),
             spec(.General, "l", "City"),
             spec(.General, "st", "State"),
             spec(.General, "postalCode", "Postcode"),
@@ -250,7 +253,7 @@ pub fn form_for(e: Entry) -> Draft {
     for s in layout(kind) {
         let was = e.text(s.1)
         if s.3 == .Date { was = filetime_to_date(e.int(s.1)) }
-        fields.push(Field { page: s.0, attr: s.1.clone(), label: s.2.clone(), editor: s.3, was: was.clone(), now: was, writable: allowed.contains(std.text.lower(s.1)) })
+        fields.push(Field { page: s.0, attr: s.1.clone(), label: s.2.clone(), editor: s.3, was: was.clone(), raw: e.text(s.1), now: was, writable: allowed.contains(std.text.lower(s.1)) })
     }
     let uac = e.int("userAccountControl")
     let must = e.has("pwdLastSet") && e.int("pwdLastSet") == 0

@@ -121,6 +121,7 @@ priv fn membership_line(mut v: ui.View<admin.Msg>, at: u64, line: admin.Line, re
             if !note.is_empty() { say(mut v, "note", note, l.muted, 11.5) }
         }
         v.on_click(.OpenDn(line.row.dn.clone()))
+        v.on_key(.Enter, ui.Mods {}, .OpenDn(line.row.dn.clone()))
         if removable { button(mut v, "remove", "Remove", .Quiet, l, .RemoveMember(line.row.dn.clone())) }
     }
 }
@@ -131,7 +132,7 @@ priv fn member_of_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         say(mut v, "loading", "Working out the groups…", l.muted, 12.5)
         return
     }
-    let lines = o.group_lines()
+    let lines = o.group_tree.view_of()
     let direct = o.direct_count(lines)
     let distinct: Set<str> = Set.new()
     for x in lines { let _ = distinct.insert(std.text.lower(x.row.dn)) }
@@ -140,7 +141,7 @@ priv fn member_of_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     button(mut v, "add", "Add to groups…", .Soft, l, .AddToGroup)
     let listed = o.entry.texts("memberOf")
     v.col("tree", ui.Box { gap: 1.0 }) { mut v =>
-        for i in 0u64..lines.len() {
+        for i in 0u64..lines.len {
             // The primary group is not held in `member`, so it cannot be removed from here.
             let removable = lines[i].depth == 0 && listed.any({ d => admin.same_dn(d, lines[i].row.dn) })
             let note: str = if lines[i].depth == 0 && !removable { "primary group" } else { "" }
@@ -150,9 +151,9 @@ priv fn member_of_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
 }
 
 /// How many lines stand directly under line `at`.
-priv fn under(lines: Vec<admin.Line>, at: u64) -> u64 {
+priv fn under(lines: [admin.Line], at: u64) -> u64 {
     let n: u64 = 0
-    for i in at + 1..lines.len() {
+    for i in at + 1..lines.len {
         if lines[i].depth <= lines[at].depth { break }
         if lines[i].depth == lines[at].depth + 1 { n += 1 }
     }
@@ -165,7 +166,7 @@ priv fn members_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         say(mut v, "loading", "Working out the members…", l.muted, 12.5)
         return
     }
-    let lines = o.member_lines()
+    let lines = o.member_tree.view_of()
     let direct = o.direct_count(lines)
     let people: Set<str> = Set.new()
     for x in lines { if x.row.kind == .User { let _ = people.insert(std.text.lower(x.row.dn)) } }
@@ -176,14 +177,14 @@ priv fn members_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let ranged = listed.is_empty()
     v.col("tree", ui.Box { gap: 1.0 }) { mut v =>
         // A very large group is cut off here; search finds the rest.
-        for i in 0u64..std.num.min(lines.len(), 300) {
+        for i in 0u64..std.num.min(lines.len, 300) {
             let removable = lines[i].depth == 0 && (ranged || listed.any({ d => admin.same_dn(d, lines[i].row.dn) }))
             let count = under(lines, i)
             let note: str = if count > 0 { "$count ${if count == 1 { "member" } else { "members" }}" } else { "" }
             membership_line(mut v, i, lines[i], removable, note, l)
         }
     }
-    if lines.len() > 300 { say(mut v, "more", "and ${lines.len() - 300} more. Search finds any of them.", l.faint, 12.0) }
+    if lines.len > 300 { say(mut v, "more", "and ${lines.len - 300} more. Search finds any of them.", l.faint, 12.0) }
 }
 
 priv fn attribute_filter(move s: str) -> admin.Msg { .Type { which: .Attribute, text: s.clone() } }

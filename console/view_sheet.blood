@@ -12,7 +12,7 @@ priv fn picker_typed(move s: str) -> admin.Msg { .Type { which: .Picker, text: s
 priv fn entry_box(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, hint: str, l: Look, send: |move str| -> admin.Msg) {
     v.col(key, ui.Box { gap: 4.0 }) { mut v =>
         say(mut v, "label", label, l.muted, 11.5)
-        input(mut v, "box", label, value, hint, .Fill, l, send)
+        input(mut v, "box", label, value, hint, .Fill, l, send, .Submit)
     }
 }
 
@@ -110,6 +110,8 @@ priv fn picker(mut v: ui.View<admin.Msg>, s: admin.Sheet, hint: str, l: Look) {
                 if chosen { say(mut v, "c", "✓", l.accent, 13.0) }
             }
             v.on_click(.Choose(r.dn.clone()))
+            v.on_key(.Enter, ui.Mods {}, .Choose(r.dn.clone()))
+            v.on_key(.Space, ui.Mods {}, .Choose(r.dn.clone()))
         }
     }
 }
@@ -128,6 +130,8 @@ priv fn destinations(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet
                 say(mut v, "n", t, l.text, 13.0)
             }
             v.on_click(.MoveInto(n.dn.clone()))
+            v.on_key(.Enter, ui.Mods {}, .MoveInto(n.dn.clone()))
+            v.on_key(.Space, ui.Mods {}, .MoveInto(n.dn.clone()))
         }
     }
 }

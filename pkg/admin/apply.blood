@@ -4,15 +4,20 @@ namespace admin
 /// Messages that would take the open object off the screen, and with it what was typed.
 priv fn leaves(m: Msg) -> bool {
     match m {
-        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .SignOut | .CloseWindow => true
+        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .SignOut | .CloseWindow => true
         .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) => true
         _ => false
     }
 }
 
 pub fn Console.apply(mut c: Console, move m: Msg) {
-    if c.dirty() && c.held.is_none() && leaves(m) {
+    if c.phase == .Ready && c.dirty() && c.held.is_none() && leaves(m) {
         c.held = .Some(move m)
+        return
+    }
+    // Nor is a form with typing in it swept away by looking at something else.
+    if c.has_sheet && leaves(m) && c.typed_form() {
+        c.sheet.problem = "Finish or cancel this form first."
         return
     }
     // While that question is up, nothing else happens.
@@ -55,6 +60,8 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         }
         .ShowFolder => c.place = .Folder
         .ShowBin => {
+            c.close_object()
+            c.drop_sheet()
             c.place = .Bin
             c.load_bin()
         }
@@ -162,6 +169,7 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .OpenCursor => .OpenCursor
         .OpenDn(dn) => .OpenDn(dn.clone())
         .CloseObject => .CloseObject
+        .ShowBin => .ShowBin
         .SignOut => .SignOut
         .CloseWindow => .CloseWindow
         .NewUser => .NewUser
@@ -394,6 +402,7 @@ priv fn Console.open_at(mut c: Console, at: u64) {
     c.open_dn(r.dn)
 }
 
+/// Show an object. A form that was open is put away: callers that may lose typing ask first.
 pub fn Console.open_dn(mut c: Console, dn: str) {
     if c.has_sheet { c.close_sheet() }
     if c.has_open {
@@ -496,11 +505,15 @@ pub fn Console.save(mut c: Console) {
 }
 
 /// Start a job. Its steps go one at a time.
-pub fn Console.start(mut c: Console, done_text: str, move steps: Vec<Step>, after: After, show: str) {
-    if c.phase != .Ready || c.has_job || steps.is_empty() { return }
+pub fn Console.start(mut c: Console, done_text: str, move steps: Vec<Step>, after: After, show: str, chained: bool = false) {
+    if c.phase != .Ready || steps.is_empty() { return }
+    if c.has_job {
+        c.complain("Still working on the last change. Try again in a moment.")
+        return
+    }
     c.next_job += 1
     c.notice = .None
-    let job = Job { id: c.next_job, done_text: done_text.clone(), steps: move steps, after, show: show.clone() }
+    let job = Job { id: c.next_job, done_text: done_text.clone(), steps: move steps, after, show: show.clone(), chained }
     c.job = move job
     c.has_job = true
     c.send_step()
