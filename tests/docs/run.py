@@ -5,7 +5,7 @@
 
 A block that starts with ```sh is run, in the order of the page. ```sh background is left running, and
 ```sh skip is not run. Each page gets its own folder and server, on loopback and high ports.
-DOCS_OFFSET moves the ports (default 26000). Build build/bloodwood first.
+DOCS_OFFSET moves the ports. Build build/bloodwood first.
 
 It also checks that links between the pages lead somewhere, and that docs/guide/setup.md lists every
 setting with its default.
@@ -22,7 +22,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs" / "guide"
-BASE = int(os.environ.get("DOCS_OFFSET", "26000"))
+# Every port stays under 32768, where Linux starts to take ports for outgoing connections. A server
+# whose port was taken that way would not start, now and then.
+BASE = int(os.environ.get("DOCS_OFFSET", "11000"))
 FENCE = re.compile(r"^( *)```(.*)$")
 
 # Adds the page's own offset to the ports of every server that it makes.
@@ -75,7 +77,7 @@ def background(command):
     home = re.search(r"--home (\S+)", command)
     home = home[1] if home else '"$BLOODWOOD_HOME"'
     return (f"{command} >> server.log 2>&1 &\necho $! >> pids\n"
-            f"for _ in $(seq 1 150); do [ -S {home}/ldapi ] && break; sleep 0.2; done; [ -S {home}/ldapi ]")
+            f"for _ in $(seq 1 150); do [ -S {home}/ldapi ] && break; kill -0 $! || break; sleep 0.2; done; [ -S {home}/ldapi ]")
 
 
 def run(job):
@@ -100,8 +102,11 @@ def run(job):
                 code = "no end after 240 seconds"
         if code == 0:
             return f"ok    {name}: {steps} blocks", True
-        tail = "\n".join("      " + x for x in (work / "out").read_text(errors="replace").splitlines()[-12:])
-        return f"FAIL  {name}: {code}\n{tail}", False
+        # A server that could not start says so in its own log.
+        said = [x for x in (work / "out").read_text(errors="replace").splitlines() if not x.startswith(WAITING)][-12:]
+        log = work / "server.log"
+        said += ["server.log:"] + log.read_text(errors="replace").splitlines()[-4:] if log.exists() else []
+        return "\n".join([f"FAIL  {name}: {code}"] + ["      " + x for x in said]), False
     finally:
         # Only the servers that this page started.
         for pid in (work / "pids").read_text().split() if (work / "pids").exists() else []:
@@ -110,6 +115,10 @@ def run(job):
             except ProcessLookupError:
                 pass
         shutil.rmtree(work, ignore_errors=True)
+
+
+# What the shell prints while it waits for a server.
+WAITING = ("+ for _ in", "+ sleep 0.2", "+ kill -0", "+ '[' -S")
 
 
 def anchor(heading):
