@@ -63,7 +63,7 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         match c.place {
             .Folder => {
                 if roomy {
-                    if !admin.same_dn(c.folder, c.domain_dn) { button(mut v, "props", "Folder properties", .Quiet, l, .OpenDn(c.folder.clone())) }
+                    button(mut v, "props", if admin.same_dn(c.folder, c.domain_dn) { "Domain properties" } else { "Folder properties" }, .Quiet, l, .OpenDn(c.folder.clone()))
                     button(mut v, "ou", "New OU", .Soft, l, .NewOu)
                 }
                 button(mut v, "group", "New group", .Soft, l, .NewGroup)

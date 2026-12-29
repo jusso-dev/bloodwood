@@ -83,7 +83,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Browse | The tree | The tree on the left. Folders in the list open with a click | Folders that the system uses are hidden until you tick **Show system folders** |
 | See what is hidden | **View**, **Advanced Features** | The same tick, and the Access and Attributes pages, which are always there | |
 | Open an object | Double-click | Click, or Enter | One object at a time |
-| Open a folder's own properties | Right-click, **Properties** | **Folder properties**, above the list | |
+| Open a folder's own properties | Right-click, **Properties** | **Folder properties**, above the list. For the domain **Domain properties** | |
 
 **Users**
 
@@ -123,7 +123,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Any attribute | **Attribute Editor** tab | Attributes page, **Edit** beside it. For one with no value, type its name in the filter | Binary ones are shown and not edited |
 | Another domain controller | **Change Domain Controller** | Sign out, and sign in to that server | |
 | Move roles | Right-click the domain, **Operations Masters** | Not here: [`bloodwood roles`](guide/servers.md) | The functional level is fixed at 2016 |
-| Group Policy links | Group Policy Management | Not here yet: [`bloodwood gpo`](guide/group-policy.md) | |
+| Group Policy links | Group Policy Management | [**Group Policy** page](guide/group-policy.md#links-in-the-console) of the domain or a unit | Links only: no making or editing of policies, no sites, no filters |
 | Password policies, the domain's and fine-grained | Administrative Center, and the Default Domain Policy | [**Password policies**](guide/passwords.md#in-the-console), at the foot of the tree | |
 | Which policy counts for somebody | Administrative Center, **View resultant password settings** | The end of the **Account** page, with the reasons | |
 

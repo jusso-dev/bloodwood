@@ -1744,6 +1744,188 @@ test "a policy is deleted with a word about whom it covered" {
     }
 }
 
+/// Make a policy the way `bloodwood gpo add` does.
+priv fn add_gpo(mut core: dc.Core, id: str, name: str) -> str needs { std.sys.Random } fails { dir.Fault } {
+    let dn = "CN={$id},CN=Policies,CN=System,$DOMAIN"
+    core.dit.begin()
+    core.dit.add(dir.Viewer.system(), dn, [dir.put("objectClass", "groupPolicyContainer"), dir.put("displayName", name), dir.put("flags", "0")], dir.How { is_private: true })?
+    let _ = core.dit.commit()
+    dn
+}
+
+/// What reaches the open folder, as the page numbers it.
+priv fn reach(d: Desk) -> str {
+    let out: Vec<str> = []
+    for a in d.console.linked.arrivals() { out.push("${d.console.linked.name(a.policy)}${if a.enforced { "*" } else { "" }}${if a.stopped_by.is_empty() { "" } else { "!" }}") }
+    std.text.join(out, ", ")
+}
+
+/// Open a folder's page about policies.
+priv fn policies_of(mut d: Desk, mut core: dc.Core, dn: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .OpenDn(dn.clone()))
+    does(mut d, mut core, .Turn(.Policies))
+    assert d.console.linked.loaded && d.console.linked.problem.is_empty()
+}
+
+test "policies are linked, ordered, enforced, kept out and unlinked" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        let desk = add_gpo(mut core, "11111111-0000-4000-8000-000000000001", "Desk rules")?
+        let lock = add_gpo(mut core, "11111111-0000-4000-8000-000000000002", "Screen lock")?
+        let people = "OU=People,$DOMAIN"
+        policies_of(mut d, mut core, people)
+        assert reach(d) == "Default Domain Policy"
+        does(mut d, mut core, .LinkPolicy)
+        does(mut d, mut core, .Type { which: .Picker, text: "desk" })
+        later(mut d, mut core)
+        assert d.console.sheet.results.len() == 1
+        does(mut d, mut core, .Choose(desk.clone()))
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert reach(d) == "Desk rules, Default Domain Policy"
+        // A new one comes in under the one that is there, and is stored before it.
+        does(mut d, mut core, .LinkPolicy)
+        assert !d.console.sheet.results.any({ r => r.name == "Desk rules" })
+        does(mut d, mut core, .Choose(lock.clone()))
+        does(mut d, mut core, .Submit)
+        assert reach(d) == "Desk rules, Screen lock, Default Domain Policy"
+        assert d.console.linked.levels[0].links_raw.starts_with("[LDAP://$lock;0]")
+        does(mut d, mut core, .MoveLink { at: 0, up: true })
+        assert reach(d) == "Screen lock, Desk rules, Default Domain Policy"
+        // The ends of the list stay where they are.
+        does(mut d, mut core, .MoveLink { at: 1, up: true })
+        does(mut d, mut core, .MoveLink { at: 0, up: false })
+        assert reach(d) == "Screen lock, Desk rules, Default Domain Policy"
+
+        // Keeping out says what goes, and enforcing beats it.
+        does(mut d, mut core, .BlockAbove)
+        assert d.console.confirm.lines[0].contains("Default Domain Policy")
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert reach(d) == "Screen lock, Desk rules, Default Domain Policy!"
+        policies_of(mut d, mut core, DOMAIN)
+        does(mut d, mut core, .EnforceLink(0))
+        policies_of(mut d, mut core, people)
+        assert reach(d) == "Default Domain Policy*, Screen lock, Desk rules"
+        does(mut d, mut core, .BlockAbove)
+        assert !d.console.has_confirm && !d.console.linked.levels[0].blocks()
+
+        // Off, on, and gone. Only what takes something away asks.
+        does(mut d, mut core, .SwitchLink(1))
+        assert d.console.confirm.title == "Switch off the link to Screen lock?"
+        does(mut d, mut core, .Yes)
+        assert reach(d) == "Default Domain Policy*, Desk rules"
+        does(mut d, mut core, .SwitchLink(1))
+        assert !d.console.has_confirm && reach(d) == "Default Domain Policy*, Screen lock, Desk rules"
+        does(mut d, mut core, .Unlink(0))
+        assert d.console.confirm.title == "Unlink Desk rules?"
+        does(mut d, mut core, .Yes)
+        does(mut d, mut core, .Unlink(0))
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert reach(d) == "Default Domain Policy*" && d.console.linked.levels[0].links_raw.is_empty()
+    }
+}
+
+test "two people linking at once lose nothing, and odd lists are left alone" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = helpdesk(mut core)
+        let a = add_gpo(mut core, "11111111-0000-4000-8000-000000000001", "Alpha")?
+        let b = add_gpo(mut core, "11111111-0000-4000-8000-000000000002", "Beta")?
+        let people = "OU=People,$DOMAIN"
+        for x in [a.clone(), b.clone()] {
+            policies_of(mut one, mut core, people)
+            does(mut one, mut core, .LinkPolicy)
+            does(mut one, mut core, .Choose(x.clone()))
+            does(mut one, mut core, .Submit)
+        }
+        let two = admin_desk(mut core)
+        policies_of(mut two, mut core, people)
+        does(mut one, mut core, .EnforceLink(0))
+        does(mut two, mut core, .MoveLink { at: 0, up: true })
+        let .Some(n) = two.console.notice else { assert false; return }
+        assert n.bad && n.text.contains("changed by someone else")
+        // The list on screen is the new one, and the move now works.
+        assert reach(two) == "Beta*, Alpha, Default Domain Policy"
+
+        // A value that could not be written back as it is.
+        core.dit.begin()
+        let id = core.dit.resolve(people)?
+        core.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "gPLink", values: [dir.text_bytes("[LDAP://$a;0]odd")] }], dir.How { is_private: true })?
+        let _ = core.dit.commit()
+        does(mut one, mut core, .Refresh)
+        assert !one.console.may_link() && reach(one).starts_with("Alpha")
+        does(mut one, mut core, .Unlink(0))
+        assert !one.console.has_confirm
+
+        // Somebody with few rights sees the order and cannot change it. A late answer does no harm.
+        let tom = open_desk(mut core, "tom.okafor@corp.example.test", OTHER_PW)
+        policies_of(mut tom, mut core, DOMAIN)
+        assert reach(tom) == "Default Domain Policy" && !tom.console.may_link() && !tom.console.may_block()
+        does(mut tom, mut core, .OpenDn(people.clone()))
+        tom.console.apply(.Turn(.Policies))
+        does(mut tom, mut core, .CloseObject)
+        assert tom.console.phase == .Ready
+    }
+}
+
+test "a link form keeps up with what others do" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = helpdesk(mut core)
+        let a = add_gpo(mut core, "11111111-0000-4000-8000-000000000001", "Alpha")?
+        let b = add_gpo(mut core, "11111111-0000-4000-8000-000000000002", "Beta")?
+        let people = "OU=People,$DOMAIN"
+        let two = admin_desk(mut core)
+        policies_of(mut one, mut core, people)
+        policies_of(mut two, mut core, people)
+        does(mut one, mut core, .LinkPolicy)
+        does(mut one, mut core, .Choose(a.clone()))
+        does(mut one, mut core, .Choose(b.clone()))
+        does(mut two, mut core, .LinkPolicy)
+        does(mut two, mut core, .Choose(a.clone()))
+        does(mut two, mut core, .Submit)
+        expect_quiet(two)
+        // The first try is refused and reads the list again. The second links only what is new.
+        does(mut one, mut core, .Submit)
+        assert one.console.has_sheet && one.console.sheet.problem.contains("somebody else may have given it one meanwhile")
+        does(mut one, mut core, .Submit)
+        expect_quiet(one)
+        assert reach(one) == "Alpha, Beta, Default Domain Policy"
+        // A switched-off link that is enforced counts nowhere yet, and the console says so.
+        does(mut one, mut core, .SwitchLink(0))
+        does(mut one, mut core, .Yes)
+        does(mut one, mut core, .EnforceLink(0))
+        if one.console.notice is .Some(n) { assert n.text.contains("once its link is switched on") }
+        assert reach(one) == "Alpha, Default Domain Policy"
+        // A policy that also comes another way is not said to go.
+        policies_of(mut two, mut core, DOMAIN)
+        does(mut two, mut core, .LinkPolicy)
+        does(mut two, mut core, .Choose(a.clone()))
+        does(mut two, mut core, .Submit)
+        policies_of(mut one, mut core, people)
+        does(mut one, mut core, .Refresh)
+        does(mut one, mut core, .BlockAbove)
+        assert one.console.confirm.lines[0].contains("Default Domain Policy") && !one.console.confirm.lines[0].contains("Alpha")
+        does(mut one, mut core, .No)
+        // The unit goes while somebody chooses a policy for it.
+        does(mut one, mut core, .OpenFolder(DOMAIN))
+        new_ou(mut one, mut core, "Short lived")
+        policies_of(mut one, mut core, "OU=Short lived,$DOMAIN")
+        does(mut one, mut core, .LinkPolicy)
+        assert one.console.has_sheet
+        core.dit.begin()
+        core.dit.delete(dir.Viewer.system(), core.dit.resolve("OU=Short lived,$DOMAIN")?, dir.How {})?
+        let _ = core.dit.commit()
+        does(mut one, mut core, .Refresh)
+        assert !one.console.has_open && !one.console.has_sheet
+        does(mut one, mut core, .Type { which: .Picker, text: "x" })
+        assert one.console.phase == .Ready
+    }
+}
+
 test "the identifiers in the console are the schema's" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("share/schema/attributes.tsv")? 

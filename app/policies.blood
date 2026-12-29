@@ -2,35 +2,10 @@
 /// when its object appears.
 namespace bloodwood
 
-pub const GPO_LINK_DISABLED: i64 = 1
-pub const GPO_LINK_ENFORCED: i64 = 2
-
-/// One entry of gPLink: a policy's name and its link options.
-pub struct GpoLink {
-    pub dn: str
-    pub options: i64
-}
-
-/// Read `[LDAP://cn={...},...;0][LDAP://...;2]`. The last entry has the highest precedence.
-pub fn read_links(text: str) -> Vec<GpoLink> {
-    let out: Vec<GpoLink> = []
-    for part in text.split("]") {
-        let p = part.trim()
-        if !p.starts_with("[") { continue }
-        let inner: str = p[1..].clone()
-        let cut = inner.find(";") ?? inner.len()
-        let path: str = inner[..cut].clone()
-        let options: i64 = if cut < inner.len() { dir.parse_i64(dir.text_bytes(inner[cut + 1..].clone())) ?? 0 } else { 0 }
-        if dir.fold(path).starts_with("ldap://") { path = path[7..].clone() }
-        out.push(GpoLink { dn: path, options })
-    }
-    out
-}
-
-pub fn write_links(list: Vec<GpoLink>) -> str {
-    let out: str = ""
-    for l in list { out.push("[LDAP://${l.dn};${l.options}]") }
-    out
+/// Where in the stored list the link with this order goes. Order 1 wins and is stored last.
+priv fn place_of(order: i64, others: u64) -> u64 {
+    if order > others.to_i64() { return 0 }
+    others - (order - 1).to_u64()
 }
 
 pub fn Client.group_policies(mut c: Client, base: str, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Random } fails { Failure } {
@@ -45,8 +20,13 @@ pub fn Client.group_policies(mut c: Client, base: str, verb: str, a: Args) needs
         "links" => {
             for r in c.find(base, 2, .Present("gPLink"), ["gPLink", "gPOptions"], [])? {
                 say("${r.dn}${if r.int("gPOptions") & 1 != 0 { "  (blocks inheritance)" } else { "" }}")
-                for l in read_links(r.text("gPLink")) {
-                    say("  ${l.dn}${if l.options & GPO_LINK_ENFORCED != 0 { "  enforced" } else { "" }}${if l.options & GPO_LINK_DISABLED != 0 { "  disabled" } else { "" }}")
+                // The winner first, with the number that Microsoft's tools show.
+                if !dir.links_understood(r.text("gPLink")) { say("  This list holds something that cannot be read, so it may not be whole:") }
+                let list = dir.read_policy_links(r.text("gPLink"))
+                list.reverse()
+                for i in 0u64..list.len() {
+                    let l = list[i]
+                    say("  ${i + 1}  ${l.dn}${if l.enforced() { "  enforced" } else { "" }}${if l.disabled() { "  disabled" } else { "" }}")
                 }
             }
         }
@@ -71,13 +51,35 @@ pub fn Client.group_policies(mut c: Client, base: str, verb: str, a: Args) needs
             let target = a.word(3, "the name of a domain, OU or site")?
             let r = c.find(target, 0, .Present("objectClass"), ["gPLink"], [])?
             if r.is_empty() { fail failure("There is no '$target'") }
-            let list: Vec<GpoLink> = []
-            for l in read_links(r[0].text("gPLink")) { if dir.fold(l.dn) != dir.fold(id) { list.push(l.clone()) } }
+            let raw = r[0].text("gPLink")
+            if !dir.links_understood(raw) { fail failure("The list of links on '$target' holds something that this program cannot read, so it does not change it") }
+            let list: Vec<dir.GpoLink> = []
+            let before: Option<(u64, i64)> = .None
+            for l in dir.read_policy_links(raw) { if dir.fold(l.dn) != dir.fold(id) { list.push(l.clone()) } else { before = .Some((list.len(), l.options)) } }
             if verb == "link" {
                 if c.find(id, 0, .Present("cn"), ["cn"], [])?.is_empty() { fail failure("There is no such policy") }
-                list.push(GpoLink { dn: id, options: if a.option("enforced").is_some() { GPO_LINK_ENFORCED } else { 0 } })
-            }
-            c.call(.Modify { dn: target, mods: [dir.Mod { kind: .Replace, attr: "gPLink", values: if list.is_empty() { [] } else { [dir.text_bytes(write_links(list))] } }] }, [])?
+                // A new link loses against the ones that are there, as in Microsoft's tools. One that is
+                // there stays where it is.
+                let at: u64 = if before is .Some(b) { b.0 } else { 0 }
+                if a.option("order") is .Some(o) {
+                    let n = dir.parse_i64(dir.text_bytes(o)) ?? 0
+                    if n < 1 { fail failure("--order takes a number from 1, which wins") }
+                    at = place_of(n, list.len())
+                }
+                // Only what is asked for changes. The rest of a link that is there stays.
+                let options: i64 = if before is .Some(b) { b.1 } else { 0 }
+                if a.option("enforced").is_some() { options = options | dir.GPO_LINK_ENFORCED }
+                if a.option("not-enforced").is_some() { options = options & ~dir.GPO_LINK_ENFORCED }
+                if a.option("off").is_some() { options = options | dir.GPO_LINK_DISABLED }
+                if a.option("on").is_some() { options = options & ~dir.GPO_LINK_DISABLED }
+                let _ = try list.insert(at, dir.GpoLink { dn: id, options })
+            } else if before.is_none() { fail failure("That policy is not linked there") }
+            // Taking out what was read makes this fail when somebody else has changed it meanwhile.
+            let next = dir.write_policy_links(list)
+            let mods: Vec<dir.Mod> = []
+            if !raw.is_empty() { mods.push(dir.Mod { kind: .Delete, attr: "gPLink", values: [dir.text_bytes(raw)] }) }
+            if !next.is_empty() { mods.push(dir.put("gPLink", next)) }
+            c.call(.Modify { dn: target, mods }, [])?
             say("Done")
         }
         "block" => {
@@ -131,11 +133,9 @@ pub fn Client.take_roles(mut c: Client, a: Args) needs { std.sys.Net, std.sys.St
     }
 }
 
-test "policy links survive reading and writing" {
-    let text = "[LDAP://CN={A},CN=Policies;0][ldap://cn={B},CN=Policies;2]"
-    let l = read_links(text)
-    assert l.len() == 2 && l[1].options == GPO_LINK_ENFORCED && l[0].dn == "CN={A},CN=Policies"
-    assert read_links(write_links(l)).len() == 2 && read_links("").is_empty()
+test "a link's order is counted from the end of the stored list" {
+    // Three others: order 1 goes last, order 4 and beyond first.
+    assert place_of(1, 3) == 3 && place_of(2, 3) == 2 && place_of(4, 3) == 0 && place_of(99, 3) == 0 && place_of(1, 0) == 0
 }
 
 test "settings files read back what the template says" {

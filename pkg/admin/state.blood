@@ -67,7 +67,7 @@ pub struct Membership {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy }
+pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy, LinkPolicy }
 
 /// A form at the side of the window. One of these is open at a time.
 pub struct Sheet {
@@ -202,6 +202,8 @@ pub struct Console {
     pub has_open: bool = false
     pub open: Inspector = .{}
     pub access: Access
+    /// The policy links of the open folder.
+    pub linked: Policies = .{}
     pub has_sheet: bool = false
     pub sheet: Sheet = .{}
     pub has_confirm: bool = false
@@ -236,6 +238,7 @@ pub struct Console {
     priv policies_waiting: u64 = 0
     priv policies_seen_next: bool = false
     priv rules_gen: u64 = 0
+    priv links_gen: u64 = 0
     priv policies_next: Vec<Rules> = []
     priv token_gen: u64 = 0
     priv count_gen: u64 = 0
@@ -453,6 +456,10 @@ pub fn Console.close_object(mut c: Console) {
     // Answers about it may still arrive. They are about nothing now.
     c.gen += 1
     c.access_gen = c.gen
+    c.linked = Policies {}
+    c.links_gen = c.gen
+    // A form that chooses from that list has nothing left to choose from.
+    if c.has_sheet && c.sheet.kind == .LinkPolicy { c.drop_sheet() }
 }
 
 pub fn Console.show_sheet(mut c: Console, move s: Sheet) {

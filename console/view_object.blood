@@ -393,7 +393,7 @@ pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         for i in 0u64..pages.len() {
             let p = pages[i]
             // Six pages fit only when they stand closer together.
-            chip(mut v, p.label(), p.label(), o.page == p, l, .Turn(p), if pages.len() > 5 { 6.5 } else { 9.0 })
+            chip(mut v, p.label(), p.label(), o.page == p, l, .Turn(p), if pages.len() > 5 || o.kind == .Domain { 6.5 } else { 9.0 })
         }
     }
     rule(mut v, "under-pages", l)
@@ -401,6 +401,7 @@ pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         match o.page {
             .General => general_page(mut v, c, l)
             .Passwords => passwords_page(mut v, c, l)
+            .Policies => policies_page(mut v, c, l)
             .Account => account_page(mut v, c, l)
             .Organisation => fields_of(mut v, o, .Organisation, l)
             .MemberOf => member_of_page(mut v, c, l)

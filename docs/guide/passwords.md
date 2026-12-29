@@ -34,7 +34,8 @@ That box names the policy, says why it is this one and why not another that reac
 asks for. The form that resets a password names the policy that counts for that person too, and says so if
 your account may not see it.
 
-To change the rules for everybody else, open **The domain's own** in the same list.
+To change the rules for everybody else, open **The domain's own** in the same list. It is also the
+**Passwords** page of **Domain properties**.
 
 | In Microsoft's tools | Here |
 |---|---|

@@ -22,12 +22,13 @@ pub enum Editor {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Page { General, Passwords, Account, Organisation, MemberOf, Members, Access, Attributes }
+pub enum Page { General, Passwords, Policies, Account, Organisation, MemberOf, Members, Access, Attributes }
 
 pub fn Page.label(p: Page) -> str {
     match p {
         .General => "General"
         .Passwords => "Passwords"
+        .Policies => "Group Policy"
         .Account => "Account"
         .Organisation => "Organisation"
         .MemberOf => "Member of"
@@ -259,7 +260,8 @@ pub fn pages_for(kind: Kind) -> Vec<Page> {
         .Computer => [.General, .Account, .Organisation, .MemberOf, .Access, .Attributes]
         .Group => [.General, .Members, .MemberOf, .Access, .Attributes]
         .Contact => [.General, .Organisation, .MemberOf, .Access, .Attributes]
-        .Domain => [.General, .Passwords, .Access, .Attributes]
+        .Domain => [.General, .Passwords, .Policies, .Access, .Attributes]
+        .Ou => [.General, .Policies, .Access, .Attributes]
         .Policy => [.Passwords, .Access, .Attributes]
         _ => [.General, .Access, .Attributes]
     }

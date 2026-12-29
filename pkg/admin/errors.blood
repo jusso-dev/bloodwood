@@ -31,7 +31,10 @@ pub fn sign_in_failure(code: u32, text: str) -> str {
 pub fn refusal(what: str, code: u32, text: str) -> str {
     let why: str = match code {
         16 | 20 | 122 => "it was changed by someone else at the same time"
-        19 => if text.contains("password") { "the password was not accepted" } else { "a value is not allowed" }
+        19 => if text.contains("password") { "the password was not accepted" }
+            // What was empty when it was read may have been filled in since (ERROR_DS_SINGLE_VALUE_CONSTRAINT).
+            else if text.contains("00002081") || text.contains("takes one value") { "it takes one value only, and somebody else may have given it one meanwhile" }
+            else { "a value is not allowed" }
         21 => "a value has the wrong form"
         32 => "it no longer exists. Someone may have moved or deleted it"
         50 => "your account does not have the right to do this"

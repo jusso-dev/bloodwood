@@ -29,6 +29,8 @@ priv fn Console.take(mut c: Console, d: Done) {
             }
         }
         .Policies { gen } => if gen == c.policies_gen { c.policies_came(d) }
+        .Links { gen, at } => if gen == c.links_gen { c.links_came(d, at) }
+        .LinkNames { gen } => if gen == c.links_gen { c.link_names_came(d) }
         .ResetRules { gen } => if gen == c.rules_gen { c.rules_came(d) }
         .Access { gen, at } => if gen == c.access_gen { c.access_came(d, at) }
         .AccessNames { gen } => if gen == c.access_gen { c.names_came(d) }
@@ -211,6 +213,7 @@ priv fn Console.opened_object(mut c: Console, d: Done) {
     }
     if c.has_open && c.open.loaded && !gone {
         if c.open.page == .Access { c.load_access() } else { c.access.loaded = false }
+        if c.open.page == .Policies { c.load_links() } else { c.linked.loaded = false }
     }
     if reload_groups { c.load_groups() }
     if reload_members { c.load_members() }
@@ -364,8 +367,9 @@ priv fn Console.finish(mut c: Console) {
     if form_stays {
         // Someone else changed the permissions: read them again, so that the next try starts from those.
         if c.has_sheet && c.sheet.kind == .Delegate { c.load_access() }
+        if c.has_sheet && c.sheet.kind == .LinkPolicy { c.load_links() }
         // Read it again, so that the form can say what the other value is.
-        if c.has_sheet && c.sheet.kind == .EditAttribute && (job.last_code == 16 || job.last_code == 20) {
+        if c.has_sheet && c.sheet.kind == .EditAttribute && (job.last_code == 16 || job.last_code == 19 || job.last_code == 20) {
             let dn = c.open.dn.clone()
             c.load_object(dn)
         }

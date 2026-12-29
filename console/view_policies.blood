@@ -1,0 +1,88 @@
+/// Group Policy on the domain or a unit: what is linked here, and what reaches it, in order.
+namespace console
+
+priv fn link_card(mut v: ui.View<admin.Msg>, at: u64, place: u64, of: u64, link: dir.GpoLink, p: admin.Policies, editable: bool, l: Look) {
+    let card = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 8.0 })
+    v.col_ix(at, ui.Box { gap: 4.0, pad: ui.Insets.xy(12.0, 8.0), style: card }) { mut v =>
+        let name = fit(mut v, "$place.  ${p.name(link.dn)}", INNER - 26.0, 13.0, ui.FACE_SEMIBOLD)
+        strong(mut v, "name", name, if link.disabled() { l.muted } else { l.text }, 13.0)
+        let notes: Vec<str> = []
+        if link.disabled() { notes.push("The link is switched off") }
+        else if link.enforced() { notes.push("Enforced: nothing below overrules it or keeps it out") }
+        if !p.note(link.dn).is_empty() { notes.push(p.note(link.dn)) }
+        if !notes.is_empty() { prose(mut v, "note", "${std.text.join(notes, ". ")}.", if link.disabled() { l.warn } else { l.muted }, INNER - 26.0) }
+        if editable {
+            v.row("do", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                if place > 1 { button(mut v, "up", "Up", .Quiet, l, .MoveLink { at, up: true }) }
+                if place < of { button(mut v, "down", "Down", .Quiet, l, .MoveLink { at, up: false }) }
+                button(mut v, "enforce", if link.enforced() { "Stop enforcing" } else { "Enforce" }, .Quiet, l, .EnforceLink(at))
+                button(mut v, "switch", if link.disabled() { "Switch on" } else { "Switch off" }, .Quiet, l, .SwitchLink(at))
+                gap(mut v, "far")
+                button(mut v, "unlink", "Unlink", .Quiet, l, .Unlink(at))
+            }
+        }
+    }
+}
+
+priv fn arrival_line(mut v: ui.View<admin.Msg>, at: u64, lead: str, a: dir.Arrival, p: admin.Policies, here: str, l: Look) {
+    v.row_ix(at, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.col("place", ui.Box { w: .Fixed { pt: 22.0 } }) { mut v => say(mut v, "n", lead, l.muted, 12.5) }
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            let name = fit(mut v, p.name(a.policy), INNER - 34.0, 13.0)
+            say(mut v, "name", name, if a.stopped_by.is_empty() { l.text } else { l.muted }, 13.0)
+            let from: str = if admin.same_dn(a.from, here) { "linked here" } else { "from ${admin.path_of(a.from)}" }
+            let note = p.note(a.policy)
+            let more: str = if !a.stopped_by.is_empty() { ", kept out by ${if admin.same_dn(a.stopped_by, here) { "this folder" } else { admin.shown(admin.rdn_value(a.stopped_by)) }}" } else if a.enforced { ", enforced" } else { "" }
+            let line = fit(mut v, "$from$more${if note.is_empty() { "" } else { ". $note" }}", INNER - 34.0, 11.5)
+            say(mut v, "from", line, l.muted, 11.5)
+        }
+    }
+}
+
+pub fn policies_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let p = c.linked
+    if !p.loaded || !admin.same_dn(p.dn, c.open.dn) {
+        say(mut v, "loading", "Reading the policy links…", l.muted, 12.5)
+        return
+    }
+    if !p.problem.is_empty() {
+        prose(mut v, "problem", p.problem, l.muted, INNER)
+        return
+    }
+    let own = p.levels[0]
+    let links = own.links()
+    let editable = c.may_link()
+    v.row("head", row_box()) { mut v =>
+        strong(mut v, "h", "Linked here", l.text, 13.0)
+        gap(mut v, "far")
+        if editable { button(mut v, "link", "Link a policy…", .Main, l, .LinkPolicy) }
+    }
+    if links.is_empty() { say(mut v, "none", "No policy is linked here.", l.muted, 12.0) }
+    else if links.len() > 1 { say(mut v, "how", "The first one wins over the ones under it.", l.muted, 12.0) }
+    if !dir.links_understood(own.links_raw) { prose(mut v, "odd", "The list holds something that this console cannot read, so it does not offer to change it.", l.warn, INNER) }
+    v.col("links", ui.Box { gap: 8.0 }) { mut v =>
+        let i = links.len()
+        while i > 0 {
+            i -= 1
+            link_card(mut v, i, links.len() - i, links.len(), links[i], p, editable, l)
+        }
+    }
+    if c.open.kind != .Domain {
+        if c.may_block() { tick(mut v, "block", "Keep out policies from the folders above", own.blocks(), l, .BlockAbove) }
+        else if own.blocks() { say(mut v, "blocked", "Policies from the folders above are kept out.", l.muted, 12.0) }
+    }
+    rule(mut v, "between", l)
+    let all = p.arrivals()
+    strong(mut v, "reach", "What reaches this folder, the winner first", l.text, 13.0)
+    if all.is_empty() { say(mut v, "nothing", "Nothing.", l.muted, 12.0) }
+    v.col("arrivals", ui.Box { gap: 7.0 }) { mut v =>
+        let n: u64 = 0
+        for i in 0u64..all.len() {
+            let a = all[i]
+            if a.stopped_by.is_empty() { n += 1 }
+            arrival_line(mut v, i, if a.stopped_by.is_empty() { "$n." } else { "✗" }, a, p, p.dn, l)
+        }
+    }
+    if !p.whole() { prose(mut v, "unread", "Not every folder on the way could be read, so policies may be missing from this list.", l.warn, INNER) }
+    prose(mut v, "site", "Policies linked to a site come before the domain's, so they lose against these unless they are enforced. This console does not show them. Each policy also only counts for those who may read and apply it. Links that your account may not read are not shown.", l.faint, INNER)
+}

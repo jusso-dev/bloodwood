@@ -1,0 +1,98 @@
+/// Links from a domain, a unit or a site to Group Policy objects (MS-GPOL section 2.2.2), and what
+/// follows from them.
+namespace dir
+
+pub const GPO_LINK_DISABLED: i64 = 1
+pub const GPO_LINK_ENFORCED: i64 = 2
+/// The bit of `gPOptions` that keeps out what is linked above.
+pub const GPO_BLOCKS: i64 = 1
+
+/// One entry of `gPLink`: a policy's name and its options.
+@derive(Eq)
+pub struct GpoLink {
+    pub dn: str
+    pub options: i64
+}
+
+pub fn GpoLink.enforced(l: GpoLink) -> bool { l.options & GPO_LINK_ENFORCED != 0 }
+pub fn GpoLink.disabled(l: GpoLink) -> bool { l.options & GPO_LINK_DISABLED != 0 }
+
+/// Read `[LDAP://cn={...},...;0][LDAP://...;2]`, as it is stored: the last entry wins over the ones
+/// before it. Tools call it "link order 1".
+pub fn read_policy_links(text: str) -> Vec<GpoLink> {
+    let out: Vec<GpoLink> = []
+    for part in text.split("]") {
+        let p = part.trim()
+        if !p.starts_with("[") { continue }
+        let inner: str = p[1..].clone()
+        let cut = inner.find(";") ?? inner.len()
+        let path: str = inner[..cut].clone()
+        let options: i64 = if cut < inner.len() { parse_i64(text_bytes(inner[cut + 1..].clone())) ?? 0 } else { 0 }
+        if fold(path).starts_with("ldap://") { path = path[7..].clone() }
+        out.push(GpoLink { dn: path, options })
+    }
+    out
+}
+
+pub fn write_policy_links(list: Vec<GpoLink>) -> str {
+    let out: str = ""
+    for l in list { out.push("[LDAP://${l.dn};${l.options}]") }
+    out
+}
+
+/// Whether reading and writing a value again loses nothing that somebody else put there.
+pub fn links_understood(text: str) -> bool {
+    if text.trim().is_empty() { return true }
+    fold(write_policy_links(read_policy_links(text))) == fold(text.trim())
+}
+
+/// A folder's links, for working out what reaches it.
+pub struct Linked {
+    pub dn: str
+    pub links: Vec<GpoLink>
+    pub blocks: bool
+}
+
+/// One policy on its way to a folder.
+pub struct Arrival {
+    pub policy: str
+    /// Where it is linked.
+    pub from: str
+    pub enforced: bool
+    /// The folder that keeps it out. Empty when it arrives.
+    pub stopped_by: str = ""
+}
+
+/// Which policies reach the first of these folders, the winner first, and then the ones that are
+/// kept out. `folders` goes from the folder itself up to the domain.
+///
+/// The nearest folder wins, and in one folder the last link. Enforced links win over all others and
+/// cannot be kept out, and among them the highest folder wins.
+pub fn arrivals(folders: Vec<Linked>) -> Vec<Arrival> {
+    let forced: Vec<Arrival> = []
+    let plain: Vec<Arrival> = []
+    let stopped: Vec<Arrival> = []
+    let blocker: str = ""
+    for f in folders {
+        let here: Vec<Arrival> = []
+        let i = f.links.len()
+        while i > 0 {
+            i -= 1
+            let l = f.links[i]
+            if l.disabled() { continue }
+            let a = Arrival { policy: l.dn.clone(), from: f.dn.clone(), enforced: l.enforced() }
+            if a.enforced { here.push(a) }
+            else if blocker.is_empty() { plain.push(a) }
+            else {
+                a.stopped_by = blocker.clone()
+                stopped.push(a)
+            }
+        }
+        here.append_move(forced)
+        forced = here
+        if f.blocks && blocker.is_empty() { blocker = f.dn.clone() }
+    }
+    forced.append_move(plain)
+    forced.append_move(stopped)
+    forced
+}

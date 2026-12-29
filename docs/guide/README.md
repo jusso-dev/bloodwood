@@ -27,7 +27,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 | Active Directory Administrative Center, password settings | The console's [Password policies](passwords.md#in-the-console), or `bloodwood pso` |
 | Active Directory Sites and Services | `bloodwood site`, `subnet` and `repl` |
 | Active Directory Domains and Trusts | `bloodwood trust` |
-| Group Policy Management | `bloodwood gpo` for links. Microsoft's console or `samba-tool gpo` for what is in a policy |
+| Group Policy Management | The console's [Group Policy page](group-policy.md#links-in-the-console) or `bloodwood gpo` for links. Microsoft's console or `samba-tool gpo` for what is in a policy |
 | DNS Manager | `bloodwood dns` |
 | ADSI Edit | The console's Attributes page, or `bloodwood set` and `search` |
 | `ntdsutil`, `netdom query fsmo` | `bloodwood roles` |

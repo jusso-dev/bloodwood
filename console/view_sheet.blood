@@ -234,6 +234,10 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 say(mut v, "tip", "Only people and global groups count.", l.muted, 11.5)
                 picker(mut v, s, "Search groups and people", l)
             }
+            .LinkPolicy => {
+                prose(mut v, "about", "It counts for ${admin.path_of(c.open.dn)} and every folder below. It comes in under the policies that are linked there already, which win over it. Move it up if it should win.", l.muted, INNER)
+                picker(mut v, s, "Search policies", l)
+            }
             .ApplyPolicy => {
                 say(mut v, "tip", "Only people and global groups count.", l.muted, 11.5)
                 picker(mut v, s, "Search groups and people", l)
@@ -259,6 +263,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                     .NewGroup => "Create group"
                     .NewOu | .NewPolicy => "Create"
                     .ApplyPolicy => "Set it on them"
+                    .LinkPolicy => "Link"
                     .Reset => "Reset password"
                     .Rename => "Rename"
                     .Move => "Move"

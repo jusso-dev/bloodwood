@@ -382,7 +382,7 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .AddMembers | .AddToGroup => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .PickPerson | .CheckAccess => ""
         .NewPolicy => if s.name.trim().is_empty() { "Type the policy's name." } else { "" }
-        .ApplyPolicy => if s.chosen.is_empty() { "Choose at least one." } else { "" }
+        .ApplyPolicy | .LinkPolicy => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .Delegate => if s.chosen.is_empty() { "Choose who gets it." } else if s.jobs.is_empty() { "Tick at least one job." } else { "" }
         .EditAttribute => if kept(s.values) == s.held { "Nothing is different." } else { "" }
     }
@@ -484,6 +484,16 @@ pub fn Console.submit(mut c: Console) {
                         ok = false
                     }
                 }
+                .LinkPolicy => match c.link_step() {
+                    .Ok(step) => {
+                        steps.push(step.clone())
+                        done = "Linked ${several(c.sheet.chosen, "policies")} to ${shown(c.open.entry.name())}"
+                    }
+                    .Err(why) => {
+                        c.sheet.problem = why.clone()
+                        ok = false
+                    }
+                }
                 .ApplyPolicy => {
                     let p = c.sheet.targets[0].clone()
                     for r in c.sheet.chosen { steps.push(apply_policy(p.dn, p.name, r.dn, r.name)) }
@@ -522,7 +532,7 @@ pub fn Console.submit(mut c: Console) {
 pub fn holds_typing(s: Sheet) -> bool {
     match s.kind {
         .NewUser | .NewGroup | .NewOu => !s.name.is_empty() || !s.first.is_empty() || !s.last.is_empty() || !s.description.is_empty()
-        .AddMembers | .AddToGroup | .ApplyPolicy => !s.chosen.is_empty()
+        .AddMembers | .AddToGroup | .ApplyPolicy | .LinkPolicy => !s.chosen.is_empty()
         .NewPolicy => !s.name.is_empty() || !s.chosen.is_empty()
         .Delegate => !s.chosen.is_empty() || !s.jobs.is_empty()
         _ => false

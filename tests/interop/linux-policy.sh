@@ -51,6 +51,21 @@ as administrator "$PASSWORD"
 check "the machine joins" bash -c "net ads join -U 'administrator%$PASSWORD' $K"
 check "a member applies the policy with samba-gpupdate" bash -c "printf 'apply group policies = yes\n' >> /etc/samba/smb.conf; kinit -k 'CLIENT1\$' && timeout 90 samba-gpupdate --force --target=Computer -P -d1; grep -q 'Snowgum says hello' /etc/motd"
 
+# Two policies in one place that contradict each other. The stored list says which wins, and what
+# Bloodwood takes for the winner has to be what a member does.
+stored() { ldapsearch -N -Q -LLL -o ldif-wrap=no -Y GSSAPI -H ldap://$S -b DC=corp,DC=example,DC=test -s base gPLink | sed -n 's/^gPLink: //p'; }
+swap_links() { printf 'dn: DC=corp,DC=example,DC=test\nchangetype: modify\nreplace: gPLink\ngPLink: %s\n' "$1" | ldapmodify -N -Q -Y GSSAPI -H ldap://$S > /dev/null; }
+applied() { kinit -k 'CLIENT1$' && timeout 90 samba-gpupdate --force --target=Computer -P -d1; cat /etc/motd; }
+export -f stored swap_links applied
+as administrator "$PASSWORD"
+gpo create 'Rival rules' > /tmp/c2; RIVAL=$(grep -o '{[0-9A-F-]*}' /tmp/c2 | head -1); export RIVAL
+gpo manage motd set "$RIVAL" 'Banksia says hello' > /dev/null
+check "a new link loses against the one that is there" bash -c "gpo setlink DC=corp,DC=example,DC=test \$RIVAL > /dev/null && stored | tee /tmp/links | grep -qi \"\$RIVAL.*\$ID\" && applied | has -q 'Snowgum says hello'"
+as administrator "$PASSWORD"
+check "the last link in the stored list wins" bash -c "P='CN=Policies,CN=System,DC=corp,DC=example,DC=test'; swap_links \"[LDAP://CN=\$ID,\$P;0][LDAP://CN=\$RIVAL,\$P;0]\" && applied | has -q 'Banksia says hello'"
+as administrator "$PASSWORD"
+gpo del "$RIVAL" > /dev/null
+
 # Security filtering: take Authenticated Users off the policy object and give ann full control.
 as administrator "$PASSWORD"
 DN="CN=$ID,CN=Policies,CN=System,DC=corp,DC=example,DC=test"; export DN

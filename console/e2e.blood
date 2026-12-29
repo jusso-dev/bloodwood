@@ -421,6 +421,42 @@ priv fn policies(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std
     click(mut d, pane().child("foot").child("buttons").child("cancel"))
 }
 
+/// The names of the policies that reach the open folder, in order.
+priv fn reaching(d: Day) -> str {
+    let out: Vec<str> = []
+    for a in d.c.linked.arrivals() { if a.stopped_by.is_empty() { out.push(d.c.linked.name(a.policy)) } }
+    std.text.join(out, ", ")
+}
+
+/// Link a policy to a unit, move it up, and keep out what comes from above.
+priv fn links(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    folder(mut d, "Servers")
+    click(mut d, body().child("center").child("head").child("props"))
+    click(mut d, pane().child("pages").child("Group Policy"))
+    expect(mut d, "the policies that reach a unit are listed", reaching(d) == "Security baseline, Default Domain Policy")
+    for name in ["Kiosk mode", "Office printers"] {
+        click(mut d, pane().child("page").child("head").child("link"))
+        type_text(mut d, name)
+        settle(mut d)
+        let dn: str = ""
+        for r in d.c.sheet.results { if r.name == name { dn = r.dn.clone() } }
+        d.c.apply(.Choose(dn))
+        settle(mut d)
+        click(mut d, submit_button())
+    }
+    expect(mut d, "a new link comes in under the one before it", reaching(d) == "Security baseline, Kiosk mode, Office printers, Default Domain Policy")
+    click(mut d, pane().child("page").child("links").index(0).child("do").child("up"))
+    expect(mut d, "a link is moved up", reaching(d) == "Security baseline, Office printers, Kiosk mode, Default Domain Policy")
+    click(mut d, pane().child("page").child("block").child("b"))
+    click(mut d, answer("yes"))
+    expect(mut d, "what is enforced comes in although the unit keeps the rest out", reaching(d) == "Security baseline, Office printers, Kiosk mode")
+    click(mut d, pane().child("page").child("links").index(0).child("do").child("unlink"))
+    click(mut d, answer("yes"))
+    expect(mut d, "a policy is unlinked", reaching(d) == "Security baseline, Office printers")
+}
+
 priv fn few_rights(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     sign_out(mut d)
     expect(mut d, "signing out forgets the directory", d.c.phase == .SignedOut && d.c.tree.len() == 0 && !d.c.has_open)
@@ -494,6 +530,7 @@ pub fn main() -> u8 {
             hostile(mut d)
             permissions(mut d)
             policies(mut d)
+            links(mut d)
             few_rights(mut d)
         }
         std.sys.Stdio.eprintln("${d.passed} passed, ${d.failed} failed")

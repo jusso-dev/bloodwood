@@ -131,6 +131,15 @@ $bin pso apply "Finance" "Finance" > /dev/null
 $bin pso add "Service desk" --precedence 30 --min-length 16 --max-age 90 > /dev/null
 $bin pso apply "Service desk" "Service desk" > /dev/null
 
+# A few policies, linked where a company of this size might have them. The server makes their files.
+gpo() { $bin gpo add "$1" | sed 's/^Created //'; }
+baseline=$(gpo "Security baseline"); printers=$(gpo "Office printers"); laptops=$(gpo "Laptop power settings"); $bin gpo add "Kiosk mode" > /dev/null
+$bin gpo link "$baseline" "$base" --enforced > /dev/null
+$bin gpo link "$printers" "OU=People,$base" > /dev/null
+$bin gpo link "$laptops" "OU=People,$base" > /dev/null
+drivers=$(gpo "Driver tablets")
+$bin gpo link "$drivers" "OU=Operations,OU=People,$base" > /dev/null
+
 # Groups and the rest go to their own folders.
 ldapi="ldapi://$(python3 -I -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$home/ldapi")"
 OL=${OPENLDAP_BIN:-/opt/homebrew/opt/openldap/bin}; [ -d "$OL" ] || OL=/usr/bin

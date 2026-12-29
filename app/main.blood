@@ -31,7 +31,8 @@ Administer a running server:
   subnet    list | add 10.1.0.0/16 SITE | delete SUBNET
   spn       list NAME | add NAME SPN | remove NAME SPN
   trash     list | restore GUID
-  gpo       list | links | add NAME | link ID DN [--enforced] | unlink ID DN
+  gpo       list | links | add NAME | unlink ID DN
+            link ID DN [--order N] [--enforced | --not-enforced] [--off | --on]
             block DN on|off | delete ID
   trust     list | delete DOMAIN | password DOMAIN
             add DOMAIN --netbios NAME --sid SID [--direction two-way|incoming|outgoing]

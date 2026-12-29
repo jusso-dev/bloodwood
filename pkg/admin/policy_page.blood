@@ -1,0 +1,262 @@
+/// The Group Policy page of the domain or a unit: what is linked there, and what reaches it from
+/// above, in the order in which it wins.
+namespace admin
+
+/// A policy as the directory lists it.
+pub struct GroupPolicy {
+    pub dn: str
+    pub name: str
+    /// 1 when its half for users is off, 2 for computers, 3 when it is off as a whole.
+    pub flags: i64 = 0
+}
+
+/// The open folder, or one above it.
+pub struct Level {
+    pub dn: str
+    /// `gPLink` and `gPOptions` as they were read, so that a change can say what it replaces.
+    pub links_raw: str = ""
+    pub options_raw: str = ""
+    /// Whether it could be read at all.
+    pub known: bool = false
+}
+
+pub fn Level.links(l: Level) -> Vec<dir.GpoLink> { dir.read_policy_links(l.links_raw) }
+pub fn Level.blocks(l: Level) -> bool { (dir.parse_i64(dir.text_bytes(l.options_raw)) ?? 0) & dir.GPO_BLOCKS != 0 }
+
+pub struct Policies {
+    pub dn: str = ""
+    pub loaded: bool = false
+    pub problem: str = ""
+    /// The open folder first, then each one above it.
+    pub levels: Vec<Level> = []
+    pub all: Vec<GroupPolicy> = []
+    pub waiting: u64 = 0
+}
+
+/// The name of a policy, or what stands in for one that is gone.
+pub fn Policies.name(p: Policies, dn: str) -> str {
+    for g in p.all { if same_dn(g.dn, dn) { return shown(g.name) } }
+    "A policy that no longer exists, or that you may not see"
+}
+
+/// What a policy does not do although it is linked.
+pub fn Policies.note(p: Policies, dn: str) -> str {
+    for g in p.all {
+        if !same_dn(g.dn, dn) { continue }
+        return match g.flags & 3 { 1 => "Its settings for users are off", 2 => "Its settings for computers are off", 3 => "It is switched off as a whole", _ => "" }
+    }
+    ""
+}
+
+/// What reaches the open folder, the winner first, and then what is kept out.
+pub fn Policies.arrivals(p: Policies) -> Vec<dir.Arrival> {
+    let list: Vec<dir.Linked> = []
+    for l in p.levels { list.push(dir.Linked { dn: l.dn.clone(), links: l.links(), blocks: l.blocks() }) }
+    dir.arrivals(list)
+}
+
+/// Whether every folder on the way up could be read and understood.
+pub fn Policies.whole(p: Policies) -> bool { !p.levels.any({ l => !l.known || !dir.links_understood(l.links_raw) }) }
+
+// Reading.
+
+pub fn Console.load_links(mut c: Console) {
+    if !c.has_open { return }
+    c.gen += 1
+    c.links_gen = c.gen
+    let gen = c.gen
+    let next = Policies { dn: c.open.dn.clone() }
+    let chain = chain_of(c.open.dn, c.domain_dn)
+    for dn in chain { next.levels.push(Level { dn: dn.clone() }) }
+    next.waiting = chain.len() + 1
+    c.linked = move next
+    for i in 0u64..chain.len() {
+        c.link.search(.Links { gen, at: i }, Search { base: chain[i].clone(), scope: BASE, filter: everything(), attrs: ["objectClass", "gPLink", "gPOptions"] })
+    }
+    c.link.search(.LinkNames { gen }, Search { base: "CN=Policies,CN=System,${c.domain_dn}", scope: ONE, filter: class_is("groupPolicyContainer"), attrs: ["displayName", "name", "flags"], paged: true })
+}
+
+pub fn Console.links_came(mut c: Console, d: Done, at: u64) {
+    if at < c.linked.levels.len() && d.entries.len() > 0 {
+        let e = d.entries[0]
+        c.linked.levels[at].known = true
+        c.linked.levels[at].links_raw = e.text("gPLink")
+        c.linked.levels[at].options_raw = e.text("gPOptions")
+    }
+    if d.code != 0 && at == 0 { c.linked.problem = refusal("read the policy links", d.code, d.text) }
+    c.links_done()
+}
+
+pub fn Console.link_names_came(mut c: Console, d: Done) {
+    for e in d.entries {
+        let name = e.text("displayName")
+        c.linked.all.push(GroupPolicy { dn: e.dn.clone(), name: if name.is_empty() { e.name() } else { name }, flags: e.int("flags") })
+    }
+    if !d.complete { return }
+    if d.code != 0 { c.linked.problem = refusal("read the policies", d.code, d.text) }
+    c.links_done()
+}
+
+priv fn Console.links_done(mut c: Console) {
+    c.linked.waiting -= 1
+    if c.linked.waiting > 0 { return }
+    c.linked.all.sort_by({ a, b =>
+        let x = folded(a.name)
+        let y = folded(b.name)
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    })
+    c.linked.loaded = true
+    // The form that chooses policies was waiting for this list, or shows an old one.
+    if c.has_sheet && c.sheet.kind == .LinkPolicy { c.offer_policies() }
+}
+
+priv fn Console.links_ready(c: Console) -> bool {
+    c.has_open && c.open.loaded && c.linked.loaded && c.linked.problem.is_empty() && same_dn(c.linked.dn, c.open.dn) && c.linked.levels.len() > 0
+}
+
+/// Whether this account may change the links, and the console understands all that is there.
+pub fn Console.may_link(c: Console) -> bool { c.links_ready() && c.may_edit("gPLink") && dir.links_understood(c.linked.levels[0].links_raw) }
+
+pub fn Console.may_block(c: Console) -> bool { c.links_ready() && c.may_edit("gPOptions") }
+
+// Changing. Every change removes the list that was read and adds the new one, so that a list which
+// somebody else changed meanwhile is not overwritten.
+
+priv fn Console.links_step(c: Console, next: Vec<dir.GpoLink>) -> Step {
+    let mods: Vec<dir.Mod> = []
+    swap(mut mods, "gPLink", c.linked.levels[0].links_raw, dir.write_policy_links(next))
+    Step { what: "change the policy links of ${shown(c.open.entry.name())}", op: .Modify { dn: c.open.dn.clone(), mods } }
+}
+
+/// Link the chosen policies. They come in under the ones that are there, as in Microsoft's tools.
+pub fn Console.link_step(c: Console) -> Result<Step, str> {
+    if !c.links_ready() { return .Err("The links are being read. Try again in a moment.") }
+    if !c.may_link() { return .Err("Your account may not change the links here, or they hold something that this console cannot read.") }
+    let here = c.linked.levels[0].links()
+    let next: Vec<dir.GpoLink> = []
+    // The first one chosen stands highest among the new ones.
+    let i = c.sheet.chosen.len()
+    while i > 0 {
+        i -= 1
+        let dn = c.sheet.chosen[i].dn.clone()
+        // Somebody else may have linked it since it was chosen.
+        if here.any({ l => same_dn(l.dn, dn) }) { continue }
+        next.push(dir.GpoLink { dn, options: 0 })
+    }
+    if next.is_empty() { return .Err("They are linked here already.") }
+    next.append_move(here)
+    .Ok(c.links_step(next))
+}
+
+pub fn Console.ask_link(mut c: Console) {
+    if !c.may_link() { return }
+    let s = Sheet.new(.LinkPolicy, "Link a policy to ${shown(c.open.entry.name())}")
+    s.targets = [row_of(c.open.entry)]
+    c.show_sheet(move s)
+    c.offer_policies()
+}
+
+/// The policies that are not linked here yet and hold what was typed.
+pub fn Console.offer_policies(mut c: Console) {
+    // While the list is read again the old one stays on screen.
+    if !c.links_ready() { return }
+    let want = folded(c.sheet.query.trim())
+    let here = c.linked.levels[0].links()
+    c.sheet.results.clear()
+    c.sheet.searching = false
+    for g in c.linked.all {
+        if here.any({ l => same_dn(l.dn, g.dn) }) || (!want.is_empty() && !folded(g.name).contains(want)) { continue }
+        c.sheet.results.push(Row { dn: g.dn.clone(), name: g.name.clone(), kind: .Other })
+    }
+}
+
+priv fn Console.change_links(mut c: Console, next: Vec<dir.GpoLink>, done: str) {
+    let step = c.links_step(next)
+    c.start(done, [move step], .Reload, "")
+}
+
+/// Move a link up, so that it wins over the one above it, or down. `at` counts as stored.
+pub fn Console.move_link(mut c: Console, at: u64, up: bool) {
+    if !c.may_link() { return }
+    let list = c.linked.levels[0].links()
+    if at >= list.len() || (up && at + 1 >= list.len()) || (!up && at == 0) { return }
+    let to = if up { at + 1 } else { at - 1 }
+    let one = list[at].clone()
+    list[at] = list[to].clone()
+    list[to] = one.clone()
+    c.change_links(list, "${c.linked.name(one.dn)} now comes ${if up { "earlier" } else { "later" }}")
+}
+
+pub fn Console.enforce_link(mut c: Console, at: u64) {
+    if !c.may_link() { return }
+    let list = c.linked.levels[0].links()
+    if at >= list.len() { return }
+    list[at].options = list[at].options ^ dir.GPO_LINK_ENFORCED
+    let name = c.linked.name(list[at].dn)
+    c.change_links(list, if list[at].enforced() && list[at].disabled() { "$name will be enforced once its link is switched on" } else if list[at].enforced() { "$name now counts whatever is set below" } else { "$name can be overruled below again" })
+}
+
+/// Switch a link off or on. Off takes settings away from whoever is below, so it asks.
+pub fn Console.switch_link(mut c: Console, at: u64) {
+    if !c.may_link() { return }
+    let list = c.linked.levels[0].links()
+    if at >= list.len() { return }
+    let on = list[at].disabled()
+    list[at].options = list[at].options ^ dir.GPO_LINK_DISABLED
+    let name = c.linked.name(list[at].dn)
+    if on {
+        c.change_links(list, "$name counts here again")
+        return
+    }
+    let step = c.links_step(list)
+    c.question(Confirm {
+        title: "Switch off the link to $name?", lines: ["It no longer counts for anybody in ${path_of(c.open.dn)} or below, unless it is linked in another place too.", "The policy itself stays as it is."],
+        verb: "Switch off", steps: [move step], done_text: "Switched off the link to $name",
+    })
+}
+
+pub fn Console.unlink(mut c: Console, at: u64) {
+    if !c.may_link() { return }
+    let list = c.linked.levels[0].links()
+    if at >= list.len() { return }
+    let name = c.linked.name(list[at].dn)
+    let _ = try list.remove(at)
+    let step = c.links_step(list)
+    c.question(Confirm {
+        title: "Unlink $name?", lines: ["It no longer counts for anybody in ${path_of(c.open.dn)} or below, unless it is linked in another place too.", "The policy itself is not deleted."],
+        verb: "Unlink", steps: [move step], done_text: "Unlinked $name",
+    })
+}
+
+/// Keep out what is linked above, or let it in again.
+pub fn Console.switch_block(mut c: Console) {
+    if !c.may_block() { return }
+    let l = c.linked.levels[0]
+    let raw = l.options_raw.clone()
+    let was = dir.parse_i64(dir.text_bytes(raw)) ?? 0
+    let mods: Vec<dir.Mod> = []
+    swap(mut mods, "gPOptions", raw, "${was ^ dir.GPO_BLOCKS}")
+    let name = shown(c.open.entry.name())
+    let step = Step { what: "change what $name takes from above", op: .Modify { dn: c.open.dn.clone(), mods } }
+    if l.blocks() {
+        c.start("$name takes policies from above again", [move step], .Reload, "")
+        return
+    }
+    // The same list worked out as it will be, so that a policy which also comes another way is not
+    // said to go.
+    let shut: Vec<dir.Linked> = []
+    for x in c.linked.levels { shut.push(dir.Linked { dn: x.dn.clone(), links: x.links(), blocks: x.blocks() || same_dn(x.dn, c.open.dn) }) }
+    let after = dir.arrivals(shut)
+    let goes: Vec<str> = []
+    let stays: Vec<str> = []
+    for a in c.linked.arrivals() {
+        if same_dn(a.from, c.open.dn) || !a.stopped_by.is_empty() { continue }
+        let name = c.linked.name(a.policy)
+        let still = after.any({ b => b.stopped_by.is_empty() && same_dn(b.policy, a.policy) })
+        if !still && !goes.contains(name) { goes.push(name) } else if a.enforced && !stays.contains(name) { stays.push(name) }
+    }
+    let lines: Vec<str> = [if goes.is_empty() { "Nothing that reaches it today is kept out by this." } else { "No longer counts here or below: ${std.text.join(goes, ", ")}." }]
+    if !stays.is_empty() { lines.push("Stays, because it is enforced: ${std.text.join(stays, ", ")}.") }
+    if !c.linked.whole() { lines.push("Your account may not see everything above, so more than this may go.") }
+    c.question(Confirm { title: "Keep policies from above out of $name?", lines, verb: "Keep them out", steps: [move step], done_text: "$name no longer takes policies from above" })
+}

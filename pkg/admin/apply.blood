@@ -5,7 +5,7 @@ namespace admin
 priv fn leaves(m: Msg) -> bool {
     match m {
         .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .OpenPolicy(_) | .SignOut | .CloseWindow => true
-        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy => true
+        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .Unlink(_) | .MoveLink { .. } | .EnforceLink(_) | .SwitchLink(_) | .BlockAbove => true
         _ => false
     }
 }
@@ -70,6 +70,12 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .NewPolicy => c.new_policy()
         .ApplyPolicy => c.ask_apply_policy()
         .LeavePolicy(dn) => c.leave_policy(dn)
+        .LinkPolicy => c.ask_link()
+        .Unlink(at) => c.unlink(at)
+        .MoveLink { at, up } => c.move_link(at, up)
+        .EnforceLink(at) => c.enforce_link(at)
+        .SwitchLink(at) => c.switch_link(at)
+        .BlockAbove => c.switch_block()
         .Search => c.run_search()
         .ClearSearch => {
             c.query = ""
@@ -201,6 +207,12 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .OpenPolicy(dn) => .OpenPolicy(dn.clone())
         .NewPolicy => .NewPolicy
         .ApplyPolicy => .ApplyPolicy
+        .LinkPolicy => .LinkPolicy
+        .Unlink(at) => .Unlink(at)
+        .MoveLink { at, up } => .MoveLink { at, up }
+        .EnforceLink(at) => .EnforceLink(at)
+        .SwitchLink(at) => .SwitchLink(at)
+        .BlockAbove => .BlockAbove
         _ => .Dismiss
     }
 }
@@ -460,6 +472,7 @@ priv fn Console.turn(mut c: Console, page: Page) {
         c.open.page = page
         want_groups = (page == .MemberOf || (page == .Account && c.open.kind == .User)) && !c.open.groups_loaded
         want_members = page == .Members && !c.open.members_loaded
+        if page == .Policies && !(c.linked.loaded && same_dn(c.linked.dn, c.open.dn)) { c.load_links() }
         if page == .Access && !(c.access.loaded && same_dn(c.access.dn, c.open.dn)) { c.load_access() }
     }
     if want_groups { c.load_groups() }

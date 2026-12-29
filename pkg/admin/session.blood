@@ -26,6 +26,8 @@ pub fn security_group() -> dir.Filter {
     .And([class("group"), .Extended { rule: dir.RULE_BIT_AND, attr: "groupType", value: dir.text_bytes("2147483648"), dn_attrs: false }])
 }
 
+pub fn class_is(name: str) -> dir.Filter { class(name) }
+
 priv fn class(name: str) -> dir.Filter { .Equal { attr: "objectClass", value: dir.text_bytes(name) } }
 
 pub fn everything() -> dir.Filter { .Present("objectClass") }
@@ -241,6 +243,11 @@ pub fn Console.load_members(mut c: Console) {
 pub fn Console.run_picker(mut c: Console) {
     c.picker_due = 0
     if !c.has_sheet { return }
+    if c.sheet.kind == .LinkPolicy {
+        // They are all here already.
+        c.offer_policies()
+        return
+    }
     let kinds: dir.Filter = match c.sheet.kind {
         .AddToGroup => class("group")
         .PickPerson => .Or([class("user"), class("contact")])

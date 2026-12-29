@@ -508,3 +508,35 @@ test "rules for passwords that contradict each other are refused, on the domain 
         let _ = d.commit()
     }
 }
+
+priv fn link(name: str, options: i64) -> GpoLink { GpoLink { dn: name.clone(), options } }
+
+/// The policies in order, with a mark on those that are kept out.
+priv fn who(list: Vec<Arrival>) -> str { std.text.join(list.map({ a => "${a.policy}${if a.stopped_by.is_empty() { "" } else { "!" }}" }), " ") }
+
+test "policies reach a folder in the published order" {
+    let near = Linked { dn: "OU=Sales,OU=People", links: [link("s1", 0), link("s2", 0), link("off", GPO_LINK_DISABLED | GPO_LINK_ENFORCED)], blocks: false }
+    let mid = Linked { dn: "OU=People", links: [link("p1", 0), link("pE", GPO_LINK_ENFORCED)], blocks: false }
+    let top = Linked { dn: "DC=x", links: [link("d1", 0), link("dE1", GPO_LINK_ENFORCED), link("dE2", GPO_LINK_ENFORCED)], blocks: false }
+    // Enforced ones first, from the top down. Then the nearest, the last stored before the others.
+    assert who(arrivals([near.clone(), mid.clone(), top.clone()])) == "dE2 dE1 pE s2 s1 p1 d1"
+    // Keeping out counts for what is above, not for the folder's own, and not for enforced ones.
+    let shut = mid.clone()
+    shut.blocks = true
+    let got = arrivals([near.clone(), shut, top.clone()])
+    assert who(got) == "dE2 dE1 pE s2 s1 p1 d1!" && got[6].stopped_by == "OU=People"
+    let own = near.clone()
+    own.blocks = true
+    assert who(arrivals([own, mid, top])) == "dE2 dE1 pE s2 s1 p1! d1!"
+    assert arrivals([]).is_empty()
+}
+
+test "policy links survive reading and writing" {
+    let text = "[LDAP://CN={A},CN=Policies;0][ldap://cn={B},CN=Policies;2]"
+    let l = read_policy_links(text)
+    assert l.len() == 2 && l[1].enforced() && l[0].dn == "CN={A},CN=Policies"
+    assert links_understood(text) && links_understood("") && links_understood(" ")
+    // What cannot be written back as it was is left to other tools.
+    for odd in ["[LDAP://CN=A;0", "junk[LDAP://CN=A;0]", "[LDAP://CN=A;x]", "[LDAP://CN=A]"] { assert !links_understood(odd) }
+    assert read_policy_links(write_policy_links(l)) == l && read_policy_links("").is_empty()
+}

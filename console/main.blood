@@ -94,7 +94,7 @@ pub fn first_box(c: admin.Console) -> Option<ui.Id> {
         .Move => .None
         .EditAttribute | .Delegate => .None
         .CheckAccess => .Some(form.child("find").child("in"))
-        .ApplyPolicy => .Some(form.child("find").child("in"))
+        .ApplyPolicy | .LinkPolicy => .Some(form.child("find").child("in"))
         .NewPolicy => .Some(form.child("name").child("box").child("in"))
     }
 }

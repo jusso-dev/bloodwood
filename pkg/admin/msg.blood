@@ -69,6 +69,13 @@ pub enum Msg {
     NewPolicy
     ApplyPolicy
     LeavePolicy(str)
+    // Group Policy links. `at` counts them as they are stored.
+    LinkPolicy
+    Unlink(u64)
+    MoveLink { at: u64, up: bool }
+    EnforceLink(u64)
+    SwitchLink(u64)
+    BlockAbove
     // Editing any attribute of the open object.
     EditAttribute(str)
     Value { at: u64, text: str }
