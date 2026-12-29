@@ -44,6 +44,7 @@ check "LDAPS serves a verified certificate over TLS 1.3" t 'echo | $SSL s_client
 check "a wrong password gives the code Windows clients expect" t '$OL/ldapwhoami -x -H ldaps://127.0.0.1:10636 -D ann@corp.example.test -w nope 2>&1 | grep -q "data 52e"'
 check "MIT kinit and kvno get tickets" t 'echo $PW | $KRB/kinit administrator && $KRB/kvno ldap/127.0.0.1 cifs/dc1.corp.example.test'
 check "the ticket uses AES-256" t '$KRB/klist -e | grep -q "aes256-cts-hmac-sha1-96, aes256-cts-hmac-sha1-96"'
+check "a ticket is what it was issued as, whatever name is written on it" t 'relabel() { python3 -I tests/interop/relabel.py $work/$1 $work/$2 $3; }; echo $PW | $KRB/kinit -c FILE:$work/tgt administrator && echo $PW | $KRB/kinit -c FILE:$work/change -S kadmin/changepw administrator && relabel tgt same krbtgt/CORP.EXAMPLE.TEST && $KRB/kvno -c FILE:$work/same ldap/127.0.0.1 && relabel change other krbtgt/CORP.EXAMPLE.TEST && ! $KRB/kvno -c FILE:$work/other ldap/127.0.0.1 2> $work/why && grep -q revoked $work/why'
 check "a wrong password is refused" t '! echo nope | $KRB/kinit -c FILE:$work/bad administrator'
 check "kpasswd refuses a weak password and says why" t 'printf "Blue-Gum-Leaf-88\nshort\nshort\n" | $KRB/kpasswd bob 2>&1 | grep -q "too short"'
 $bw policy set min-age=0 > /dev/null

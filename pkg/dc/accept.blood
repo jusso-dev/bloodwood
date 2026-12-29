@@ -137,6 +137,12 @@ priv fn Core.ticket_pac(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: u64
 pub fn Core.ticket_account(c: Core, body: krb.TicketBody, t: krb.Ticket, owner: u64) -> Option<u64> {
     if dir.fold(body.crealm) != c.dit.dns_domain() { return .None }
     let .Some(list) = c.ticket_pac(body, t, owner) else { return .None }
+    // Tickets for changing a password have the same key as ticket-granting ones, and the name on a
+    // ticket is not sealed. Only ticket-granting tickets say inside who asked for them.
+    if c.krbtgt() == .Some(owner) {
+        let granting = dir.fold(t.sname.parts[0]) == "krbtgt"
+        if granting != ndr.find(list, ndr.REQUESTOR).is_some() { return .None }
+    }
     // The SID in the signed PAC says who this is.
     let info = ndr.find(list, ndr.UPN_DNS_INFO) ?? []
     if info.len() < 20 { return .None }
