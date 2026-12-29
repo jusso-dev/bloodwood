@@ -668,6 +668,8 @@ pub fn Dit.modify(mut d: Dit, v: Viewer, id: u64, mods: Vec<Mod>, how: How) need
     for m in mods { if d.schema.attr_id(m.attr) == .Some(A_PWD_LAST_SET) { must_change = m.kind is .Replace && m.values.len() == 1 && parse_i64(m.values[0]) == .Some(0) } }
     if must_change { d.set_int(mut o, A_PWD_LAST_SET, 0) }
     d.after_modify(v, before, mut o)?
+    // Unlocking an account starts its count again, also when it was not locked, or not any more.
+    for m in mods { if d.schema.attr_id(m.attr) == .Some(A_LOCKOUT_TIME) && (o.int(A_LOCKOUT_TIME) ?? 0) == 0 { d.set_int(mut o, A_BAD_PWD_COUNT, 0) } }
     d.touch(mut o)
     d.check_unique(o)?
     d.check_schema(o)?
@@ -859,7 +861,6 @@ priv fn Dit.after_modify(d: Dit, v: Viewer, before: Obj, mut o: Obj) fails { Fau
     let locked = o.int(A_LOCKOUT_TIME)
     if locked != before.int(A_LOCKOUT_TIME) && !v.token.is_system {
         if (locked ?? 0) != 0 { fail fault(UNWILLING, 0x57, "lockoutTime can only be set to 0") }
-        d.set_int(mut o, A_BAD_PWD_COUNT, 0)
     }
     if d.is_a(o, "computer") && fold(o.text(A_DNS_HOST_NAME)) != fold(before.text(A_DNS_HOST_NAME)) { d.follow_host_name(before, mut o) }
     if o.text(A_SAM_ACCOUNT_NAME) != before.text(A_SAM_ACCOUNT_NAME) {

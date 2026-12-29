@@ -283,4 +283,8 @@ check("wrong passwords are counted, and a right one clears the count", n == "2" 
 for _ in range(3):
     signs_in("low", "wrong")
 check("too many lock the account", not signs_in("low", "Granite-Peak-Rock-62") and int(one(low, "msDS-User-Account-Control-Computed")) & 16 and put(low, lockoutTime="0") == 0 and signs_in("low", "Granite-Peak-Rock-62"), get(low, "msDS-User-Account-Control-Computed", "lockoutTime"))
+for _ in range(2):
+    signs_in("low", "wrong")
+n = one(low, "badPwdCount")
+check("an unlock starts the count again, also when the account was unlocked before", n == "2" and put(low, lockoutTime="0") == 0 and one(low, "badPwdCount") == "0", (n, one(low, "badPwdCount")))
 sys.exit(min(fails, 99))
