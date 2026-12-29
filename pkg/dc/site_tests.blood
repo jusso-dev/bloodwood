@@ -1,0 +1,391 @@
+/// The account site, with a browser and an authenticator made up for the tests.
+namespace dc
+
+/// Checks Ed25519 signatures. The other kinds are tested in the server program.
+layer Ed25519Only: PublicKeys {
+    fn vouched(_certificate: Vec<u8>, _authority: Vec<u8>, _now: i64) -> Vouched { .Unreadable }
+    fn signed(_certificate: Vec<u8>, _how: pki.How, _message: Vec<u8>, _signature: Vec<u8>) -> bool { false }
+    fn signed_list(_authority: Vec<u8>, _how: pki.How, _message: Vec<u8>, _signature: Vec<u8>) -> bool { false }
+    fn sign(_message: Vec<u8>) -> Vec<u8> { [] }
+    fn proved(key: passkey.Key, message: Vec<u8>, signature: Vec<u8>) -> bool {
+        if key is .Ed25519 { key: k } {
+            let a: [u8; 32] = [0; 32]
+            for i in 0u64..32 { a[i] = k[i] }
+            return std.crypto.ed25519_verify(a, message, signature) == .Valid
+        }
+        false
+    }
+    fn exchange(_secret: Vec<u8>, _theirs: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> { .None }
+}
+
+priv const SITE: str = "https://dc1.corp.example.test:10443"
+
+priv fn site_lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+    let c = lab()?
+    c.config.passkeys = true
+    c.config.passkey_domain = "corp.example.test"
+    c.config.passkey_origins = [SITE]
+    c
+}
+
+/// A browser: what it keeps, and the page that it shows.
+priv struct Browser { cookie: str = "", origin: str = SITE }
+
+priv fn Browser.send(mut b: Browser, mut c: Core, path: str, body: str) -> (str, str) needs { Store, PublicKeys, std.sys.Random } {
+    let headers: Vec<(str, str)> = [("host", "dc1.corp.example.test:10443"), ("origin", b.origin.clone()), ("content-type", "application/json")]
+    if !b.cookie.is_empty() { headers.push(("cookie", "other=1; __Host-bloodwood=${b.cookie}")) }
+    let text = dir.bytes_text(c.answer_site(http.Request { method: "POST", path: path.clone(), headers, body: dir.text_bytes(body) }))
+    let cut = text.find("\r\n\r\n") ?? 0
+    let top: str = text[..cut].clone()
+    for l in top.split("\r\n") {
+        if l.starts_with("Set-Cookie: __Host-bloodwood=") {
+            assert l.ends_with("; Path=/; Secure; HttpOnly; SameSite=Strict")
+            b.cookie = l[29..l.find(";") ?? l.len()].clone()
+        }
+    }
+    let status: str = text[9..12].clone()
+    let rest: str = text[cut + 4..].clone()
+    (status, rest)
+}
+
+priv fn in_json(text: str, name: str) -> str { try { std.json.Cursor.new(std.bytes.of_str(text)).field(name)?.as_str()? } catch { std.json.Bad { .. } => "" } }
+
+/// An authenticator with one passkey.
+priv struct Device { seed: [u8; 32], id: Vec<u8>, flags: u8 = 0x05, count: u32 = 0, user: str = "", site: str = "corp.example.test" }
+
+priv fn page_of(kind: str, challenge: str, origin: str) -> str { "{\"type\":\"$kind\",\"challenge\":\"$challenge\",\"origin\":\"$origin\",\"crossOrigin\":false}" }
+
+priv fn Device.front(d: Device, more: u8) -> Vec<u8> {
+    let b: Vec<u8> = std.crypto.sha256(std.bytes.of_str(d.site)).to_vec()
+    b.push(d.flags | more)
+    b.push_u32_be(d.count)
+    b
+}
+
+priv fn Device.make(mut d: Device, question: str, name: str) -> str {
+    d.user = in_json(question, "user")
+    let data = d.front(0x40)
+    let model: [u8; 16] = [0; 16]
+    data.push_bytes(model)
+    data.push_u16_be(d.id.len().to_u16())
+    data.push_bytes(d.id)
+    data.push_bytes([0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 0x20])
+    data.push_bytes(std.crypto.ed25519_public(d.seed))
+    let object: Vec<u8> = [0xa3, 0x63]
+    object.push_str("fmt")
+    object.push(0x64)
+    object.push_str("none")
+    object.push(0x67)
+    object.push_str("attStmt")
+    object.push(0xa0)
+    object.push(0x68)
+    object.push_str("authData")
+    object.push(0x58)
+    object.push(data.len().to_u8())
+    object.push_bytes(data)
+    "{\"name\":\"$name\",\"page\":\"${url64(dir.text_bytes(page_of("webauthn.create", in_json(question, "challenge"), SITE)))}\",\"object\":\"${url64(object)}\"}"
+}
+
+priv fn Device.answer(d: Device, question: str, origin: str) -> str {
+    let page = dir.text_bytes(page_of("webauthn.get", in_json(question, "challenge"), origin))
+    let data = d.front(0)
+    let m = passkey.signed_part(page, data)
+    "{\"id\":\"${url64(d.id)}\",\"page\":\"${url64(page)}\",\"data\":\"${url64(data)}\",\"signature\":\"${url64(std.crypto.ed25519_sign(d.seed, m))}\",\"user\":\"${d.user}\"}"
+}
+
+priv fn Core.logged(c: Core, words: str) -> bool { c.events.any({ e => e.contains(words) }) }
+
+priv const SIGN_IN: str = "{\"name\":\"administrator\",\"password\":\"Red-Gum-Sap-2027\"}"
+
+test "a person adds a passkey, signs in with it, and removes it" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        let b = Browser {}
+        assert in_json(b.send(mut c, "/account/state", "{}").1, "account").is_empty()
+        assert b.send(mut c, "/account/new", "{}").0 == "403" && b.send(mut c, "/account/add", "{}").0 == "403" && b.send(mut c, "/account/remove", "{}").0 == "403"
+        assert b.send(mut c, "/account/password", "{\"name\":\"administrator\",\"password\":\"wrong\"}").0 == "403" && b.cookie.is_empty()
+        assert b.send(mut c, "/account/password", "{\"name\":\"nobody\",\"password\":\"wrong\"}").1 == b.send(mut c, "/account/password", "{\"name\":\"administrator\",\"password\":\"wrong\"}").1
+        let hello = b.send(mut c, "/account/password", SIGN_IN)
+        assert hello.0 == "200" && in_json(hello.1, "account") == "Administrator" && !b.cookie.is_empty()
+
+        let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }
+        let q = b.send(mut c, "/account/new", "{}")
+        assert q.0 == "200" && in_json(q.1, "site") == "corp.example.test"
+        let made = key.make(q.1, "Blue \\u0007key")
+        let added = b.send(mut c, "/account/add", made)
+        assert added.0 == "200" && added.1.contains("\"Blue key\"") && added.1.contains("\"synced\":false")
+        // The same answer does not count twice, and one passkey has one owner.
+        assert b.send(mut c, "/account/add", made).0 == "403"
+        let q1 = b.send(mut c, "/account/new", "{}").1
+        assert b.send(mut c, "/account/add", key.make(q1, "again")).1.contains("in use already")
+        // The directory has it in Active Directory's own form.
+        let admin = c.dit.find_account("administrator") ?? 0
+        let .Some(o) = c.dit.get(admin) else { assert false; return }
+        let kept = c.dit.credentials_of(o)
+        assert kept.len() == 1
+
+        assert b.send(mut c, "/account/leave", "{}").0 == "200" && b.send(mut c, "/account/new", "{}").0 == "403"
+        let other = Browser {}
+        let ask = other.send(mut c, "/account/ask", "{}").1
+        let use = key.answer(ask, SITE)
+        let there = other.send(mut c, "/account/passkey", use)
+        assert there.0 == "200" && in_json(there.1, "account") == "Administrator" && there.1.contains("\"by_passkey\":true")
+        assert c.logged("signed in to the account site with a passkey")
+        // Whoever records an answer cannot use it again.
+        let thief = Browser {}
+        assert thief.send(mut c, "/account/passkey", use).0 == "403" && c.logged("the same answer came twice")
+        // Using a passkey writes nothing. A new value could bring back one that another server just removed.
+        let .Some(same) = c.dit.get(admin) else { assert false; return }
+        assert c.dit.credentials_of(same) == kept
+
+        let gone = other.send(mut c, "/account/remove", "{\"id\":\"${url64(key.id)}\"}")
+        assert gone.0 == "200" && gone.1.contains("\"passkeys\":[]") && other.send(mut c, "/account/new", "{}").0 == "200"
+        let q2 = other.send(mut c, "/account/ask", "{}").1
+        assert thief.send(mut c, "/account/passkey", key.answer(q2, SITE)).0 == "403"
+        let .Some(o2) = c.dit.get(admin) else { assert false; return }
+        assert c.dit.credentials_of(o2).is_empty()
+    }
+}
+
+/// Somebody who is signed in and has added `d`.
+priv fn with_passkey(mut c: Core, mut d: Device) -> Browser needs { Store, PublicKeys, std.sys.Random } {
+    let b = Browser {}
+    assert b.send(mut c, "/account/password", SIGN_IN).0 == "200"
+    let q3 = b.send(mut c, "/account/new", "{}").1
+    let r = b.send(mut c, "/account/add", d.make(q3, "Key"))
+    assert r.0 == "200"
+    b
+}
+
+priv fn tries(mut c: Core, d: Device) -> (str, str) needs { Store, PublicKeys, std.sys.Random } {
+    let b = Browser {}
+    let q4 = b.send(mut c, "/account/ask", "{}").1
+    b.send(mut c, "/account/passkey", d.answer(q4, SITE))
+}
+
+test "the account site refuses what is not a good sign-in" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }
+        let b = with_passkey(mut c, mut key)
+        assert tries(mut c, key).0 == "200"
+        // Another person's page, which passes the question on.
+        let q5 = b.send(mut c, "/account/ask", "{}").1
+        assert b.send(mut c, "/account/passkey", key.answer(q5, "https://corp.example.net")).0 == "403" && c.logged("made for the page https://corp.example.net")
+        // Without a check of who is there, for another domain, with another key, for another account.
+        assert tries(mut c, Device { flags: 0x01, ..key.clone() }).0 == "403" && c.logged("did not check who is using it")
+        assert tries(mut c, Device { site: "example.net", ..key.clone() }).0 == "403" && c.logged("for another site")
+        assert tries(mut c, Device { seed: [4; 32], ..key.clone() }).0 == "403" && c.logged("the signature is wrong")
+        assert tries(mut c, Device { id: [9], ..key.clone() }).0 == "403" && c.logged("has no such passkey")
+        let guest = c.dit.get(c.dit.find_account("guest") ?? 0)
+        if guest is .Some(g) { assert tries(mut c, Device { user: url64(g.guid.b), ..key.clone() }).0 == "403" }
+        assert tries(mut c, Device { user: "", ..key.clone() }).0 == "403"
+        // Questions of another kind, made up ones and old ones.
+        let q = b.send(mut c, "/account/new", "{}").1
+        assert b.send(mut c, "/account/passkey", key.answer(q, SITE)).0 == "403"
+        let own: [u8; 56] = [7; 56]
+        assert b.send(mut c, "/account/passkey", key.answer("{\"challenge\":\"${url64(own)}\"}", SITE)).0 == "403"
+        let old = b.send(mut c, "/account/ask", "{}").1
+        c.dit.now += 301
+        assert b.send(mut c, "/account/passkey", key.answer(old, SITE)).1.contains("too long")
+        // A copy, which does not know how often the first one was used.
+        assert tries(mut c, Device { count: 5, ..key.clone() }).0 == "200" && tries(mut c, Device { count: 5, ..key.clone() }).0 == "403" && c.logged("MAY HAVE BEEN COPIED")
+        assert tries(mut c, Device { count: 6, ..key.clone() }).0 == "200"
+        // Requests that did not come from the page.
+        let evil = Browser { cookie: b.cookie.clone(), origin: "https://corp.example.net" }
+        assert evil.send(mut c, "/account/state", "{}").0 == "403"
+        let r = c.answer_site(http.Request { method: "POST", path: "/account/state", headers: [("origin", SITE), ("content-type", "text/plain")], body: b"{}" })
+        assert dir.bytes_text(r).starts_with("HTTP/1.1 415")
+        // Locked, switched off, and a password that was changed.
+        let admin = c.dit.find_account("administrator") ?? 0
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), admin, [dir.Mod { kind: .Replace, attr: "userAccountControl", values: [b"514"] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert tries(mut c, Device { count: 7, ..key.clone() }).1.contains("switched off") && b.send(mut c, "/account/new", "{}").0 == "403"
+    }
+}
+
+test "a visit ends by itself, and with a new password" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }
+        let b = with_passkey(mut c, mut key)
+        c.dit.now += VISIT_LIFE - 1
+        assert b.send(mut c, "/account/new", "{}").0 == "200"
+        c.dit.now += 1
+        assert b.send(mut c, "/account/new", "{}").0 == "403"
+        assert b.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        c.dit.now += 5
+        let admin = c.dit.find_account("administrator") ?? 0
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), admin, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"Blue-Gum-Sap-2028\"")] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert b.send(mut c, "/account/new", "{}").0 == "403"
+        // The passkey still works. Only taking it away ends it, and with it the visit that it began.
+        let third = Browser {}
+        let ask = third.send(mut c, "/account/ask", "{}").1
+        assert third.send(mut c, "/account/passkey", key.answer(ask, SITE)).0 == "200" && third.send(mut c, "/account/new", "{}").0 == "200"
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), admin, [dir.Mod { kind: .Delete, attr: dir.KEY_ATTR, values: [] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert third.send(mut c, "/account/new", "{}").0 == "403" && tries(mut c, key).0 == "403"
+    }
+}
+
+/// Another person in the lab.
+priv fn add_ann(mut c: Core) needs { std.sys.Random } fails { dir.Fault } {
+    c.dit.begin()
+    let _ = c.dit.add(dir.Viewer.system(), "CN=Ann,CN=Users,DC=corp,DC=example,DC=test", [dir.put("objectClass", "user"), dir.put("sAMAccountName", "ann"),
+        dir.put_bytes("unicodePwd", crypt.utf16le("\"$PW\"")), dir.put("userAccountControl", "512")], dir.How { is_private: true })?
+    let _ = c.dit.commit()
+}
+
+priv const ANN: str = "{\"name\":\"ann\",\"password\":\"Red-Gum-Sap-2027\"}"
+
+test "a passkey belongs to one person, and its making counts once" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        add_ann(mut c)?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }
+        let q = b.send(mut c, "/account/new", "{}").1
+        let made = key.make(q, "first")
+        assert b.send(mut c, "/account/add", made).0 == "200"
+        // Somebody else cannot have it, not even with a question of their own.
+        let other = Browser {}
+        assert other.send(mut c, "/account/password", ANN).0 == "200"
+        let thief = key.clone()
+        let q2 = other.send(mut c, "/account/new", "{}").1
+        assert other.send(mut c, "/account/add", thief.make(q2, "mine")).1.contains("in use already")
+        // Nor use an answer that was for the first person.
+        let q3 = b.send(mut c, "/account/new", "{}").1
+        let next = Device { seed: [4; 32], id: [5] }
+        assert other.send(mut c, "/account/add", next.make(q3, "mine")).1.contains("took too long")
+        // The first answer again, once the passkey is gone and nothing else is in its way.
+        assert b.send(mut c, "/account/remove", "{\"id\":\"${url64(key.id)}\"}").1.contains("\"passkeys\":[]")
+        assert b.send(mut c, "/account/add", made).1.contains("took too long")
+        assert b.send(mut c, "/account/state", "{}").1.contains("\"passkeys\":[]")
+    }
+}
+
+test "what others write into the directory does no harm" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }
+        let b = with_passkey(mut c, mut key)
+        let admin = c.dit.find_account("administrator") ?? 0
+        let .Some(o) = c.dit.get(admin) else { assert false; return }
+        let stored = c.dit.credentials_of(o)
+        let .Some(first) = passkey.decode_stored(stored[0])? else { assert false; return }
+        c.dit.begin()
+        // The same passkey twice more, with times at both ends and a name that would forge a line, and a value
+        // that is nothing at all.
+        for t in [0x7fff_ffff_ffff_ffffi64, -0x7fff_ffff_ffff_ffff] {
+            c.dit.change_keys(admin, [], passkey.encode_stored(passkey.Stored { created: t, name: "x\n20270101000000.0Z 'Guest' signed in", ..first.clone() })?)?
+        }
+        c.dit.change_keys(admin, [], [1, 2, 3])?
+        let _ = c.dit.commit()
+        assert tries(mut c, key).0 == "200"
+        // Removing it removes every copy.
+        assert b.send(mut c, "/account/remove", "{\"id\":\"${url64(key.id)}\"}").1.contains("\"passkeys\":[]")
+        assert tries(mut c, key).0 == "403"
+        // Nobody can write lines of their own into the log.
+        assert b.send(mut c, "/account/password", "{\"name\":\"x\\n20270101000000.0Z forged\",\"password\":\"y\"}").0 == "403"
+        assert c.logged("x?20270101000000.0Z forged") && !c.logged("\n")
+    }
+}
+
+test "nobody can take everybody's places at the site" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        let first = Browser {}
+        assert first.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        c.dit.now += 1
+        let last = Browser {}
+        for _ in 0u64..MOST_AT_ONCE { assert last.send(mut c, "/account/password", SIGN_IN).0 == "200" }
+        assert c.site.visits.len() == MOST_AT_ONCE
+        assert first.send(mut c, "/account/new", "{}").0 == "403" && last.send(mut c, "/account/new", "{}").0 == "200"
+    }
+}
+
+test "a locked account is locked for passkeys too, and passkeys that fail lock nobody" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        add_ann(mut c)?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let key = Device { seed: [6; 32], id: [6] }
+        let q = b.send(mut c, "/account/new", "{}").1
+        assert b.send(mut c, "/account/add", key.make(q, "k")).0 == "200"
+        for _ in 0u64..12 { assert tries(mut c, Device { seed: [7; 32], ..key.clone() }).0 == "403" }
+        assert tries(mut c, key).0 == "200"
+        for _ in 0u64..10 { assert b.send(mut c, "/account/password", "{\"name\":\"ann\",\"password\":\"wrong\"}").0 == "403" }
+        assert tries(mut c, key).1.contains("locked for now")
+        assert b.send(mut c, "/account/password", ANN).1 == b.send(mut c, "/account/password", "{\"name\":\"nobody\",\"password\":\"x\"}").1
+    }
+}
+
+test "shared passkeys can be refused, and there is a limit" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        let shared = Device { seed: [3; 32], id: [1], flags: 0x1d }
+        let b = with_passkey(mut c, mut shared)
+        assert tries(mut c, shared).0 == "200" && b.send(mut c, "/account/state", "{}").1.contains("\"synced\":true")
+        assert tries(mut c, Device { flags: 0x05, ..shared.clone() }).0 == "403" && c.logged("not what it was")
+        c.config.synced_passkeys = false
+        assert tries(mut c, shared).1.contains("not accepted here any more")
+        let next = Device { seed: [5; 32], id: [2], flags: 0x1d }
+        let q6 = b.send(mut c, "/account/new", "{}").1
+        assert b.send(mut c, "/account/add", next.make(q6, "x")).1.contains("not allowed here")
+        for i in 2u8..11 {
+            let d = Device { seed: [i; 32], id: [i] }
+            let q7 = b.send(mut c, "/account/new", "{}").1
+            assert b.send(mut c, "/account/add", d.make(q7, "k$i")).0 == "200"
+        }
+        let r = b.send(mut c, "/account/new", "{}")
+        assert r.0 == "403" && r.1.contains("can have 10 passkeys")
+    }
+}
+
+test "an older forest learns about passkeys from the server with the schema role" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let rows = std.sys.Fs.read_text("share/schema/attributes.tsv")?
+        // The program carries the same rows as the table.
+        assert rows.contains(dir.KEY_ROWS)
+        let attrs = dir.read_attributes(rows.replace(dir.KEY_ROWS, ""))?
+        let classes = dir.read_classes(std.sys.Fs.read_text("share/schema/classes.tsv")?.replace(" ${dir.KEY_ATTR}-BL", "").replace(" ${dir.KEY_ATTR}", ""))?
+        let d = dir.Dit.new(dir.Schema.build(move attrs, move classes)?, std.crypto.SipKey.from_bytes([7; 16]), Vec.filled(32, 9), sec.Guid { b: [5; 16] })
+        d.now = 1800000000
+        d.begin()
+        d.provision(dir.NewForest { dns: "corp.example.test", netbios: "CORP", host: "dc1", admin_password: PW, machine_password: "machine-secret" })?
+        let c = Core.new(move d, Config { passkeys: true, passkey_domain: "corp.example.test", passkey_origins: [SITE] })
+        let _ = c.dit.commit()
+        let b = Browser {}
+        assert !c.dit.knows_keys() && b.send(mut c, "/account/password", SIGN_IN).0 == "503"
+        // A server that was stopped half way goes on where it was.
+        c.dit.begin()
+        c.dit.learn_keys()?
+        c.finish(true)?
+        assert c.dit.has_key_attributes() && !c.dit.knows_keys()
+        c.prepare_passkeys()
+        assert c.dit.knows_keys() && c.logged("has a place for passkeys now")
+        let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }
+        let _ = with_passkey(mut c, mut key)
+        assert tries(mut c, key).0 == "200"
+    }
+}
+
+test "the page can load nothing from elsewhere" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
+        let c = site_lab()?
+        for p in ["/account", "/account/page.js", "/account/page.css", "/account/mark.svg"] {
+            let t = dir.bytes_text(c.answer_site(http.Request { method: "GET", path: p.clone() }))
+            assert t.starts_with("HTTP/1.1 200") && t.contains("default-src 'none'; script-src 'self'") && t.contains("frame-ancestors 'none'") && t.contains("nosniff")
+            assert !t.contains("innerHTML") && !t.contains("https://") && !t.contains("{domain}")
+        }
+        assert dir.bytes_text(c.answer_site(http.Request { method: "GET", path: "/account/else" })).starts_with("HTTP/1.1 404")
+        c.config.passkeys = false
+        assert dir.bytes_text(c.answer_site(http.Request { method: "GET", path: "/account" })).starts_with("HTTP/1.1 404")
+    }
+}

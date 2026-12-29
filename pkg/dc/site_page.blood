@@ -1,0 +1,269 @@
+/// What the browser gets for the account site. Browsers offer passkeys to scripts only, so this is the one
+/// place in Bloodwood with a script in it. It loads nothing from anywhere else.
+namespace dc
+
+/// `{domain}` stands for the domain's DNS name.
+priv const PAGE: str = r"<!doctype html>
+<html lang='en'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<meta name='color-scheme' content='light dark'>
+<title>Your account at {domain}</title>
+<link rel='icon' href='/account/mark.svg' type='image/svg+xml'>
+<link rel='stylesheet' href='/account/page.css'>
+<script src='/account/page.js' defer></script>
+</head>
+<body>
+<header><img src='/account/mark.svg' alt='' width='28' height='28'><span>{domain}</span></header>
+<main aria-busy='true'>
+<noscript><p class='problem'>This page needs JavaScript, because browsers offer passkeys in no other way.</p></noscript>
+<p id='problem' class='problem' role='alert' hidden></p>
+<p id='news' class='news' role='status' hidden></p>
+<div id='waiting' class='row wait' role='status' hidden><span>Follow what your browser or device asks.</span><button id='cancel'>Cancel</button></div>
+
+<section id='outside' hidden>
+<h1 tabindex='-1'>Sign in</h1>
+<p id='nokeys' class='quiet' hidden>This browser does not know passkeys. You can sign in with your password.</p>
+<button id='use' class='main'>Sign in with a passkey</button>
+<form id='password'>
+<p class='or'><span>or with your password</span></p>
+<label for='name'>User name</label>
+<input id='name' name='username' autocomplete='username' autocapitalize='none' spellcheck='false' required>
+<label for='word'>Password</label>
+<input id='word' name='password' type='password' autocomplete='current-password' required>
+<button>Sign in</button>
+</form>
+</section>
+
+<section id='inside' hidden>
+<div class='who'><div><h1 id='shown' tabindex='-1'></h1><p id='account' class='quiet'></p></div><button id='leave'>Sign out</button></div>
+<h2>Passkeys</h2>
+<p class='quiet'>A passkey signs you in with your fingerprint, your face or your device's PIN. It cannot be guessed, and it works on this site only.</p>
+<ul id='list'></ul>
+<p id='none' class='quiet' hidden>You have no passkeys yet.</p>
+<form id='add'>
+<label for='label'>Name for a new passkey</label>
+<div class='row'><input id='label' maxlength='60' placeholder='Work laptop' autocomplete='off'><button class='main'>Add a passkey</button></div>
+</form>
+<p id='full' class='quiet' hidden>That is as many as one account can have. Remove one to add another.</p>
+</section>
+</main>
+</body>
+</html>
+"
+
+priv const STYLE: str = r":root { color-scheme: light dark; --bg: #f5eee9; --panel: #ffffff; --line: #e6dad2; --edge: #a8948b; --text: #2a1612; --muted: #654f48; --strong: #a32a24; --cream: #fbefe3; --bad: #a8201a; --good: #23683c; --hover: #f6ece6; --focus: #a32a24; }
+@media (prefers-color-scheme: dark) { :root { --bg: #150e0d; --panel: #1e1514; --line: #3a2a28; --edge: #8a7069; --text: #f6ede6; --muted: #c4b1aa; --bad: #ff8078; --good: #74cd91; --hover: #2a1c1a; --focus: #f0524b; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 10px; padding: 18px 20px; font-weight: 600; overflow-wrap: anywhere; }
+header img { flex: none; }
+main { max-width: 480px; margin: 5vh auto 60px; padding: 0 16px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px; }
+h1:focus { outline: none; }
+h1 { font-size: 24px; line-height: 1.25; margin: 0 0 18px; overflow-wrap: anywhere; }
+h2 { font-size: 17px; margin: 28px 0 4px; }
+p { margin: 0 0 14px; }
+.quiet { color: var(--muted); font-size: 14.5px; }
+.who { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.who h1, .who p { margin: 0; overflow-wrap: anywhere; }
+.who > div { min-width: 0; }
+label { display: block; font-size: 14.5px; font-weight: 600; margin: 14px 0 5px; }
+input { width: 100%; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 10px 12px; }
+input::placeholder { color: var(--muted); }
+button { font: inherit; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 10px 16px; cursor: pointer; flex: none; }
+button:hover { background: var(--hover); }
+button.main { color: var(--cream); background: var(--strong); border-color: var(--strong); }
+button.main:hover { filter: brightness(1.12); }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+#outside button { width: 100%; }
+#password button { margin-top: 20px; }
+.or { display: flex; align-items: center; gap: 12px; margin: 22px 0 4px; color: var(--muted); font-size: 14.5px; }
+.or::before, .or::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
+ul { list-style: none; margin: 14px 0; padding: 0; }
+li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+li:last-child { border-bottom: 1px solid var(--line); }
+li > div { min-width: 0; }
+li strong { display: block; overflow-wrap: anywhere; }
+li .quiet { display: block; }
+li button { padding: 6px 12px; font-size: 14.5px; }
+li.asking { flex-wrap: wrap; }
+li .row { flex: none; }
+.row { display: flex; gap: 10px; }
+.row input { min-width: 0; }
+.problem, .news { background: var(--panel); border: 1px solid; border-radius: 10px; padding: 12px 16px; overflow-wrap: anywhere; }
+.wait { justify-content: space-between; align-items: center; margin: 0 0 14px; }
+.problem { color: var(--bad); }
+.news { color: var(--good); }
+@media (max-width: 440px) { section { padding: 20px; } #add .row { flex-direction: column; } }
+"
+
+priv const SCRIPT: str = r"'use strict';
+// Everything that the server says is put on the page as text, never as markup.
+const at = id => document.getElementById(id);
+const able = !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
+
+const bytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const text = buffer => btoa(Array.from(new Uint8Array(buffer), b => String.fromCharCode(b)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+async function ask(what, body) {
+  let reply;
+  try {
+    reply = await fetch('/account/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}), credentials: 'same-origin', cache: 'no-store' });
+  } catch (e) {
+    throw new Error('The server cannot be reached.');
+  }
+  let said = {};
+  try { said = await reply.json(); } catch (e) { /* It said nothing that can be read. */ }
+  if (!reply.ok) throw Object.assign(new Error(said.problem || 'The server could not do that.'), { status: reply.status });
+  return said;
+}
+
+function say(problem, news) {
+  at('problem').hidden = !problem;
+  at('problem').textContent = problem || '';
+  at('news').hidden = !news;
+  at('news').textContent = news || '';
+}
+
+// One thing at a time. Buttons stay off until it is over.
+let busy = false;
+async function run(work) {
+  if (busy) return;
+  busy = true;
+  const from = document.activeElement;
+  document.querySelector('main').setAttribute('aria-busy', 'true');
+  const off = Array.from(document.querySelectorAll('button:not(#cancel)')).filter(b => !b.disabled);
+  off.forEach(b => { b.disabled = true; });
+  say();
+  try {
+    await work();
+  } catch (e) {
+    if (e.name === 'NotAllowedError' || e.name === 'AbortError') say('Nothing was done: it was cancelled, or took too long.');
+    else if (e.name === 'InvalidStateError') say('This device has a passkey for your account already.');
+    else if (e.name === 'SecurityError') say('This address cannot use passkeys of ' + document.querySelector('header span').textContent + ', or the browser does not trust its certificate.');
+    else if (e.name === 'NotSupportedError' || e.name === 'ConstraintError') say('This device cannot make a passkey that checks who you are.');
+    else say(e.message);
+    if (e.status === 403 && !at('inside').hidden) { try { const s = await ask('state'); if (!s.signed_in) show(s); } catch (x) { /* The first problem is on the page. */ } }
+  } finally {
+    off.forEach(b => { b.disabled = false; });
+    busy = false;
+    // Switching the button off took the focus from it. Put it back, or at the top of what is there now.
+    if (!document.activeElement || document.activeElement === document.body) {
+      if (from && from !== document.body && from.isConnected && from.offsetParent !== null) from.focus();
+      else (at('inside').hidden ? document.querySelector('#outside h1') : at('shown')).focus();
+    }
+    document.querySelector('main').setAttribute('aria-busy', 'false');
+  }
+}
+
+// While the browser talks to the person. Some wait for minutes when there is no passkey, so there is a way out.
+async function person(work) {
+  const end = new AbortController();
+  at('cancel').onclick = () => end.abort();
+  at('waiting').hidden = false;
+  try {
+    return await work(end.signal);
+  } finally {
+    at('waiting').hidden = true;
+  }
+}
+
+const day = seconds => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+function make(kind, words, look) {
+  const e = document.createElement(kind);
+  if (words) e.textContent = words;
+  if (look) e.className = look;
+  return e;
+}
+
+function entry(k) {
+  const li = make('li');
+  const about = make('div');
+  about.append(make('strong', k.name), make('span', 'Added ' + day(k.created), 'quiet'),
+    make('span', k.synced ? 'Can be shared between your devices' : 'Stays on one device', 'quiet'));
+  const remove = make('button', 'Remove');
+  remove.setAttribute('aria-label', 'Remove ' + k.name);
+  remove.onclick = () => {
+    const really = make('div', '', 'row');
+    const yes = make('button', 'Remove it', 'main');
+    const no = make('button', 'Keep it');
+    yes.onclick = () => run(async () => { show(await ask('remove', { id: k.id })); say('', 'Removed ' + k.name + '. You can delete it from your device too.'); at('label').focus(); });
+    no.onclick = () => { really.replaceWith(remove); li.classList.remove('asking'); remove.focus(); };
+    remove.replaceWith(really);
+    really.append(no, yes);
+    li.classList.add('asking');
+    no.focus();
+  };
+  li.append(about, remove);
+  return li;
+}
+
+function show(s) {
+  at('outside').hidden = s.signed_in;
+  at('inside').hidden = !s.signed_in;
+  at('use').hidden = !able;
+  at('nokeys').hidden = able;
+  at('word').value = '';
+  if (!s.signed_in) return;
+  at('shown').textContent = s.name;
+  at('account').textContent = s.account + '@' + s.domain;
+  at('list').replaceChildren(...s.passkeys.map(entry));
+  at('list').hidden = s.passkeys.length === 0;
+  at('none').hidden = s.passkeys.length > 0;
+  at('add').hidden = !able || !s.room;
+  at('full').hidden = s.room;
+}
+
+at('use').onclick = () => run(async () => {
+  const q = await ask('ask');
+  const c = await person(signal => navigator.credentials.get({ signal, publicKey: { challenge: bytes(q.challenge), rpId: q.site, userVerification: 'required', timeout: 240000 } }));
+  const r = c.response;
+  show(await ask('passkey', { id: text(c.rawId), page: text(r.clientDataJSON), data: text(r.authenticatorData), signature: text(r.signature), user: r.userHandle ? text(r.userHandle) : '' }));
+});
+
+at('password').onsubmit = e => {
+  e.preventDefault();
+  run(async () => {
+    try {
+      show(await ask('password', { name: at('name').value.trim(), password: at('word').value }));
+    } finally {
+      at('word').value = '';
+    }
+  });
+};
+
+at('add').onsubmit = e => {
+  e.preventDefault();
+  run(async () => {
+    const q = await ask('new');
+    const c = await person(signal => navigator.credentials.create({ signal, publicKey: {
+      challenge: bytes(q.challenge),
+      rp: { id: q.site, name: q.forest },
+      user: { id: bytes(q.user), name: q.name, displayName: q.shown },
+      pubKeyCredParams: q.methods.map(alg => ({ type: 'public-key', alg })),
+      excludeCredentials: q.have.map(id => ({ type: 'public-key', id: bytes(id) })),
+      authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+      attestation: 'none',
+      timeout: 240000
+    } }));
+    show(await ask('add', { name: at('label').value.trim(), page: text(c.response.clientDataJSON), object: text(c.response.attestationObject) }));
+    at('label').value = '';
+    say('', 'Added. From now on you can sign in with it.');
+  });
+};
+
+at('leave').onclick = () => run(async () => { show(await ask('leave')); });
+
+run(async () => { show(await ask('state')); });
+"
+
+/// The project's mark, `docs/assets/icon.svg`.
+priv const MARK: str = r"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' role='img' aria-labelledby='t d'>
+<title id='t'>Bloodwood</title><desc id='d'>A tree whose crown is a domain triangle. Its branches form a directory hierarchy, and a drop of red sap falls below it.</desc>
+<path d='M128 26 30 184h196z' fill='#A32A24' stroke='#A32A24' stroke-width='22' stroke-linejoin='round'/><g fill='none' stroke='#FBEFE3' stroke-width='13' stroke-linecap='round' stroke-linejoin='round'><path d='M128 78v76'/><path d='M74 154 128 100l54 54'/></g><g fill='#FBEFE3'><circle cx='128' cy='72' r='18'/><circle cx='74' cy='156' r='16'/><circle cx='128' cy='156' r='16'/><circle cx='182' cy='156' r='16'/></g><path transform='translate(128 199) scale(1.04)' d='M0 0c9 15 17 23 17 34a17 17 0 0 1-34 0c0-11 8-19 17-34z' fill='#F0524B'/>
+</svg>"

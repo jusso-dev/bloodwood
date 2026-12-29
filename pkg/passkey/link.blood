@@ -1,0 +1,116 @@
+/// The binary part of `msDS-KeyCredentialLink` (MS-ADTS sections 2.2.20.2 to 2.2.20.6), for passkeys.
+namespace passkey
+
+priv const VERSION: u32 = 0x200
+priv const E_ID: u8 = 1
+priv const E_HASH: u8 = 2
+priv const E_MATERIAL: u8 = 3
+priv const E_USAGE: u8 = 4
+priv const E_SOURCE: u8 = 5
+priv const E_DEVICE: u8 = 6
+priv const E_CUSTOM: u8 = 7
+priv const E_USED: u8 = 8
+priv const E_CREATED: u8 = 9
+priv const USAGE_FIDO: u8 = 7
+/// The end of the year 9999.
+priv const LAST_TIME: i64 = 2_650_467_744_000_000_000
+
+/// A passkey as the directory keeps it.
+pub struct Stored {
+    /// The authenticator data from when it was made. It holds the passkey's name and key.
+    pub raw: Vec<u8>
+    /// What the person calls it.
+    pub name: str
+    /// In units of 100 ns since 1601, or 0 when what was stored is no time that can be.
+    pub created: i64
+}
+
+@derive(std.Json)
+priv struct Material {
+    version: i64
+    authData: str
+    x5c: Vec<str>
+    displayName: str
+}
+
+priv fn put(mut out: Vec<u8>, kind: u8, value: [u8]) {
+    let n = value.len()
+    out.push((n & 0xff).to_u8())
+    out.push((n >> 8).to_u8())
+    out.push(kind)
+    out.push_bytes(value)
+}
+
+priv fn time(v: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..8 { out.push(((v >> (8 * i).to_i64()) & 0xff).to_u8()) }
+    out
+}
+
+pub fn encode_stored(s: Stored) -> Vec<u8> fails { Bad } {
+    let text = std.json.encode(Material { version: 1, authData: std.enc.base64_str(s.raw, .Standard), x5c: [], displayName: s.name.clone() })
+    let material: Vec<u8> = std.bytes.of_str(text)
+    if material.len() > 0xffff { fail Bad { why: "the passkey is too large" } }
+    let rest: Vec<u8> = []
+    put(mut rest, E_MATERIAL, material)
+    put(mut rest, E_USAGE, [USAGE_FIDO])
+    put(mut rest, E_SOURCE, [0])
+    let none: [u8; 16] = [0; 16]
+    put(mut rest, E_DEVICE, none)
+    put(mut rest, E_CUSTOM, [1, 0])
+    // This is never brought up to date. A new value from one server would bring back a passkey that somebody
+    // has just removed at another, because the directory merges the values one by one.
+    put(mut rest, E_USED, time(s.created))
+    put(mut rest, E_CREATED, time(s.created))
+    let out: Vec<u8> = [0, 2, 0, 0]
+    put(mut out, E_ID, std.crypto.sha256(material))
+    put(mut out, E_HASH, std.crypto.sha256(rest))
+    out.push_bytes(rest)
+    out
+}
+
+/// Read a value. `None` for a key of another kind, such as Windows Hello's.
+pub fn decode_stored(b: [u8]) -> Option<Stored> fails { Bad } {
+    let short = Bad { why: "the key credential ends too early" }
+    if b.len() < 4 { fail short }
+    if b[0] != 0 || b[1] != 2 || b[2] != 0 || b[3] != 0 { fail Bad { why: "a key credential of an unknown version" } }
+    let at: u64 = 4
+    let last: u8 = 0
+    let material: Vec<u8> = []
+    let id: Vec<u8> = []
+    let usage: u8 = 0
+    let s = Stored { raw: [], name: "", created: 0 }
+    while at < b.len() {
+        if b.len() - at < 3 { fail short }
+        let n = b[at].to_u64() | (b[at + 1].to_u64() << 8)
+        let kind = b[at + 2]
+        at += 3
+        if b.len() - at < n { fail short }
+        if kind <= last { fail Bad { why: "the parts of a key credential are out of order" } }
+        last = kind
+        let v = b[at..at + n].to_vec()
+        at += n
+        match kind {
+            E_ID => id = v
+            E_HASH => if v != std.crypto.sha256(b[at..]).to_vec() { fail Bad { why: "a key credential that was changed" } }
+            E_MATERIAL => material = v
+            E_USAGE => if n == 1 { usage = v[0] }
+            E_USED | E_CREATED => {
+                if n != 8 { fail short }
+                let t: i64 = 0
+                for i in 0u64..8 { t |= v[i].to_i64() << (8 * i).to_i64() }
+                // Others can write here too, and a time near the end of the range would stop whoever counts with it.
+                if kind == E_CREATED && t > 0 && t < LAST_TIME { s.created = t }
+            }
+            _ => {}
+        }
+    }
+    if usage != USAGE_FIDO { return .None }
+    if id != std.crypto.sha256(material).to_vec() { fail Bad { why: "a key credential that was changed" } }
+    let text = std.text.from_utf8_slice(material) catch { _ => fail Bad { why: "a key credential that cannot be read" } }
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let got = try { (c.field("authData")?.as_str()?, c.field("displayName")?.as_str()?) } catch { std.json.Bad { .. } => fail Bad { why: "a key credential that cannot be read" } }
+    s.raw = std.enc.base64_decode_vec(std.bytes.of_str(got.0), .Standard) catch { _ => fail Bad { why: "a key credential that cannot be read" } }
+    s.name = got.1.clone()
+    .Some(s)
+}

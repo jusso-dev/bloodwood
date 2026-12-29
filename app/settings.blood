@@ -17,6 +17,10 @@ pub struct Settings {
     pub web_port: u16 = 19389
     pub kdc_proxy: bool = false
     pub https_port: u16 = 10443
+    pub passkeys: bool = false
+    pub passkey_domain: str = ""
+    pub passkey_addresses: Vec<str> = []
+    pub synced_passkeys: bool = true
     pub web_services: bool = true
     pub addresses: Vec<[u8; 4]> = [[127, 0, 0, 1]]
     pub encrypted_timestamps: bool = true
@@ -54,7 +58,18 @@ web_port = 19389
 # Kerberos over HTTPS at /KdcProxy, for people outside the network. Whoever can reach this port can try
 # passwords, so keep account lockout on. Clients check the certificate in tls/server.pem.
 kdc_proxy = false
+# The account site at /account, where people add passkeys and sign in with them. Whoever can reach it can
+# try passwords too. docs/guide/passkeys.md explains what browsers need.
+passkeys = false
+# The port of both, with TLS.
 https_port = 10443
+# Take passkeys that a person's devices share through their maker's cloud.
+synced_passkeys = true
+# The address that people open, if it is not https:// with this server's name and https_port. Several are
+# separated by spaces.
+# passkey_addresses = https://id.corp.example.test
+# The domain that passkeys belong to. The default is this one. Passkeys stop working when it changes.
+# passkey_domain = corp.example.test
 
 # IPv4 addresses that DNS gives for this server, separated by spaces.
 addresses = 127.0.0.1
@@ -112,6 +127,13 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "web_port" => s.web_port = port(name, value)?
             "https_port" => s.https_port = port(name, value)?
             "kdc_proxy" => s.kdc_proxy = yes(name, value)?
+            "passkeys" => s.passkeys = yes(name, value)?
+            "synced_passkeys" => s.synced_passkeys = yes(name, value)?
+            "passkey_domain" => s.passkey_domain = std.text.lower(value)
+            "passkey_addresses" => {
+                s.passkey_addresses = []
+                for a in std.text.lower(value).split(" ") { if !a.is_empty() { s.passkey_addresses.push(a.clone()) } }
+            }
             "web_services" => s.web_services = yes(name, value)?
             "addresses" => {
                 s.addresses = []
@@ -170,6 +192,24 @@ pub fn Settings.reach(s: Settings) -> Option<str> {
     // Listening everywhere says nothing about where to connect to, but DNS may.
     for a in s.addresses { if a[0] != 127 { return .Some("${a[0]}.${a[1]}.${a[2]}.${a[3]}:${s.ldaps_port}") } }
     .None
+}
+
+/// Where the account site is, and the domain of its passkeys. Browsers let a page use the passkeys of its
+/// own host and of the domains above it, and nothing else.
+pub fn Settings.passkey_site(s: Settings, host: str, domain: str) -> (str, Vec<str>) fails { Failure } {
+    let own = std.text.lower(if s.passkey_domain.is_empty() { domain } else { s.passkey_domain })
+    // Browsers refuse domains that anybody can register names under, and those without a dot are the first.
+    if !own.contains(".") || own.starts_with(".") || own.ends_with(".") || own.contains("/") || own.contains(":") { fail failure("passkey_domain takes a domain such as corp.example.test: '$own'") }
+    let at: Vec<str> = if s.passkey_addresses.is_empty() { ["https://${std.text.lower(host)}${if s.https_port == 443 { "" } else { ":${s.https_port}" }}"] } else { s.passkey_addresses.clone() }
+    for a in at {
+        let name = a.strip_prefix("https://") ?? ""
+        let colon = name.find(":") ?? name.len()
+        let port: str = if colon < name.len() { name[colon + 1..].clone() } else { "1" }
+        if colon == 0 || name.contains("/") || port == "443" || !((dir.parse_u64(port) ?? 0) >= 1 && (dir.parse_u64(port) ?? 0) <= 65535) { fail failure("passkey_addresses takes addresses such as https://id.$own or https://id.$own:8443, without a path and without the usual port 443: '$a'") }
+        let on: str = name[..colon].clone()
+        if on != own && !on.ends_with(".$own") { fail failure("Browsers do not let the page at $a use passkeys of $own. Change passkey_addresses or passkey_domain") }
+    }
+    (own, at)
 }
 
 pub fn Settings.config(s: Settings) -> dc.Config {

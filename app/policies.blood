@@ -143,6 +143,16 @@ test "settings files read back what the template says" {
     assert s.ldap_port == 10389 && !s.allow_netlogon
     assert read_settings(template_with(1000))?.ldap_port == 11389
     assert s.gcs_port == 13269 && read_settings("gc_port = 14268")?.gcs_port == 14269
+    // Where the account site is. Browsers have to accept it for the domain.
+    assert s.passkey_site("DC1.corp.example.test", "corp.example.test")?.1 == ["https://dc1.corp.example.test:10443"]
+    let placed = read_settings("passkey_domain = Example.test\npasskey_addresses = https://id.example.test https://example.test:8443")?
+    let at = placed.passkey_site("dc1.corp.example.test", "corp.example.test")?
+    assert at.0 == "example.test" && at.1 == ["https://id.example.test", "https://example.test:8443"]
+    for bad in ["passkey_addresses = http://id.corp.example.test", "passkey_addresses = https://id.corp.example.test/", "passkey_addresses = https://id.corp.example.test:443", "passkey_addresses = https://id.corp.example.test:70000",
+        "passkey_addresses = https://id.corp.example.net", "passkey_addresses = https://notcorp.example.test", "passkey_addresses = https://", "passkey_domain = test", "passkey_domain = other.test"] {
+        let odd = read_settings(bad)?
+        assert (try odd.passkey_site("dc1.corp.example.test", "corp.example.test")).is_err()
+    }
     for bad in ["ldap_port", "ldap_port = x", "ldap_port = 0", "nonsense = 1", "allow_netlogon = maybe", "allow_rc4 = true", "allow_rc4 = maybe", "allow_unsigned = true"] { assert (try read_settings(bad)).is_err() }
     // A file from before still works when it had these off.
     let _ = read_settings("allow_rc4 = false\nallow_unsigned = false\nallow_cleartext_bind = false")?

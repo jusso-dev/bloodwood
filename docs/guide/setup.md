@@ -99,7 +99,11 @@ know, and says which. A changed port or address also has to be corrected in [DNS
 | `web_services` | `true` | Active Directory Web Services |
 | `web_port` | `19389` | Its port. Microsoft's module only looks at 9389 |
 | `kdc_proxy` | `false` | Kerberos over HTTPS. See [Signing in](sign-in.md) |
-| `https_port` | `10443` | Its port |
+| `passkeys` | `false` | The account site, for passkeys. See [Passkeys](passkeys.md) for this and the next three |
+| `passkey_addresses` | none | The addresses that people open it at, if not this server's name with `https_port` |
+| `passkey_domain` | none | The domain that passkeys belong to, if not this one |
+| `synced_passkeys` | `true` | Take passkeys that a person's devices share |
+| `https_port` | `10443` | The port of Kerberos over HTTPS and the account site |
 | `ticket_hours` | `10` | How long a Kerberos ticket lasts |
 | `renew_days` | `7` | How long it can be renewed. `0` turns renewing off |
 | `clock_skew_minutes` | `5` | How far a client's clock may be off |
@@ -146,6 +150,7 @@ does that.
 
 The settings file is never rewritten. A setting that is new keeps its default until you add its line.
 What a new version adds to new forests, such as console property pages, is not added to an old one.
+[Passkeys](passkeys.md#what-changes-on-upgrade) are the exception.
 There is no test that upgrades from one version to the next, which is why the copy comes first.
 
 Files from before 29 December 2026 may still say `allow_rc4`, `allow_unsigned` or

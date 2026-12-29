@@ -28,6 +28,8 @@ pub service PublicKeys {
     fn signed_list(authority: Vec<u8>, how: pki.How, message: Vec<u8>, signature: Vec<u8>) -> bool;
     /// Sign with this server's key: ECDSA on P-256 with SHA-256.
     fn sign(message: Vec<u8>) -> Vec<u8>;
+    /// Whether the holder of a passkey signed a message.
+    fn proved(key: passkey.Key, message: Vec<u8>, signature: Vec<u8>) -> bool;
     /// The public point for a secret, and the secret shared with another point, on P-256.
     fn exchange(secret: Vec<u8>, theirs: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)>;
 }
@@ -38,6 +40,7 @@ pub layer NoPublicKeys: PublicKeys {
     fn signed(_certificate: Vec<u8>, _how: pki.How, _message: Vec<u8>, _signature: Vec<u8>) -> bool { false }
     fn signed_list(_authority: Vec<u8>, _how: pki.How, _message: Vec<u8>, _signature: Vec<u8>) -> bool { false }
     fn sign(_message: Vec<u8>) -> Vec<u8> { [] }
+    fn proved(_key: passkey.Key, _message: Vec<u8>, _signature: Vec<u8>) -> bool { false }
     fn exchange(_secret: Vec<u8>, _theirs: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> { .None }
 }
 

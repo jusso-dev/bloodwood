@@ -1,0 +1,88 @@
+/// Tests of the forms that passkeys come in. The standard's own examples are in the server program's
+/// tests, because checking signatures needs the TLS package.
+namespace passkey
+
+priv fn hex(s: str) -> Vec<u8> { std.enc.hex_decode_vec(s) ?? [] }
+
+priv fn cbor_problem(s: str) -> str {
+    let _ = read_item(hex(s), 0) catch { Bad { why } => return why }
+    ""
+}
+
+test "CBOR is read in its one form only" {
+    let (m, end) = read_item(hex("a3010203262001"), 0)?
+    assert end == 7 && m.int_at(1) == .Some(2) && m.int_at(3) == .Some(-7) && m.int_at(-1) == .Some(1) && m.int_at(2).is_none()
+    assert cbor_problem("1817") == "a number in too many bytes" && cbor_problem("1818").is_empty()
+    assert cbor_problem("1900ff") == "a number in too many bytes" && cbor_problem("190100").is_empty()
+    assert cbor_problem("a201010102") == "a name that comes twice"
+    assert cbor_problem("5f4101ff") == "a length that is not given"
+    assert cbor_problem("c000") == "a tag" && cbor_problem("fb3ff0000000000000") == "a value that is not expected"
+    assert cbor_problem("8181818181") == "it is nested too deeply" || cbor_problem("8181818181") == "it ends too early"
+    assert cbor_problem("818181818101") == "it is nested too deeply" && cbor_problem("8181818101").is_empty()
+    assert cbor_problem("61ff") == "text that is not UTF-8"
+    // Lengths near the end of the range do not wrap around.
+    for s in ["5bffffffffffffffff00", "9bffffffffffffffff00", "bbffffffffffffffff00", "7bfffffffffffffff800"] { assert cbor_problem(s) == "it ends too early" }
+    assert cbor_problem("1bffffffffffffffff") == "a number that is too large" && cbor_problem("3bffffffffffffffff") == "a number that is too large"
+}
+
+test "random bytes never trap the readers" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b: Vec<u8> = []
+    for _ in 0u64..t.pick(90) { b.push(t.pick(256).to_u8()) }
+    let _ = try read_item(b, 0)
+    let _ = try read_data(b)
+    let _ = try decode_stored(b)
+    // Past the first checks, too.
+    let front: [u8; 32] = [0; 32]
+    let c: Vec<u8> = front.to_vec()
+    c.push_bytes([0xc1, 0, 0, 0, 0])
+    c.push_bytes(b)
+    let _ = try read_data(c)
+    let d: Vec<u8> = [0, 2, 0, 0]
+    d.push_bytes(b)
+    let _ = try decode_stored(d)
+    // And a good one with a few bytes changed.
+    let e = sample("corp.example.test")
+    for _ in 0u64..1 + t.pick(4) {
+        let at = t.pick(e.len())
+        e[at] = t.pick(256).to_u8()
+    }
+    let _ = try read_data(e)
+}
+
+/// Authenticator data for `site` with an Ed25519 key.
+priv fn sample(site: str) -> Vec<u8> {
+    let b: Vec<u8> = std.crypto.sha256(std.bytes.of_str(site)).to_vec()
+    b.push_bytes([0x45, 0, 0, 0, 1])
+    let model: [u8; 16] = [7; 16]
+    b.push_bytes(model)
+    b.push_bytes([0, 3, 9, 8, 7])
+    b.push_bytes(hex("a4010103272006215820"))
+    let key: [u8; 32] = [5; 32]
+    b.push_bytes(key)
+    b
+}
+
+test "a passkey comes back from the directory as it went in" {
+    let raw = sample("corp.example.test")
+    let d = read_data(raw)?
+    let .Some(m) = d.made else { assert false; return }
+    assert m.id == [9, 8, 7] && m.key is .Ed25519 { .. } && d.count == 1 && !d.may_sync()
+    let b = encode_stored(Stored { raw: raw.clone(), name: "Ann's \"blue\" key ✓", created: 134_000_000_000_000_000 })?
+    let .Some(s) = decode_stored(b)? else { assert false; return }
+    assert s.raw == raw && s.name == "Ann's \"blue\" key ✓" && s.created == 134_000_000_000_000_000
+    // Every changed byte in what is hashed is noticed.
+    for i in [45u64, 80, 200, b.len() - 1] {
+        let x = b.clone()
+        x[i] = x[i] ^ 1
+        assert (try decode_stored(x)).is_err()
+    }
+    // Times that cannot be do no harm.
+    for t in [0x7fff_ffff_ffff_ffffi64, -0x7fff_ffff_ffff_ffff, -1, 0, 2_650_467_744_000_000_000] {
+        let x = encode_stored(Stored { raw: raw.clone(), name: "", created: t })?
+        if decode_stored(x)? is .Some(o) { assert o.created == 0 } else { assert false }
+    }
+    // Something behind the key.
+    raw.push(0)
+    assert (try read_data(raw)).is_err()
+}

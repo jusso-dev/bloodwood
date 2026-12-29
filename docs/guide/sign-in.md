@@ -108,7 +108,7 @@ The flag `sensitive-not-delegated` on a user, or membership of Protected Users, 
 
 When a password was just changed at another server, this one asks the PDC emulator before it refuses.
 
-**Limits:** no ticket in a cloud, no passkeys yet, no cross-realm trust with anything but
+**Limits:** no ticket in a cloud, no ticket for a [passkey](passkeys.md) yet, no cross-realm trust with anything but
 [another Bloodwood forest](trusts.md).
 
 **Roadmap:** [authentication](../roadmap/authentication.md).

@@ -1,0 +1,111 @@
+/// The part of CBOR (RFC 8949) that authenticators use. CTAP2 asks for one exact form, so anything
+/// else is refused: unknown lengths, tags, fractions, numbers in more bytes than they need, and a
+/// name that comes twice.
+namespace passkey
+
+pub struct Bad { why: str }
+
+pub enum Item {
+    Int(i64)
+    Bytes(Vec<u8>)
+    Text(str)
+    List(Vec<Item>)
+    Map(Vec<(Item, Item)>)
+    Bool(bool)
+    Null
+}
+
+/// CTAP2 allows four levels.
+priv const DEEPEST: u64 = 4
+
+/// The kind and the number at the front of an item, and where its content starts.
+priv fn head(b: [u8], at: u64) -> (u8, u64, u64) fails { Bad } {
+    if at >= b.len() { fail Bad { why: "it ends too early" } }
+    let kind = b[at] >> 5
+    let low = b[at] & 0x1f
+    if low < 24 { return (kind, low.to_u64(), at + 1) }
+    if low > 27 { fail Bad { why: "a length that is not given" } }
+    let n = 1u64 << (low - 24).to_u64()
+    if b.len() - at - 1 < n { fail Bad { why: "it ends too early" } }
+    let v: u64 = 0
+    for i in 0u64..n { v = (v << 8) | b[at + 1 + i].to_u64() }
+    let least: u64 = match n { 1 => 24, 2 => 0x100, 4 => 0x1_0000, _ => 0x1_0000_0000 }
+    if v < least { fail Bad { why: "a number in too many bytes" } }
+    (kind, v, at + 1 + n)
+}
+
+/// Read the item at `at`. Returns it with the place where it ends.
+pub fn read_item(b: [u8], at: u64) -> (Item, u64) fails { Bad } { item(b, at, 0)? }
+
+priv fn item(b: [u8], at: u64, depth: u64) -> (Item, u64) fails { Bad } {
+    if depth > DEEPEST { fail Bad { why: "it is nested too deeply" } }
+    let (kind, n, from) = head(b, at)?
+    match kind {
+        0 | 1 => {
+            if n > 0x7fff_ffff_ffff_ffff { fail Bad { why: "a number that is too large" } }
+            (.Int(if kind == 0 { n.to_i64() } else { -1 - n.to_i64() }), from)
+        }
+        2 | 3 => {
+            if n > b.len() - from { fail Bad { why: "it ends too early" } }
+            let part = b[from..from + n].to_vec()
+            if kind == 2 { return (.Bytes(part), from + n) }
+            let text = std.text.from_utf8_slice(part) catch { _ => fail Bad { why: "text that is not UTF-8" } }
+            (.Text(text), from + n)
+        }
+        4 | 5 => {
+            // Every item takes a byte at least, so this also limits the memory.
+            if n > b.len() - from { fail Bad { why: "it ends too early" } }
+            let next = from
+            if kind == 4 {
+                let list: Vec<Item> = []
+                for _ in 0u64..n {
+                    let (x, end) = item(b, next, depth + 1)?
+                    list.push(move x)
+                    next = end
+                }
+                return (.List(list), next)
+            }
+            let map: Vec<(Item, Item)> = []
+            let names: Vec<Vec<u8>> = []
+            for _ in 0u64..n {
+                let (k, mid) = item(b, next, depth + 1)?
+                let name = b[next..mid].to_vec()
+                if names.any({ x => x == name }) { fail Bad { why: "a name that comes twice" } }
+                names.push(name)
+                let (v, end) = item(b, mid, depth + 1)?
+                map.push((move k, move v))
+                next = end
+            }
+            (.Map(map), next)
+        }
+        7 => match n {
+            20 => (.Bool(false), from)
+            21 => (.Bool(true), from)
+            22 => (.Null, from)
+            _ => fail Bad { why: "a value that is not expected" }
+        }
+        _ => fail Bad { why: "a tag" }
+    }
+}
+
+/// The value that a map has under a number.
+pub fn Item.at(m: Item, n: i64) -> Option<view Item> from { m } {
+    if m is .Map(l) { for i in 0u64..l.len() { if l[i].0 is .Int(k) { if k == n { return .Some(l[i].1) } } } }
+    .None
+}
+
+/// The value that a map has under a name.
+pub fn Item.named(m: Item, name: str) -> Option<view Item> from { m } {
+    if m is .Map(l) { for i in 0u64..l.len() { if l[i].0 is .Text(k) { if k == name { return .Some(l[i].1) } } } }
+    .None
+}
+
+pub fn Item.int_at(m: Item, n: i64) -> Option<i64> {
+    if m.at(n) is .Some(x) { if x is .Int(v) { return .Some(v) } }
+    .None
+}
+
+pub fn Item.bytes_at(m: Item, n: i64) -> Option<Vec<u8>> {
+    if m.at(n) is .Some(x) { if x is .Bytes(v) { return .Some(v.clone()) } }
+    .None
+}

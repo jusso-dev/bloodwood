@@ -597,15 +597,7 @@ priv fn Session.simple_bind(mut s: Session, mut c: Core, id: i64, name: str, pas
         return .Some(result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs encryption or signing for this bind"))
     }
     let text = std.text.from_utf8_slice(password) catch { _ => return .Some(sign_in_error(.BadPassword)) }
-    let account = c.bind_name(name) ?? 0
-    // Names can also lead to groups and deleted users. A wrong password must not count against those.
-    let is_user = if c.dit.get(account) is .Some(o) { !o.is_deleted() && c.dit.is_a(o, "user") } else { false }
-    if !is_user {
-        c.log("sign-in failed for '$name': no such account")
-        // Spend the time a real check would, so timing does not reveal which names exist.
-        let _ = try crypt.string_to_key(crypt.AES256_SHA1, text, b"none", 0)
-        return .Some(sign_in_error(.NoSuchUser))
-    }
+    let .Some(account) = c.user_named(name, text) else { return .Some(sign_in_error(.NoSuchUser)) }
     let r = c.check_password(account, text)
     if r is .Some(why) {
         c.log("sign-in failed for '$name': $why")
@@ -617,6 +609,17 @@ priv fn Session.simple_bind(mut s: Session, mut c: Core, id: i64, name: str, pas
     }
     s.sign_in(c, account)
     .Some(ldap.Outcome {})
+}
+
+/// The user that somebody with a name and a password wants to be.
+pub fn Core.user_named(mut c: Core, name: str, password: str) -> Option<u64> {
+    let account = c.bind_name(name) ?? 0
+    // Names can also lead to groups and deleted users. A wrong password must not count against those.
+    if c.dit.get(account) is .Some(o) { if !o.is_deleted() && c.dit.is_a(o, "user") { return .Some(account) } }
+    c.log("sign-in failed for '$name': no such account")
+    // Spend the time a real check would, so timing does not reveal which names exist.
+    let _ = try crypt.string_to_key(crypt.AES256_SHA1, password, b"none", 0)
+    .None
 }
 
 /// The account that the name in a simple bind means, trying each form in Active Directory's order

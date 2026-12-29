@@ -1,0 +1,60 @@
+/// `msDS-KeyCredentialLink`: the public keys that an account signs in with.
+namespace dir
+
+pub const KEY_ATTR: str = "msDS-KeyCredentialLink"
+
+/// The rows of `share/schema/attributes.tsv` for it and its back link. Forests from before these were in
+/// the table learn them from here.
+pub const KEY_ROWS: str = "ms-DS-Key-Credential-Link\tmsDS-KeyCredentialLink\t1.2.840.113556.1.4.2328\t5b47d60f-6090-40b2-9f37-2a4de88f3063\t2.5.5.7\t127\t0\t2220\t\t\t0\t16\t0\t0\t9b026da6-0d3c-465c-8bee-5199d7165cba
+ms-DS-Key-Credential-Link-BL\tmsDS-KeyCredentialLink-BL\t1.2.840.113556.1.4.2329\t938ad788-225f-4eee-93b9-ad24a159e1db\t2.5.5.1\t127\t0\t2221\t\t\t0\t17\t0\t0\t"
+
+/// Whether the schema has the attributes, and whether accounts may have them.
+pub fn Dit.has_key_attributes(d: Dit) -> bool { d.schema.attr_id(KEY_ATTR).is_some() && d.schema.attr_id("$KEY_ATTR-BL").is_some() }
+
+pub fn Dit.knows_keys(d: Dit) -> bool {
+    for x in [("user", KEY_ATTR), ("top", "$KEY_ATTR-BL")] {
+        let .Some(a) = d.schema.attr_id(x.1) else { return false }
+        let .Some(c) = d.schema.class_id(x.0) else { return false }
+        if !d.schema.class(c).all_may.contains(a) { return false }
+    }
+    true
+}
+
+/// Add the attributes to the schema. The caller holds the schema role, has opened a transaction, and
+/// rebuilds the schema at its end.
+pub fn Dit.learn_keys(mut d: Dit) needs { std.sys.Random } fails { Fault } {
+    let schema = d.dn(d.heads.schema)
+    let who = Viewer.system()
+    let how = How { is_private: true }
+    for a in read_attributes(KEY_ROWS)? {
+        let mods: Vec<Mod> = [put("objectClass", "attributeSchema")]
+        mods.append_move(attribute_mods(a))
+        let _ = d.add(who, "CN=${escape_rdn(a.cn)},$schema", mods, how)?
+    }
+}
+
+/// Let classes have those attributes. This is a step of its own, because it can only name attributes that
+/// the schema has already.
+pub fn Dit.place_keys(mut d: Dit) needs { std.sys.Random } fails { Fault } {
+    let schema = d.dn(d.heads.schema)
+    for x in [("User", KEY_ATTR), ("Top", "$KEY_ATTR-BL")] {
+        d.modify(Viewer.system(), d.resolve("CN=${x.0},$schema")?, [put("systemMayContain", x.1)], How { is_private: true, permissive: true })?
+    }
+}
+
+/// The binary parts of an account's keys.
+pub fn Dit.credentials_of(d: Dit, o: Obj) -> Vec<Vec<u8>> {
+    let .Some(a) = d.schema.attr_id(KEY_ATTR) else { return [] }
+    let out: Vec<Vec<u8>> = []
+    for v in o.values(a) { if v.len() > 8 { out.push(v[8..].to_vec()) } }
+    out
+}
+
+/// Take keys from an account, and add one. Either can be empty.
+pub fn Dit.change_keys(mut d: Dit, id: u64, remove: Vec<Vec<u8>>, add: [u8]) needs { std.sys.Random } fails { Fault } {
+    let dn = d.dn(id)
+    let mods: Vec<Mod> = []
+    if remove.len() > 0 { mods.push(Mod { kind: .Delete, attr: KEY_ATTR, values: remove.map({ r => text_bytes("B:${r.len() * 2}:${std.enc.hex_str(r)}:$dn") }) }) }
+    if add.len() > 0 { mods.push(Mod { kind: .Add, attr: KEY_ATTR, values: [text_bytes("B:${add.len() * 2}:${std.enc.hex_str(add)}:$dn")] }) }
+    d.modify(Viewer.system(), id, mods, How { is_private: true })?
+}

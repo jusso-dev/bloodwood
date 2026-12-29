@@ -12,6 +12,7 @@ owns the sockets, the clock and the disk.
    LDAP, KDC, kpasswd, DNS, locator, SMB, RPC, web services
      |        |       |       |        |        |
    ldap    krb pki   gss     dns   smb rpc ndr  web   wire formats
+           passkey                              http
      |        |       |       |        |        |
      +--------+--- asn1 ------+--------+--------+
                     |
@@ -173,6 +174,28 @@ or odd lengths, chunked bodies, bare line ends. The server answers for its own d
 passes a message on, so it cannot be used to reach other machines. These connections last 20 seconds at
 most and get a quarter of all places, at most 64, so that a crowd outside cannot shut out the clients
 inside.
+
+## Passkeys (`pkg/passkey`, `pkg/dc/site.blood`, `pkg/dc/site_page.blood`)
+
+`pkg/passkey` holds what the WebAuthn standard says: CBOR in its one form, the data of an authenticator, the
+rules for a new passkey and for a sign-in, and the form in which the directory keeps one
+(`msDS-KeyCredentialLink`). It checks no signatures, because that needs the TLS package. The program does,
+through `PublicKeys`, as it does for certificates.
+
+`site.blood` answers the account site on the HTTPS port: one page with its script, and a few requests in JSON.
+A question to a browser is a random value with an end and a keyed hash over both, what it is for and whom
+it is for, so nothing is kept until it is answered. An answer counts once. Visits are kept in memory by the
+hash of what the browser holds, and each request looks at the account again. Requests that change something
+need the site's own `Origin` and a JSON body, which a page elsewhere cannot send.
+
+Using a passkey writes nothing to it. The directory merges the values of a link one by one, so a value that
+was rewritten at one server would bring back a passkey that another server has just removed.
+
+`site_page.blood` is the only script in the project. It puts what the server says on the page as text, and its
+headers forbid anything from another place.
+
+A forest from before this learns the two attributes from the server with the schema role
+(`Core.prepare_passkeys`).
 
 ## File sharing and remote procedure calls (`pkg/dc/smb_session.blood`, `rpc_*.blood`)
 

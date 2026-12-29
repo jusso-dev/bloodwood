@@ -118,6 +118,7 @@ pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio,
         }
         "gpo" => c.group_policies(p.base, verb, a)?
         "certificate" => c.certificates(p, verb, a)?
+        "passkey" => c.passkeys(p, verb, a)?
         "roles" => if verb == "take" { c.take_roles(a)? } else { c.roles(p.base, p.config)? }
         "feature" => {
             if verb != "enable" || a.word(2, "a feature name")? != "recycle-bin" { fail failure("Use: feature enable recycle-bin") }
@@ -184,6 +185,8 @@ priv fn readable_value(name: str, v: Vec<u8>) -> str {
 priv fn when(ft: i64) -> str {
     if ft == 0 { return "never" }
     if ft == dir.NEVER { return "never" }
+    // Counting in nanoseconds ends in 1677 and 2262, and anybody who may write such a value can go further.
+    if ft < 25_000_000_000_000_000 || ft > 208_000_000_000_000_000 { return "at no real time" }
     std.time.format_rfc3339(std.time.Timestamp { ns: dir.from_filetime(ft) * 1_000_000_000 })
 }
 

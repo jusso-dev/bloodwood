@@ -1,0 +1,8 @@
+/// Passkeys (WebAuthn Level 3), and the form in which the directory keeps them (MS-ADTS section
+/// 2.2.20). Pure functions: no
+/// host access, and no signatures either. The server program checks those.
+Package {
+    name: "passkey"
+    version: "0.1.0"
+    caps: []
+}

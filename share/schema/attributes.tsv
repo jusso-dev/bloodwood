@@ -1419,3 +1419,5 @@ Winsock-Addresses	winsockAddresses	1.2.840.113556.1.4.142	bf967a79-0de6-11d0-a28
 WWW-Home-Page	wWWHomePage	1.2.840.113556.1.2.464	bf967a7a-0de6-11d0-a285-00aa003049e2	2.5.5.12	64	1		1	2048	0	16	0	0	e45795b3-9455-11d1-aebd-0000f80367c1
 X121-Address	x121Address	2.5.4.24	bf967a7b-0de6-11d0-a285-00aa003049e2	2.5.5.6	18	0		1	15	0	16	0	0	77b5b886-944a-11d1-aebd-0000f80367c1
 x500uniqueIdentifier	x500uniqueIdentifier	2.5.4.45	d07da11f-8a3d-42b6-b0aa-76c962be719a	2.5.5.10	127	0				0	0	0	0	
+ms-DS-Key-Credential-Link	msDS-KeyCredentialLink	1.2.840.113556.1.4.2328	5b47d60f-6090-40b2-9f37-2a4de88f3063	2.5.5.7	127	0	2220			0	16	0	0	9b026da6-0d3c-465c-8bee-5199d7165cba
+ms-DS-Key-Credential-Link-BL	msDS-KeyCredentialLink-BL	1.2.840.113556.1.4.2329	938ad788-225f-4eee-93b9-ad24a159e1db	2.5.5.1	127	0	2221			0	17	0	0	

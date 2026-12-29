@@ -1,0 +1,466 @@
+/// The account site: a page where people sign in with a password or a passkey, and look after their
+/// passkeys. The page is in `site_page.blood`. This is what answers it.
+///
+/// Nothing about a person is said to anybody who has not signed in. Everything that changes something
+/// has to come from the site's own page, which the browser vouches for in the `Origin` header.
+namespace dc
+
+priv const HOME: str = "/account"
+/// A sign-in lasts this many seconds. It is short, because whoever has it can add a passkey.
+pub const VISIT_LIFE: i64 = 600
+/// How long a person has to answer the browser's question. Shorter than [[Core.first_use]] remembers.
+priv const ASK_LIFE: i64 = 300
+/// One account's passkeys, and everybody's visits.
+pub const MOST_KEYS: u64 = 10
+priv const MOST_VISITS: u64 = 20000
+priv const LONGEST_BODY: u64 = 65536
+/// One account's visits at a time. The oldest gives way, so that nobody can take everybody's places.
+priv const MOST_AT_ONCE: u64 = 20
+/// `__Host-` makes the browser insist on TLS, on this very host and on the whole site.
+priv const COOKIE: str = "__Host-bloodwood"
+
+/// Somebody who has signed in.
+priv struct Visit {
+    account: u64
+    since: i64
+    /// When the password was last set. A new password ends every visit.
+    password: i64
+    by_passkey: bool
+    /// The passkey that it began with. When an administrator takes that away, the visit ends too.
+    key: Vec<u8> = []
+}
+
+pub struct Site {
+    /// Marks this server's own questions. New at each start.
+    priv secret: Vec<u8>
+    /// By the hash of what the browser keeps.
+    priv visits: Map<str, Visit>
+    /// How often each passkey says it was used, for those that count.
+    priv counts: Map<str, u32>
+}
+
+pub fn Site.new() -> Site { Site { secret: [], visits: Map.new(), counts: Map.new() } }
+
+@derive(std.Json)
+priv struct ByPassword { name: str, password: str }
+
+/// A browser's answer. The parts are in base64url.
+@derive(std.Json)
+priv struct ByPasskey { id: str, page: str, data: str, signature: str, user: str }
+
+@derive(std.Json)
+priv struct NewPasskey { name: str, page: str, object: str }
+
+@derive(std.Json)
+priv struct OldPasskey { id: str }
+
+@derive(std.Json)
+priv struct Problem { problem: str }
+
+@derive(std.Json)
+priv struct Question { challenge: str, site: str }
+
+@derive(std.Json)
+priv struct NewQuestion { challenge: str, site: str, forest: str, user: str, name: str, shown: str, methods: Vec<i64>, have: Vec<str> }
+
+@derive(std.Json)
+priv struct KeyShown { id: str, name: str, created: i64, synced: bool }
+
+@derive(std.Json)
+priv struct State { domain: str, signed_in: bool, name: str, account: str, by_passkey: bool, room: bool, passkeys: Vec<KeyShown> }
+
+/// What to send back.
+priv struct Answer { status: u32, body: str, cookie: str = "" }
+
+priv fn no(status: u32, why: str) -> Answer { Answer { status, body: std.json.encode(Problem { problem: why.clone() }) } }
+
+priv fn url64(b: [u8]) -> str { std.enc.base64_str(b, .UrlNoPad) }
+
+priv fn from_url64(s: str) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(s), .UrlNoPad) catch { _ => [] } }
+
+/// Seconds since 1970 from the directory's time.
+priv fn seconds(t: i64) -> i64 { if t <= 0 { 0 } else { t / 10_000_000 - 11_644_473_600 } }
+
+/// Whether this path belongs to the site.
+pub fn is_site(path: str) -> bool { path == HOME || path.starts_with("$HOME/") }
+
+/// Headers for everything that the site sends. The page may load its own parts and nothing else, no other
+/// page may show it in a frame, and scripts in it cannot come from anywhere but here.
+priv fn guarded(cookie: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [
+        ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Opener-Policy", "same-origin"), ("Cross-Origin-Resource-Policy", "same-origin"),
+        ("Permissions-Policy", "publickey-credentials-get=(self), publickey-credentials-create=(self)"),
+    ]
+    if !cookie.is_empty() { out.push(("Set-Cookie", "$COOKIE=$cookie; Path=/; Secure; HttpOnly; SameSite=Strict")) }
+    out
+}
+
+/// Answer one request to the site.
+pub fn Core.answer_site(mut c: Core, q: http.Request) -> Vec<u8> needs { Store, PublicKeys, std.sys.Random } {
+    if !c.config.passkeys || !is_site(q.path) { return http.respond_with(404, "", guarded(""), []) }
+    if q.method == "GET" {
+        let part: Option<(str, str)> = match q.path {
+            "/account" => .Some(("text/html; charset=utf-8", PAGE.replace("{domain}", c.dit.dns_domain())))
+            "/account/page.js" => .Some(("text/javascript; charset=utf-8", SCRIPT.clone()))
+            "/account/page.css" => .Some(("text/css; charset=utf-8", STYLE.clone()))
+            "/account/mark.svg" => .Some(("image/svg+xml", MARK.clone()))
+            _ => .None
+        }
+        let .Some(p) = part else { return http.respond_with(404, "", guarded(""), []) }
+        return http.respond_with(200, p.0, guarded(""), std.bytes.of_str(p.1))
+    }
+    let a = c.site_step(q)
+    http.respond_with(a.status, "application/json", guarded(a.cookie), std.bytes.of_str(a.body))
+}
+
+priv fn Core.site_step(mut c: Core, q: http.Request) -> Answer needs { Store, PublicKeys, std.sys.Random } {
+    if q.method != "POST" { return no(405, "That is not something to ask for.") }
+    // Another site's page can make a browser send requests here, but not with this header and this kind.
+    if !c.config.passkey_origins.contains(q.header("origin") ?? "") {
+        c.log("the account site refused a request from the page '${plain(q.header("origin") ?? "")}'")
+        return no(403, "Open this page at ${c.config.passkey_origins.get_cloned(0) ?? "its own address"}$HOME.")
+    }
+    if (q.header("content-type") ?? "") != "application/json" || q.body.len() > LONGEST_BODY { return no(415, "That is not something to ask for.") }
+    if !c.dit.knows_keys() { return no(503, "This forest has no place for passkeys yet. The server that holds the schema role has to be started with passkeys on.") }
+    if c.site.secret.is_empty() { c.site.secret = std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") } }
+    let text = std.text.from_utf8_slice(q.body) catch { _ => return no(400, "That cannot be read.") }
+    let token = q.token()
+    let visit = c.visit(token)
+    let bad = no(400, "That cannot be read.")
+    match q.path {
+        "/account/state" => c.state(visit)
+        "/account/password" => c.by_password(std.json.decode<ByPassword>(text) catch { _ => return bad })
+        "/account/ask" => {
+            let q = c.site_question("use", 0) catch { _ => return no(503, "The server cannot do this now.") }
+            Answer { status: 200, body: std.json.encode(Question { challenge: url64(q), site: c.config.passkey_domain.clone() }) }
+        }
+        "/account/passkey" => c.by_passkey(std.json.decode<ByPasskey>(text) catch { _ => return bad })
+        "/account/leave" => {
+            let _ = c.site.visits.remove(visit_key(token))
+            let a = c.state(.None)
+            // An empty value that is over at once.
+            Answer { cookie: "; Max-Age=0", ..a }
+        }
+        _ => {
+            let .Some(v) = visit else { return no(403, "Sign in again.") }
+            match q.path {
+                "/account/new" => c.ask_new(v)
+                "/account/add" => c.add_passkey(v, std.json.decode<NewPasskey>(text) catch { _ => return bad })
+                "/account/remove" => c.remove_passkey(v, visit_key(token), std.json.decode<OldPasskey>(text) catch { _ => return bad })
+                _ => no(404, "That is not something to ask for.")
+            }
+        }
+    }
+}
+
+/// Text from outside, for the log: short, and on one line.
+priv fn plain(s: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s) { if b >= 0x20 && b < 0x7f && out.len() < 100 { out.push(b) } }
+    dir.bytes_text(out)
+}
+
+/// What the browser keeps for a visit.
+priv fn http.Request.token(q: http.Request) -> str {
+    for part in (q.header("cookie") ?? "").split(";") {
+        let p = part.trim()
+        if p.starts_with("$COOKIE=") { return p[COOKIE.len() + 1..].clone() }
+    }
+    ""
+}
+
+priv fn visit_key(token: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(token))) }
+
+/// The visit that a browser is on, if it still counts.
+priv fn Core.visit(mut c: Core, token: str) -> Option<Visit> {
+    if token.is_empty() { return .None }
+    let key = visit_key(token)
+    let .Some(v) = c.site.visits.get_cloned(key) else { return .None }
+    let good = false
+    if c.dit.now - v.since < VISIT_LIFE && c.dit.now >= v.since {
+        if c.dit.get(v.account) is .Some(o) { good = c.dit.sign_in_refusal(o, false).is_none() && (o.int(dir.A_PWD_LAST_SET) ?? 0) == v.password && (v.key.is_empty() || c.passkeys_of(o).any({ k => made_id(k.2) == v.key })) }
+    }
+    if good { return .Some(v) }
+    let _ = c.site.visits.remove(key)
+    .None
+}
+
+/// Begin a visit, and tell the browser.
+priv fn Core.welcome(mut c: Core, account: u64, key: Vec<u8>) -> Answer needs { std.sys.Random } {
+    let now = c.dit.now
+    let mine: Vec<(i64, str)> = []
+    for k in c.site.visits.keys() { if c.site.visits.get_cloned(k) is .Some(v) { if v.account == account { mine.push((v.since, k.clone())) } } }
+    if mine.len() >= MOST_AT_ONCE {
+        mine.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+        for i in 0u64..mine.len() + 1 - MOST_AT_ONCE { let _ = c.site.visits.remove(mine[i].1) }
+    }
+    if c.site.visits.len() >= MOST_VISITS { c.site.visits.retain({ _, v => now - v.since < VISIT_LIFE }) }
+    if c.site.visits.len() >= MOST_VISITS { return no(503, "Too many people are signed in. Try again in a few minutes.") }
+    let token = url64(std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") })
+    let password = if c.dit.get(account) is .Some(o) { o.int(dir.A_PWD_LAST_SET) ?? 0 } else { 0 }
+    let v = Visit { account, since: now, password, by_passkey: !key.is_empty(), key: key.clone() }
+    let _ = c.site.visits.insert(visit_key(token), v.clone())
+    let a = c.state(.Some(v))
+    Answer { cookie: token, ..a }
+}
+
+priv fn Core.passkeys_of(c: Core, o: dir.Obj) -> Vec<(Vec<u8>, passkey.Stored, passkey.Data)> {
+    let out: Vec<(Vec<u8>, passkey.Stored, passkey.Data)> = []
+    for b in c.dit.credentials_of(o) {
+        // Other programs keep other keys here, and they may write what they like.
+        let s = passkey.decode_stored(b) catch { _ => continue }
+        if s is .Some(k) {
+            let d = passkey.read_data(k.raw) catch { _ => continue }
+            if d.made.is_some() { out.push((b.clone(), k.clone(), d)) }
+        }
+    }
+    out
+}
+
+priv fn made_id(d: passkey.Data) -> Vec<u8> { if d.made is .Some(m) { m.id.clone() } else { [] } }
+
+priv fn Core.state(c: Core, visit: Option<Visit>) -> Answer {
+    let s = State { domain: c.dit.dns_domain(), signed_in: false, name: "", account: "", by_passkey: false, room: false, passkeys: [] }
+    if visit is .Some(v) {
+        if c.dit.get(v.account) is .Some(o) {
+            s.signed_in = true
+            s.account = o.text(dir.A_SAM_ACCOUNT_NAME)
+            s.name = if o.text(dir.A_DISPLAY_NAME).is_empty() { s.account.clone() } else { o.text(dir.A_DISPLAY_NAME) }
+            s.by_passkey = v.by_passkey
+            for k in c.passkeys_of(o) { s.passkeys.push(KeyShown { id: url64(made_id(k.2)), name: k.1.name.clone(), created: seconds(k.1.created), synced: k.2.may_sync() }) }
+            s.passkeys.sort_by({ a, b => if a.created < b.created { .Less } else if a.created > b.created { .Greater } else { .Equal } })
+            s.room = s.passkeys.len() < MOST_KEYS
+        }
+    }
+    Answer { status: 200, body: std.json.encode(s) }
+}
+
+/// The same words for all three, or strangers could find out which names exist.
+priv const WRONG: str = "The name or the password is wrong, or the account is locked for now."
+
+priv fn Core.by_password(mut c: Core, p: ByPassword) -> Answer needs { Store, std.sys.Random } {
+    let wrong = no(403, WRONG)
+    if p.name.is_empty() || p.name.len() > 255 || p.password.is_empty() || p.password.len() > 1024 { return wrong }
+    let .Some(account) = c.user_named(p.name, p.password) else { return wrong }
+    // This page does not wait for the PDC emulator's opinion.
+    let asks = c.asks_pdc
+    c.asks_pdc = false
+    let r = c.check_password(account, p.password)
+    c.asks_pdc = asks
+    let .Some(why) = r else {
+        c.log("'${plain(p.name)}' signed in to the account site with a password")
+        return c.welcome(account, [])
+    }
+    c.log("sign-in to the account site failed for '${plain(p.name)}': $why")
+    match why {
+        // Whether an account is locked says that it exists.
+        .NoSuchUser | .BadPassword | .LockedOut => wrong
+        _ => no(403, refusal_words(why))
+    }
+}
+
+priv fn refusal_words(why: dir.Refusal) -> str {
+    match why {
+        .LockedOut => "This account is locked for now, because of too many wrong passwords."
+        .MustChange | .PasswordExpired => "This password has to be changed first. Do that on your computer, or ask an administrator."
+        .Disabled => "This account is switched off."
+        .AccountExpired => "This account has expired."
+        .Hours => "This account may not sign in at this time of the day."
+        .CardOnly => "This account does not take passwords."
+        _ => "This account cannot sign in here."
+    }
+}
+
+/// A question that only this server can have asked: a random value, when it ends, and a mark over both,
+/// what it is for and whom it is for. Nothing has to be remembered until it is answered.
+priv fn Core.site_question(c: Core, purpose: str, account: u64) -> Vec<u8> needs { std.sys.Random } fails { Refused } {
+    let out = std.sys.Random.bytes(16) catch { _ => fail Refused { code: krb.E_GENERIC } }
+    out.push_bytes(dir.id_bytes((c.dit.now + ASK_LIFE).to_u64()))
+    out.push_bytes(c.question_mark(purpose, account, out))
+    out
+}
+
+priv fn Core.question_mark(c: Core, purpose: str, account: u64, front: [u8]) -> Vec<u8> {
+    let m: Vec<u8> = front.to_vec()
+    m.push_bytes(dir.id_bytes(account))
+    m.push_str(purpose)
+    std.crypto.hmac_sha256(c.site.secret, m).to_vec()
+}
+
+/// Whether this server asked this, for this purpose, and not too long ago.
+priv fn Core.has_asked(c: Core, purpose: str, account: u64, q: [u8]) -> bool {
+    if q.len() != 56 { return false }
+    if !std.crypto.ct_eq(c.question_mark(purpose, account, q[..24]), q[24..]) { return false }
+    dir.value_id(q[16..24]).to_i64() > c.dit.now
+}
+
+priv fn Core.expected(c: Core, challenge: Vec<u8>) -> passkey.Expected {
+    passkey.Expected { site: c.config.passkey_domain.clone(), origins: c.config.passkey_origins.clone(), challenge: challenge.clone() }
+}
+
+/// Sign in with a passkey. Whatever is wrong with it, the browser hears the same, and the log says more.
+priv fn Core.by_passkey(mut c: Core, p: ByPasskey) -> Answer needs { Store, PublicKeys, std.sys.Random } {
+    let r = c.check_passkey(p)
+    match r {
+        .Ok(account) => {
+            c.log("'${if c.dit.get(account) is .Some(o) { o.text(dir.A_SAM_ACCOUNT_NAME) } else { "" }}' signed in to the account site with a passkey")
+            c.welcome(account, from_url64(p.id))
+        }
+        .Err(why) => {
+            c.log("sign-in with a passkey failed: ${plain(why.0)}")
+            no(403, if why.1.is_empty() { "This passkey does not work here. It may have been removed." } else { why.1 })
+        }
+    }
+}
+
+/// The account that a passkey has proved, or why not: for the log, and for the person when the passkey
+/// itself was right.
+priv fn Core.check_passkey(mut c: Core, p: ByPasskey) -> Result<u64, (str, str)> needs { Store, PublicKeys, std.sys.Random } {
+    let page = from_url64(p.page)
+    let asked = passkey.question_in(page)
+    if !c.has_asked("use", 0, asked) { return .Err(("the question was not from this server, or is too old", "That took too long. Try again.")) }
+    let user = from_url64(p.user)
+    if user.len() != 16 { return .Err(("it names no account", "")) }
+    let guid: [u8; 16] = [0; 16]
+    for i in 0u64..16 { guid[i] = user[i] }
+    let account = c.dit.by_guid(sec.Guid { b: guid }) ?? 0
+    let .Some(o) = c.dit.get(account) else { return .Err(("there is no such account", "")) }
+    let id = from_url64(p.id)
+    let found: Option<(Vec<u8>, passkey.Stored, passkey.Data)> = .None
+    for k in c.passkeys_of(o) { if made_id(k.2) == id { found = .Some(k.clone()) } }
+    let .Some(k) = found else { return .Err(("'${o.text(dir.A_SAM_ACCOUNT_NAME)}' has no such passkey", "")) }
+    let claim = passkey.check_use(page, from_url64(p.data), from_url64(p.signature), k.2, c.expected(asked)) catch {
+        passkey.Bad { why } => return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: $why", ""))
+    }
+    if !PublicKeys.proved(claim.key, claim.message, claim.signature) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: the signature is wrong", "")) }
+    // From here on this is somebody who has the passkey.
+    if !c.first_use("passkey ${std.enc.hex_str(asked)}") { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: the same answer came twice", "")) }
+    if k.2.may_sync() && !c.config.synced_passkeys { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: shared passkeys are not taken any more", "Passkeys that several devices share are not accepted here any more.")) }
+    if c.is_shut_out(o) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: ${dir.Refusal.LockedOut}", refusal_words(.LockedOut))) }
+    if c.dit.sign_in_refusal(o, false) is .Some(why) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: $why", refusal_words(why))) }
+    // A count that does not grow means that there are two of a passkey that cannot be copied.
+    let name = std.enc.hex_str(id)
+    let before = c.site.counts.get_cloned(name) ?? k.2.count
+    if (claim.data.count != 0 || before != 0) && claim.data.count <= before {
+        return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: THE PASSKEY MAY HAVE BEEN COPIED: it was used ${claim.data.count} times by its own count, and $before before", "This passkey may have been copied, so it was refused. Tell an administrator."))
+    }
+    if claim.data.count != 0 { let _ = c.site.counts.insert(name, claim.data.count) }
+    c.note_sign_in(account, true)
+    .Ok(account)
+}
+
+/// Take stored values away and add one, in a transaction of its own. Returns what went wrong.
+priv fn Core.change_passkeys(mut c: Core, account: u64, remove: Vec<Vec<u8>>, add: [u8]) -> Option<str> needs { Store, std.sys.Random } {
+    c.dit.begin()
+    let r = try c.dit.change_keys(account, remove, add)
+    let done = try c.finish(r.is_ok())
+    if r is .Err(f) { return .Some(f.text) }
+    if done is .Err(f) { return .Some(f.text) }
+    .None
+}
+
+priv fn Core.ask_new(c: Core, v: Visit) -> Answer needs { std.sys.Random } {
+    let .Some(o) = c.dit.get(v.account) else { return no(403, "Sign in again.") }
+    let have = c.passkeys_of(o)
+    if have.len() >= MOST_KEYS { return no(403, "An account can have $MOST_KEYS passkeys. Remove one first.") }
+    let q = c.site_question("new", v.account) catch { _ => return no(503, "The server cannot do this now.") }
+    let account = o.text(dir.A_SAM_ACCOUNT_NAME)
+    Answer { status: 200, body: std.json.encode(NewQuestion {
+        challenge: url64(q), site: c.config.passkey_domain.clone(), forest: c.dit.dns_domain(), user: url64(o.guid.b), name: "$account@${c.dit.dns_domain()}",
+        shown: if o.text(dir.A_DISPLAY_NAME).is_empty() { account } else { o.text(dir.A_DISPLAY_NAME) }, methods: passkey.METHODS, have: have.map({ k => url64(made_id(k.2)) }),
+    }) }
+}
+
+priv fn Core.add_passkey(mut c: Core, v: Visit, p: NewPasskey) -> Answer needs { Store, std.sys.Random } {
+    let .Some(o) = c.dit.get(v.account) else { return no(403, "Sign in again.") }
+    let who = o.text(dir.A_SAM_ACCOUNT_NAME)
+    let page = from_url64(p.page)
+    let asked = passkey.question_in(page)
+    if !c.has_asked("new", v.account, asked) { return no(403, "That took too long. Try again.") }
+    let f = passkey.check_new(page, from_url64(p.object), c.expected(asked)) catch { passkey.Bad { why } => {
+        c.log("a new passkey for '$who' was refused: ${plain(why)}")
+        return no(403, "This passkey cannot be used here: $why.")
+    } }
+    if !c.first_use("passkey ${std.enc.hex_str(asked)}") { return no(403, "That took too long. Try again.") }
+    if f.data.may_sync() && !c.config.synced_passkeys { return no(403, "This passkey would be shared between devices, which is not allowed here. Use a security key, or one that stays on this device.") }
+    let have = c.passkeys_of(o)
+    if have.len() >= MOST_KEYS { return no(403, "An account can have $MOST_KEYS passkeys. Remove one first.") }
+    // Somebody who knows the name of another person's passkey must not get it into this account.
+    if c.has_passkey(f.made.id) { return no(403, "This passkey is in use already.") }
+    let name = clean_name(p.name)
+    let now = dir.filetime(c.dit.now)
+    let b = passkey.encode_stored(passkey.Stored { raw: f.raw.clone(), name: name.clone(), created: now }) catch { passkey.Bad { why } => return no(403, "This passkey cannot be used here: $why.") }
+    if c.change_passkeys(v.account, [], b) is .Some(why) {
+        c.log("a new passkey for '$who' could not be kept: $why")
+        return no(503, "The passkey could not be saved.")
+    }
+    c.log("'$who' added the passkey '$name' (${std.enc.hex_str(f.made.id)[..std.num.min(16, f.made.id.len() * 2)]}), signed in with a ${if v.by_passkey { "passkey" } else { "password" }}")
+    c.state(.Some(v.clone()))
+}
+
+/// Whether any account has a passkey with this name.
+priv fn Core.has_passkey(c: Core, id: [u8]) -> bool {
+    for x in c.dit.all_ids() {
+        if c.dit.get(x) is .Some(o) { for k in c.passkeys_of(o) { if made_id(k.2) == id { return true } } }
+    }
+    false
+}
+
+/// A name that is safe to show and to log.
+priv fn clean_name(s: str) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for ch in s.chars() {
+        if ch < ' ' || (ch >= '\u{7f}' && ch < '\u{a0}') || n >= 60 { continue }
+        out.push_char(ch)
+        n += 1
+    }
+    let t = out.trim()
+    if t.is_empty() { "Passkey" } else { t.clone() }
+}
+
+priv fn Core.remove_passkey(mut c: Core, v: Visit, visit: str, p: OldPasskey) -> Answer needs { Store, std.sys.Random } {
+    let id = from_url64(p.id)
+    // Somebody with rights in the directory may have stored the same one twice.
+    let found: Vec<Vec<u8>> = []
+    let name: str = ""
+    let who: str = ""
+    if c.dit.get(v.account) is .Some(o) {
+        who = o.text(dir.A_SAM_ACCOUNT_NAME)
+        for k in c.passkeys_of(o) {
+            if made_id(k.2) != id { continue }
+            found.push(k.0.clone())
+            name = k.1.name.clone()
+        }
+    }
+    if found.len() > 0 {
+        if c.change_passkeys(v.account, found, []) is .Some(why) {
+            c.log("a passkey of '$who' could not be removed: $why")
+            return no(503, "The passkey could not be removed.")
+        }
+        c.log("'$who' removed the passkey '$name'")
+        // Whoever removes the passkey they came with may stay to add another one.
+        if v.key == id { let _ = c.site.visits.insert(visit.clone(), Visit { key: [], ..v.clone() }) }
+    }
+    c.state(.Some(v.clone()))
+}
+
+/// Make sure that the schema has a place for passkeys. Only the server with the schema role can add it.
+/// The others get it from there.
+pub fn Core.prepare_passkeys(mut c: Core) needs { Store, std.sys.Random } {
+    if c.dit.knows_keys() || !c.dit.acts_as(.Schema) { return }
+    for step in 0u64..2 {
+        // The first step may have been done when the server was stopped or the disk was full.
+        if step == 0 && c.dit.has_key_attributes() { continue }
+        c.dit.begin()
+        let r = if step == 0 { try c.dit.learn_keys() } else { try c.dit.place_keys() }
+        let done = try c.finish(r.is_ok())
+        let why: str = if r is .Err(f) { f.text } else if done is .Err(f) { f.text } else { "" }
+        if !why.is_empty() {
+            c.log("the schema could not learn about passkeys: $why")
+            return
+        }
+    }
+    c.log("the schema has a place for passkeys now")
+}

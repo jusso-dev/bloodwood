@@ -11,9 +11,11 @@ Package {
         Dep { name: "dir", caps: [] }
         Dep { name: "dns", caps: [] }
         Dep { name: "gss", caps: [] }
+        Dep { name: "http", caps: [] }
         Dep { name: "krb", caps: [] }
         Dep { name: "ldap", caps: [] }
         Dep { name: "ndr", caps: [] }
+        Dep { name: "passkey", caps: [] }
         Dep { name: "pki", caps: [] }
         Dep { name: "rpc", caps: [] }
         Dep { name: "sec", caps: [] }

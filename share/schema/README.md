@@ -12,4 +12,6 @@ names. Its first lines say where the values come from and what is missing.
 the full set from a Windows domain.
 
 The reference stops at Windows Server 2012 (schema version 56), so later
-attributes such as `msDS-KeyCredentialLink` and the `msLAPS-` family are missing.
+attributes such as the `msLAPS-` family are missing. `msDS-KeyCredentialLink` and its back link are
+the exception, because [passkeys](../../docs/guide/passkeys.md) need them. They come from
+[MS-ADA2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/45916e5b-d66f-444e-b1e5-5b0666ed4d66).

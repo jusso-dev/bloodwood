@@ -12,6 +12,7 @@ Package {
         Dep { name: "http", caps: [] }
         Dep { name: "krb", caps: [] }
         Dep { name: "ldap", caps: [] }
+        Dep { name: "passkey", caps: [] }
         Dep { name: "pki", caps: [] }
         Dep { name: "sec", caps: [] }
         Dep { name: "kv", source: .Blood, caps: [.Fs] }

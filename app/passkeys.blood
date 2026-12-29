@@ -1,0 +1,76 @@
+/// Passkeys: the work with public keys that the protocol code asks for, and the administrator's commands.
+namespace bloodwood
+
+/// Whether the holder of a passkey signed a message.
+pub fn is_proved(k: passkey.Key, message: [u8], signature: [u8]) -> bool {
+    match k {
+        .Ed25519 { key } => key.len() == 32 && std.crypto.ed25519_verify_bytes(array(key), message, signature) == .Valid
+        .P256 { point } => {
+            let whole = std.bytes.Span { off: 0, len: point.len().to_u32() }
+            (try tls.verify_signature(.Ecdsa { hash: .Sha256 }, .P256 { point: whole }, point, message, signature)).is_ok()
+        }
+        .Rsa { n, e } => {
+            let both = n.clone()
+            both.push_bytes(e)
+            let key: tls.PublicKey = .Rsa { n: std.bytes.Span { off: 0, len: n.len().to_u32() }, e: std.bytes.Span { off: n.len().to_u32(), len: e.len().to_u32() }, form: .Rsae }
+            (try tls.verify_signature(.RsaPkcs1 { hash: .Sha256 }, key, both, message, signature)).is_ok()
+        }
+    }
+}
+
+/// One value of `msDS-KeyCredentialLink`, as LDAP shows it (`B:count:hex:name`), and the passkey in it.
+priv struct Listed { value: Vec<u8>, id: str, key: Option<(passkey.Stored, passkey.Data)> }
+
+priv fn listed(values: Vec<Vec<u8>>) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    for v in values {
+        let parts = dir.bytes_text(v).split(":")
+        if parts.len() < 4 { continue }
+        let raw = std.enc.hex_decode_vec(parts[2]) catch { _ => continue }
+        let x = Listed { value: v.clone(), id: "", key: .None }
+        if (try passkey.decode_stored(raw)).ok() is .Some(.Some(s)) {
+            if (try passkey.read_data(s.raw)).ok() is .Some(d) {
+                if d.made is .Some(m) {
+                    let h = std.enc.hex_str(m.id)
+                    x.id = h[..std.num.min(16, h.len())].clone()
+                    x.key = .Some((s.clone(), d.clone()))
+                }
+            }
+        }
+        out.push(move x)
+    }
+    out
+}
+
+pub fn Client.passkeys(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let name = a.word(2, "an account name")?
+    let r = c.account(p, name, [dir.KEY_ATTR])?
+    let have = listed(r.values(dir.KEY_ATTR))
+    match verb {
+        "list" => {
+            for x in have {
+                if x.key is .Some(k) {
+                    say("${x.id}  added ${when(k.0.created)}  ${if k.1.may_sync() { "shared between devices" } else { "on one device" }}  ${safe(k.0.name)}")
+                } else { say("(a key of another kind, which this server does not use)") }
+            }
+            if have.is_empty() { say("$name has no passkeys") }
+        }
+        "remove" => {
+            let which = a.word(3, "the passkey's ID from 'passkey list', or all")?
+            let gone: Vec<Vec<u8>> = []
+            for x in have { if x.key.is_some() && (which == "all" || x.id == which) { gone.push(x.value.clone()) } }
+            if gone.is_empty() { fail failure(if which == "all" { "$name has no passkeys" } else { "$name has no passkey $which" }) }
+            let n = gone.len()
+            c.modify(r.dn, [dir.Mod { kind: .Delete, attr: dir.KEY_ATTR, values: gone }])?
+            say("Removed $n")
+        }
+        _ => fail failure("passkey takes list or remove")
+    }
+}
+
+/// Text that somebody else chose, for a terminal: no control characters, which could do more than show.
+priv fn safe(s: str) -> str {
+    let out: str = ""
+    for ch in s.chars() { if ch >= 0x20 && (ch < 0x7f || ch >= 0xa0) && !(ch >= 0x200b && ch <= 0x200f) && !(ch >= 0x2028 && ch <= 0x202e) && !(ch >= 0x2066 && ch <= 0x2069) { std.text.push_scalar(mut out, ch) } }
+    out
+}

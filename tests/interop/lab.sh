@@ -50,6 +50,8 @@ start)
         mkdir -p "tests/interop/work/${LAB_OFFSET:-0}"
         rm -f "tests/interop/work/${LAB_OFFSET:-0}/web.keytab"
         echo 'Front-Door-Lamp-71' | $bin keytab HTTP/web.$domain --account web --out "tests/interop/work/${LAB_OFFSET:-0}/web.keytab"
+        # Browsers have to know who issued the server's certificate.
+        cp "$home/tls/ca.pem" "tests/interop/work/${LAB_OFFSET:-0}/ca.pem"
         # Clients on this machine reach the server by address.
         $bin spn add 'DC1$' ldap/127.0.0.1
     } > /dev/null

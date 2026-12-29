@@ -1,0 +1,183 @@
+/// What a browser and an authenticator send, and the rules for it (WebAuthn sections 6.1, 7.1, 7.2).
+namespace passkey
+
+/// The public key of a passkey, in the forms that this server takes.
+@derive(Eq)
+pub enum Key {
+    /// ECDSA on P-256 with SHA-256: the uncompressed point. Phones and security keys use it.
+    P256 { point: Vec<u8> }
+    /// Ed25519.
+    Ed25519 { key: Vec<u8> }
+    /// RSA with PKCS #1 v1.5 padding and SHA-256. Windows uses it where the TPM knows nothing better.
+    Rsa { n: Vec<u8>, e: Vec<u8> }
+}
+
+/// The names of these methods (IANA COSE Algorithms), the preferred one first.
+pub const METHODS: Vec<i64> = [-8, -7, -257]
+
+priv const PRESENT: u8 = 0x01
+priv const VERIFIED: u8 = 0x04
+priv const MAY_BACK_UP: u8 = 0x08
+priv const BACKED_UP: u8 = 0x10
+priv const HAS_CREDENTIAL: u8 = 0x40
+priv const HAS_EXTENSIONS: u8 = 0x80
+/// The longest name of a passkey that the standard lets a server take.
+pub const LONGEST_ID: u64 = 1023
+
+/// Authenticator data (section 6.1).
+pub struct Data {
+    pub site_hash: Vec<u8>
+    pub flags: u8
+    pub count: u32
+    /// Only when a passkey was just made.
+    pub made: Option<Made> = .None
+}
+
+pub struct Made {
+    /// The model of the authenticator, by its own word.
+    pub model: Vec<u8>
+    pub id: Vec<u8>
+    pub key: Key
+}
+
+pub fn Data.is_verified(d: Data) -> bool { d.flags & VERIFIED != 0 }
+/// Whether the passkey can be copied to the person's other devices.
+pub fn Data.may_sync(d: Data) -> bool { d.flags & MAY_BACK_UP != 0 }
+
+pub fn read_data(b: [u8]) -> Data fails { Bad } {
+    if b.len() < 37 { fail Bad { why: "the authenticator data is too short" } }
+    let d = Data { site_hash: b[..32].to_vec(), flags: b[32], count: (b[33].to_u32() << 24) | (b[34].to_u32() << 16) | (b[35].to_u32() << 8) | b[36].to_u32() }
+    if d.flags & BACKED_UP != 0 && d.flags & MAY_BACK_UP == 0 { fail Bad { why: "a copy of a passkey that cannot be copied" } }
+    let at: u64 = 37
+    if d.flags & HAS_CREDENTIAL != 0 {
+        if b.len() < at + 18 { fail Bad { why: "the authenticator data is too short" } }
+        let n = (b[at + 16].to_u64() << 8) | b[at + 17].to_u64()
+        if n == 0 || n > LONGEST_ID { fail Bad { why: "the passkey's name has a length that is not allowed" } }
+        if b.len() - at - 18 < n { fail Bad { why: "the authenticator data is too short" } }
+        let model = b[at..at + 16].to_vec()
+        let id = b[at + 18..at + 18 + n].to_vec()
+        let (x, end) = read_item(b, at + 18 + n)?
+        d.made = .Some(Made { model, id, key: read_key(x)? })
+        at = end
+    }
+    if d.flags & HAS_EXTENSIONS != 0 {
+        let (x, end) = read_item(b, at)?
+        if !(x is .Map(_)) { fail Bad { why: "extensions that are not a map" } }
+        at = end
+    }
+    if at != b.len() { fail Bad { why: "something follows the authenticator data" } }
+    d
+}
+
+/// Read a COSE key (RFC 9053). It names its method, and has to fit it.
+priv fn read_key(x: Item) -> Key fails { Bad } {
+    let kind = x.int_at(1) ?? 0
+    let wrong = Bad { why: "a key that does not fit its method" }
+    match x.int_at(3) ?? 0 {
+        -7 => {
+            let px = x.bytes_at(-2) ?? []
+            let py = x.bytes_at(-3) ?? []
+            if kind != 2 || (x.int_at(-1) ?? 0) != 1 || px.len() != 32 || py.len() != 32 { fail wrong }
+            let point: Vec<u8> = [4]
+            point.push_bytes(px)
+            point.push_bytes(py)
+            .P256 { point }
+        }
+        -8 => {
+            let key = x.bytes_at(-2) ?? []
+            if kind != 1 || (x.int_at(-1) ?? 0) != 6 || key.len() != 32 { fail wrong }
+            .Ed25519 { key }
+        }
+        -257 => {
+            let n = x.bytes_at(-1) ?? []
+            let e = x.bytes_at(-2) ?? []
+            // From 2048 to 4096 bits, without zeros in front.
+            if kind != 3 || n.len() < 256 || n.len() > 512 || n[0] == 0 || e.is_empty() || e.len() > 4 || e[0] == 0 || e[e.len() - 1] & 1 == 0 || (e.len() == 1 && e[0] == 1) { fail wrong }
+            .Rsa { n, e }
+        }
+        _ => fail Bad { why: "a method that this server does not take" }
+    }
+}
+
+/// What the site expects of an answer.
+pub struct Expected {
+    /// The domain that the passkeys belong to.
+    pub site: str
+    /// Where the page came from. The browser fills this in, so a page elsewhere cannot lie about it.
+    pub origins: Vec<str>
+    /// The random value that this answer has to be for.
+    pub challenge: Vec<u8>
+}
+
+/// Check what the browser says about the page (section 5.8.1). `action` is `webauthn.create` or `webauthn.get`.
+priv fn check_page(json: [u8], action: str, x: Expected) fails { Bad } {
+    let c = std.json.Cursor.new(json)
+    let got = try { (c.field("type")?.as_str()?, c.field("challenge")?.as_str()?, c.field("origin")?.as_str()?) } catch { std.json.Bad { .. } => fail Bad { why: "the browser's part cannot be read" } }
+    if got.0 != action { fail Bad { why: "it is for something else" } }
+    if got.1 != std.enc.base64_str(x.challenge, .UrlNoPad) { fail Bad { why: "it answers another question" } }
+    if !x.origins.contains(got.2) { fail Bad { why: "it was made for the page ${got.2}" } }
+    // Inside a frame of somebody else's page the person cannot see where they sign in.
+    let framed = try { c.field("crossOrigin")?.as_bool()? } catch { std.json.Bad { .. } => false }
+    if framed || (try c.field("topOrigin")).is_ok() { fail Bad { why: "the page was inside another one" } }
+}
+
+/// The rules that hold for a new passkey and for a sign-in alike.
+priv fn check_data(d: Data, x: Expected) fails { Bad } {
+    if d.site_hash != std.crypto.sha256(std.bytes.of_str(x.site)).to_vec() { fail Bad { why: "it is for another site" } }
+    if d.flags & PRESENT == 0 { fail Bad { why: "nobody touched the authenticator" } }
+    if d.flags & VERIFIED == 0 { fail Bad { why: "the authenticator did not check who is using it" } }
+}
+
+/// A passkey that was just made (section 7.1).
+pub struct Fresh {
+    pub made: Made
+    /// The authenticator data as it came. The directory keeps this.
+    pub raw: Vec<u8>
+    pub data: Data
+}
+
+/// Read the answer to a request for a new passkey. This server asks for no statement about the
+/// authenticator's maker. One that comes anyway proves nothing here, and is not kept.
+pub fn check_new(json: [u8], object: [u8], x: Expected) -> Fresh fails { Bad } {
+    check_page(json, "webauthn.create", x)?
+    let (o, end) = read_item(object, 0)?
+    if end != object.len() { fail Bad { why: "something follows the answer" } }
+    let raw: Vec<u8> = []
+    if o.named("authData") is .Some(a) { if a is .Bytes(b) { raw = b.clone() } }
+    let data = read_data(raw)?
+    check_data(data, x)?
+    let .Some(made) = data.made.clone() else { fail Bad { why: "there is no new passkey in it" } }
+    Fresh { made, raw, data }
+}
+
+/// A sign-in that is right if the holder of `key` signed `message`, which is still to be checked.
+pub struct Claim {
+    pub key: Key
+    pub message: Vec<u8>
+    pub signature: Vec<u8>
+    pub data: Data
+}
+
+/// Read the answer to a sign-in (section 7.2) with a passkey whose stored data is `kept`.
+pub fn check_use(json: [u8], raw: [u8], signature: [u8], kept: Data, x: Expected) -> Claim fails { Bad } {
+    check_page(json, "webauthn.get", x)?
+    let data = read_data(raw)?
+    check_data(data, x)?
+    // This never changes in the life of a passkey.
+    if data.may_sync() != kept.may_sync() { fail Bad { why: "the passkey is not what it was" } }
+    let .Some(made) = kept.made.clone() else { fail Bad { why: "there is no key for it" } }
+    Claim { key: made.key.clone(), message: signed_part(json, raw), signature: signature.to_vec(), data }
+}
+
+/// What an authenticator signs.
+pub fn signed_part(json: [u8], raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = raw.to_vec()
+    out.push_bytes(std.crypto.sha256(json))
+    out
+}
+
+/// The random value that a browser says it answers. It means nothing until the server has recognised it.
+pub fn question_in(json: [u8]) -> Vec<u8> {
+    let text = try { std.json.Cursor.new(json).field("challenge")?.as_str()? } catch { std.json.Bad { .. } => return [] }
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .UrlNoPad) catch { _ => [] }
+}

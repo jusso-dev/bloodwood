@@ -46,7 +46,8 @@ Each goes when current clients stop needing it.
 [The modern list](roadmap/modern.md) has everything, with sources. The order is by how much each one
 protects or helps, and by whether real clients can test it:
 
-1. **Passkeys**, for people and for the Kerberos tickets that follow.
+1. **Passkeys**: people can add them and sign in to the account site ([guide](guide/passkeys.md)). Kerberos
+   tickets for them are still to come.
 2. **OpenID Connect**, so that web applications can use the same accounts.
 3. **SCIM and events**, so that other systems hear about joiners, leavers and risky sign-ins at once.
 4. **Keys that quantum computers cannot break**, first for TLS.

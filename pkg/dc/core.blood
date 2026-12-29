@@ -30,6 +30,13 @@ pub struct Config {
     /// This server's own certificate, if it is one for a KDC. Without it nobody can sign in with a
     /// certificate here.
     pub certificate: Vec<u8> = []
+    /// The account site, where people sign in with passkeys and look after them.
+    pub passkeys: bool = false
+    /// The domain that passkeys belong to, and the addresses that the site is reached at.
+    pub passkey_domain: str = ""
+    pub passkey_origins: Vec<str> = []
+    /// Take passkeys that a person's devices share with each other.
+    pub synced_passkeys: bool = true
     /// Active Directory Web Services are on offer.
     pub web_services: bool = true
 }
@@ -70,13 +77,21 @@ pub struct Core {
     pub awaited: Map<u64, (i64, Vec<u8>)> = Map.new()
     /// Wrong passwords that could not be saved, by account: how many, and when the last one was.
     priv unsaved: Map<u64, (i64, i64)> = Map.new()
+    /// Who is signed in at the account site.
+    pub site: Site
     /// One line about each partner, kept by the server program.
     pub pulls: Vec<str> = []
 }
 
-pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), channels: Map.new(), members: Map.new(), events: [] } }
+pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), channels: Map.new(), members: Map.new(), events: [], site: Site.new() } }
 
-pub fn Core.log(mut c: Core, line: str) { c.events.push("${dir.format_time(c.dit.now)} $line") }
+/// Add a line to the event log. Names in it can come from strangers, who must not be able to end the line
+/// and write one of their own.
+pub fn Core.log(mut c: Core, line: str) {
+    let text: Vec<u8> = []
+    for b in std.bytes.of_str(line) { text.push(if b < 0x20 || b == 0x7f { '?' } else { b }) }
+    c.events.push("${dir.format_time(c.dit.now)} ${dir.bytes_text(text)}")
+}
 
 /// End a transaction: save and keep the changes when `ok`, or undo them.
 pub fn Core.finish(mut c: Core, ok: bool) needs { Store, std.sys.Random } fails { dir.Fault } {

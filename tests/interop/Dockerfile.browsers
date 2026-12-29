@@ -1,0 +1,11 @@
+# Two browsers that a program can steer, for the passkey suite. A test tool only: nothing here ships.
+FROM debian:13
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    chromium chromium-driver firefox-esr libnss3-tools fonts-dejavu-core socat python3 ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+# Firefox's driver is not in Debian.
+RUN case $(uname -m) in \
+      aarch64) f=linux-aarch64 h=8fd90b951422fbad5b56539fb344dff66eb3f986d615d8d6fde9f1f62dad610c ;; \
+      x86_64) f=linux64 h=e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e ;; esac \
+    && curl -fsSL -o /tmp/g.tar.gz "https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-$f.tar.gz" \
+    && echo "$h  /tmp/g.tar.gz" | sha256sum -c - && tar -xzf /tmp/g.tar.gz -C /usr/local/bin geckodriver && rm /tmp/g.tar.gz

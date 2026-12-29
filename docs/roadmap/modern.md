@@ -11,9 +11,9 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 | NEW-002 | SPAKE second factor | Carries a second factor in the same exchange. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | not started | Needs NEW-001 |
 | NEW-003 | Encrypted timestamps can be refused | Stops clients from falling back to a form that can be guessed offline. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | client-tested | MIT kinit and macOS kinit. `encrypted_timestamps = false` |
 | NEW-004 | Certificate sign-in without weak forms | Uses P-256, SHA-2 and exact mappings only. | [RFC 5349](https://www.rfc-editor.org/rfc/rfc5349) | client-tested | MIT kinit. See [certificates.md](../certificates.md) |
-| NEW-005 | Passkey registration | Lets a user add a passkey to an account. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | not started |  |
-| NEW-006 | Passkey sign-in | Signs a user in with a passkey in the browser. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | not started |  |
-| NEW-007 | Passkey policy | Chooses which authenticators are accepted, by attestation and user verification. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | not started |  |
+| NEW-005 | Passkey registration | Lets a user add a passkey to an account. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | client-tested | Chromium and Firefox with simulated authenticators. See [the guide](../guide/passkeys.md) |
+| NEW-006 | Passkey sign-in | Signs a user in with a passkey in the browser. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | client-tested | The same. For the account site only, until NEW-010 |
+| NEW-007 | Passkey policy | Chooses which authenticators are accepted, by attestation and user verification. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | partial | The user is always verified, and shared passkeys can be refused (`synced_passkeys`). No attestation, so no list of allowed models |
 | NEW-008 | Security keys for Kerberos | Turns a sign-in with a security key into a ticket. | [CTAP 2.2](https://fidoalliance.org/specs/fido-v2.2-ps-20250714/fido-client-to-authenticator-protocol-v2.2-ps-20250714.html) | not started | Needs a client part |
 | NEW-009 | Kerberos over HTTPS | Relays Kerberos for clients outside the network. | [MS-KKDCP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-kkdcp/5bcebb8d-b747-4ee5-9453-428aec1c5c38) | client-tested | MIT kinit, kvno and kpasswd. `kdc_proxy = true` |
 

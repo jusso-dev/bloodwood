@@ -125,6 +125,8 @@ pub struct Loop {
     /// How other servers reach this one.
     me: Option<dc.Partner> = .None
     interval: i64
+    /// Pass on Kerberos messages that come over HTTPS.
+    relays: bool = false
     /// The change number when policy folders were last checked.
     policies_at: u64 = 0
     unsure: bool = false
@@ -187,7 +189,7 @@ pub fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fail
 priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_path: str) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll } fails { Failure } {
     let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Catalogs, s.gcs_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port), (.Rpc, s.mapper_port), (.Rpc, s.rpc_port)]
     if s.web_services { tcp.push((.Web, s.web_port)) }
-    if s.kdc_proxy { tcp.push((.Proxy, s.https_port)) }
+    if s.kdc_proxy || s.passkeys { tcp.push((.Proxy, s.https_port)) }
     for t in tcp { l.listeners.push(Listener { kind: t.0, fd: listen_on(s.listen, t.1)? }) }
     let udp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port)]
     for t in udp { l.datagrams.push(Datagram { kind: t.0, fd: datagram_on(s.listen, t.1)? }) }
@@ -211,9 +213,16 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
 {
     let ip = std.sys.Ipv4Addr.parse(s.listen) catch { _ => fail failure("listen must be an IPv4 address") }
     let local_path = "$home/ldapi"
+    if s.passkeys {
+        let at = s.passkey_site(core.host_name(), core.dit.dns_domain())?
+        core.config.passkeys = true
+        core.config.synced_passkeys = s.synced_passkeys
+        core.config.passkey_domain = at.0.clone()
+        core.config.passkey_origins = at.1.clone()
+    }
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
     let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), max_conns: MAX_CONNS, max_asks: 256,
-        pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), secret: secret.clone(), interval: s.replicate_seconds }
+        pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), secret: secret.clone(), interval: s.replicate_seconds, relays: s.kdc_proxy }
     if (try l.open(mut poller, s, local_path)) is .Err(why) {
         l.close(mut poller)
         fail why
@@ -223,6 +232,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
     }
     std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port}, SMB ${s.smb_port}, RPC ${s.rpc_port})")
 
+    if s.passkeys { std.sys.Stdio.eprintln("bloodwood: the account site is at ${l.core.config.passkey_origins.get_cloned(0) ?? ""}/account") }
     if l.core.dit.settling && dir.ROLES.any({ r => l.core.dit.has_role(r) }) { l.core.log("holding back in this server's roles until another server has been heard from") }
     if s.reach() is .Some(address) {
         if (try std.sys.Fs.read("$home/tls/ca.pem")).ok() is .Some(ca) {
@@ -302,6 +312,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
             l.policies_at = l.core.dit.usn
             make_policy_folders(home, l.core)
             l.core.keep_pdc_record()
+            if l.core.config.passkeys { l.core.prepare_passkeys() }
             l.follow_directory()
         }
         if l.core.dit.changed.len() > 0 { l.tell_watchers(mut poller, server) }

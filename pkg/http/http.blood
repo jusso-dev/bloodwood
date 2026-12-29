@@ -116,8 +116,13 @@ priv fn reason(status: u32) -> str {
 }
 
 /// A response that ends the connection. Nothing in between may keep it.
-pub fn respond(status: u32, kind: str, body: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n${if kind.is_empty() { "" } else { "Content-Type: $kind\r\n" }}\r\n")
+pub fn respond(status: u32, kind: str, body: [u8]) -> Vec<u8> { respond_with(status, kind, [], body) }
+
+/// The same with more headers, whose names and values the caller vouches for.
+pub fn respond_with(status: u32, kind: str, headers: Vec<(str, str)>, body: [u8]) -> Vec<u8> {
+    let more: str = ""
+    for h in headers { more.push("${h.0}: ${h.1}\r\n") }
+    let out: Vec<u8> = std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n${if kind.is_empty() { "" } else { "Content-Type: $kind\r\n" }}$more\r\n")
     out.push_bytes(body)
     out
 }

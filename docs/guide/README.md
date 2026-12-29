@@ -11,6 +11,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 | [Permissions and delegation](permissions.md) | Who may do what, with a worked example: handing password resets to a service desk |
 | [Group Policy](group-policy.md) | Policies, where they are linked, and the order they win in |
 | [Signing in](sign-in.md) | Kerberos, SPAKE, armoring, Kerberos over HTTPS, delegation, tickets |
+| [Passkeys](passkeys.md) | The account site, where people add passkeys and sign in with them |
 | [Sign-in with certificates](../certificates.md) | Smart cards and other certificates |
 | [DNS and sites](dns.md) | Zones, records, forwarding, sites and subnets |
 | [Several servers](servers.md) | Add a server, replication, operations master roles, a server that is gone |

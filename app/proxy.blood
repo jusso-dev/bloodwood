@@ -1,4 +1,5 @@
-/// Kerberos over HTTPS (MS-KKDCP), for clients that cannot reach the KDC's own port. Microsoft's service
+/// What this server offers over HTTPS: the account site, which `pkg/dc/site.blood` answers, and Kerberos
+/// (MS-KKDCP), for clients that cannot reach the KDC's own port. Microsoft's service
 /// passes messages on to any domain controller. This one answers for its own domain and passes on nothing.
 namespace bloodwood
 
@@ -19,7 +20,13 @@ pub fn Loop.proxy_piece(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, st
         .Got { request } => request.clone()
     }
     c.rx = []
-    if dir.fold(r.path) != PATH { return c.refuse(404) }
+    if dc.is_site(r.path) {
+        let secret = l.secret.clone()
+        c.tx.push_bytes(provide { ServerKey(secret) } { l.core.answer_site(r) })
+        c.closing = true
+        return
+    }
+    if !l.relays || dir.fold(r.path) != PATH { return c.refuse(404) }
     if r.method != "POST" { return c.refuse(405) }
     let m = krb.decode_proxy(r.body) catch { _ => return c.refuse(400) }
     let realm = dir.fold(m.realm)
