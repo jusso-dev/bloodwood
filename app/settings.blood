@@ -205,7 +205,9 @@ pub fn Settings.passkey_site(s: Settings, host: str, domain: str) -> (str, Vec<s
         let name = a.strip_prefix("https://") ?? ""
         let colon = name.find(":") ?? name.len()
         let port: str = if colon < name.len() { name[colon + 1..].clone() } else { "1" }
-        if colon == 0 || name.contains("/") || port == "443" || !((dir.parse_u64(port) ?? 0) >= 1 && (dir.parse_u64(port) ?? 0) <= 65535) { fail failure("passkey_addresses takes addresses such as https://id.$own or https://id.$own:8443, without a path and without the usual port 443: '$a'") }
+        // Browsers write a port in its shortest form, and the address has to be what they write.
+        let n = dir.parse_u64(port) ?? 0
+        if colon == 0 || name.contains("/") || port == "443" || n < 1 || n > 65535 || port != "$n" { fail failure("passkey_addresses takes addresses such as https://id.$own or https://id.$own:8443, without a path and without the usual port 443: '$a'") }
         let on: str = name[..colon].clone()
         if on != own && !on.ends_with(".$own") { fail failure("Browsers do not let the page at $a use passkeys of $own. Change passkey_addresses or passkey_domain") }
     }

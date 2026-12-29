@@ -186,8 +186,9 @@ priv fn when(ft: i64) -> str {
     if ft == 0 { return "never" }
     if ft == dir.NEVER { return "never" }
     // Counting in nanoseconds ends in 1677 and 2262, and anybody who may write such a value can go further.
-    if ft < 25_000_000_000_000_000 || ft > 208_000_000_000_000_000 { return "at no real time" }
-    std.time.format_rfc3339(std.time.Timestamp { ns: dir.from_filetime(ft) * 1_000_000_000 })
+    let s = dir.from_filetime(ft)
+    if s < -9_223_372_036 || s > 9_223_372_036 { return "at no real time" }
+    std.time.format_rfc3339(std.time.Timestamp { ns: s * 1_000_000_000 })
 }
 
 priv const USER_ATTRS: [str; 14] = ["sAMAccountName", "displayName", "userPrincipalName", "description", "userAccountControl", "msDS-User-Account-Control-Computed",

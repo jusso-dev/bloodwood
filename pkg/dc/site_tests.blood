@@ -205,6 +205,8 @@ test "the account site refuses what is not a good sign-in" {
     }
 }
 
+priv fn last_set(c: Core, id: u64) -> i64 { if c.dit.get(id) is .Some(o) { o.int(dir.A_PWD_LAST_SET) ?? 0 } else { 0 } }
+
 test "a visit ends by itself, and with a new password" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only } {
         let c = site_lab()?
@@ -221,6 +223,14 @@ test "a visit ends by itself, and with a new password" {
         c.dit.modify(dir.Viewer.system(), admin, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"Blue-Gum-Sap-2028\"")] }], dir.How { is_private: true })?
         let _ = c.dit.commit()
         assert b.send(mut c, "/account/new", "{}").0 == "403"
+        // Two passwords in the same second are two passwords.
+        let quick = Browser {}
+        assert quick.send(mut c, "/account/password", "{\"name\":\"administrator\",\"password\":\"Blue-Gum-Sap-2028\"}").0 == "200"
+        let set = last_set(c, admin)
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), admin, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"Grey-Gum-Sap-2029\"")] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert last_set(c, admin) == set && quick.send(mut c, "/account/new", "{}").0 == "403"
         // The passkey still works. Only taking it away ends it, and with it the visit that it began.
         let third = Browser {}
         let ask = third.send(mut c, "/account/ask", "{}").1
@@ -285,8 +295,12 @@ test "what others write into the directory does no harm" {
             c.dit.change_keys(admin, [], passkey.encode_stored(passkey.Stored { created: t, name: "x\n20270101000000.0Z 'Guest' signed in", ..first.clone() })?)?
         }
         c.dit.change_keys(admin, [], [1, 2, 3])?
+        // One that names another object is nobody's passkey.
+        let guest = c.dit.dn(c.dit.find_account("guest") ?? 0)
+        let odd = passkey.encode_stored(passkey.Stored { name: "not mine", ..first.clone() })?
+        c.dit.modify(dir.Viewer.system(), admin, [dir.Mod { kind: .Add, attr: dir.KEY_ATTR, values: [dir.text_bytes("B:${odd.len() * 2}:${std.enc.hex_str(odd)}:$guest")] }], dir.How { is_private: true })?
         let _ = c.dit.commit()
-        assert tries(mut c, key).0 == "200"
+        assert tries(mut c, key).0 == "200" && !b.send(mut c, "/account/state", "{}").1.contains("not mine")
         // Removing it removes every copy.
         assert b.send(mut c, "/account/remove", "{\"id\":\"${url64(key.id)}\"}").1.contains("\"passkeys\":[]")
         assert tries(mut c, key).0 == "403"
@@ -363,11 +377,16 @@ test "an older forest learns about passkeys from the server with the schema role
         let _ = c.dit.commit()
         let b = Browser {}
         assert !c.dit.knows_keys() && b.send(mut c, "/account/password", SIGN_IN).0 == "503"
+        // What cannot be saved is not there, not even in memory. The next try starts again.
+        provide { FullStore } { c.prepare_passkeys() }
+        assert !c.dit.has_key_attributes() && c.logged("could not learn about passkeys")
         // A server that was stopped half way goes on where it was.
         c.dit.begin()
         c.dit.learn_keys()?
         c.finish(true)?
         assert c.dit.has_key_attributes() && !c.dit.knows_keys()
+        provide { FullStore } { c.prepare_passkeys() }
+        assert c.dit.has_key_attributes() && !c.dit.knows_keys() && b.send(mut c, "/account/password", SIGN_IN).0 == "503"
         c.prepare_passkeys()
         assert c.dit.knows_keys() && c.logged("has a place for passkeys now")
         let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }

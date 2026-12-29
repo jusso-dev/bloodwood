@@ -19,25 +19,33 @@ pub fn is_proved(k: passkey.Key, message: [u8], signature: [u8]) -> bool {
 }
 
 /// One value of `msDS-KeyCredentialLink`, as LDAP shows it (`B:count:hex:name`), and the passkey in it.
-priv struct Listed { value: Vec<u8>, id: str, key: Option<(passkey.Stored, passkey.Data)> }
+priv struct Listed { value: Vec<u8>, whole: str, id: str, key: Option<(passkey.Stored, passkey.Data)> }
 
-priv fn listed(values: Vec<Vec<u8>>) -> Vec<Listed> {
+/// `dn` is the account's own name, which its values have to carry too.
+priv fn listed(values: Vec<Vec<u8>>, dn: str) -> Vec<Listed> {
     let out: Vec<Listed> = []
     for v in values {
         let parts = dir.bytes_text(v).split(":")
         if parts.len() < 4 { continue }
         let raw = std.enc.hex_decode_vec(parts[2]) catch { _ => continue }
-        let x = Listed { value: v.clone(), id: "", key: .None }
-        if (try passkey.decode_stored(raw)).ok() is .Some(.Some(s)) {
+        let x = Listed { value: v.clone(), whole: "", id: "", key: .None }
+        let mine = std.text.lower(std.text.join(parts[3..].to_vec(), ":")) == std.text.lower(dn)
+        if mine { if (try passkey.decode_stored(raw)).ok() is .Some(.Some(s)) {
             if (try passkey.read_data(s.raw)).ok() is .Some(d) {
                 if d.made is .Some(m) {
-                    let h = std.enc.hex_str(m.id)
-                    x.id = h[..std.num.min(16, h.len())].clone()
+                    x.whole = std.enc.hex_str(m.id)
                     x.key = .Some((s.clone(), d.clone()))
                 }
             }
-        }
+        } }
         out.push(move x)
+    }
+    // The first sixteen digits, or as many as it takes to tell this one from the others.
+    for i in 0u64..out.len() {
+        let w = out[i].whole.clone()
+        let n = std.num.min(16, w.len())
+        while n < w.len() && out.any({ o => o.whole != w && o.whole.starts_with(w[..n].clone()) }) { n += 1 }
+        out[i].id = w[..n].clone()
     }
     out
 }
@@ -45,7 +53,7 @@ priv fn listed(values: Vec<Vec<u8>>) -> Vec<Listed> {
 pub fn Client.passkeys(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
     let name = a.word(2, "an account name")?
     let r = c.account(p, name, [dir.KEY_ATTR])?
-    let have = listed(r.values(dir.KEY_ATTR))
+    let have = listed(r.values(dir.KEY_ATTR), r.dn)
     match verb {
         "list" => {
             for x in have {

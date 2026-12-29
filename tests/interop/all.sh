@@ -71,7 +71,8 @@ run() { # suite, offset
     tests/interop/lab.sh stop "$lab"
     return $r
 }
-# FIRST_OFFSET keeps a run away from the ports of another one.
+# FIRST_OFFSET keeps a run away from the ports of another one, except for the host suite, which always uses
+# the ports of a lab without an offset.
 offset=${FIRST_OFFSET:-0}
 pids=()
 for s in $suites; do

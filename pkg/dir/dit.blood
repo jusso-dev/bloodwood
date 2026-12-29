@@ -173,6 +173,8 @@ pub struct Dit {
     priv old_next: u64 = 0
     priv old_seen: Map<sec.Guid, u64> = Map.new()
     priv old_confirmed: Vec<Role> = []
+    /// The schema from before the open transaction, once that has changed it.
+    priv old_schema: Option<Schema> = .None
     priv schema_dirty: bool = false
     /// Goes up when the schema changes, because what someone may read depends on it.
     pub epoch: u64 = 0
@@ -436,6 +438,11 @@ pub fn Dit.abort(mut d: Dit) {
     d.next_id = d.old_next
     d.seen = d.old_seen.clone()
     d.confirmed = d.old_confirmed.clone()
+    // Last, because taking the new objects out of the indexes needs the schema that they were put in with.
+    if std.mem.replace(mut d.old_schema, .None) is .Some(was) {
+        d.schema = was.clone()
+        d.epoch += 1
+    }
     d.in_tx = false
 }
 
@@ -463,6 +470,7 @@ pub fn Dit.schema_changed(d: Dit) -> bool { d.schema_dirty }
 
 /// Make the open transaction permanent. Returns whether the schema has to be rebuilt.
 pub fn Dit.commit(mut d: Dit) -> bool {
+    d.old_schema = .None
     if d.undo.len() > 0 { d.usn += 1 }
     if !d.urgent { for id in d.undo.keys_view() { if d.get(id) is .Some(o) { if d.is_urgent(o) { d.urgent = true; break } } } }
     if d.watched {

@@ -148,7 +148,7 @@ test "settings files read back what the template says" {
     let placed = read_settings("passkey_domain = Example.test\npasskey_addresses = https://id.example.test https://example.test:8443")?
     let at = placed.passkey_site("dc1.corp.example.test", "corp.example.test")?
     assert at.0 == "example.test" && at.1 == ["https://id.example.test", "https://example.test:8443"]
-    for bad in ["passkey_addresses = http://id.corp.example.test", "passkey_addresses = https://id.corp.example.test/", "passkey_addresses = https://id.corp.example.test:443", "passkey_addresses = https://id.corp.example.test:70000",
+    for bad in ["passkey_addresses = http://id.corp.example.test", "passkey_addresses = https://id.corp.example.test/", "passkey_addresses = https://id.corp.example.test:443", "passkey_addresses = https://id.corp.example.test:70000", "passkey_addresses = https://id.corp.example.test:0443", "passkey_addresses = https://id.corp.example.test:08443", "passkey_addresses = https://id.corp.example.test:",
         "passkey_addresses = https://id.corp.example.net", "passkey_addresses = https://notcorp.example.test", "passkey_addresses = https://", "passkey_domain = test", "passkey_domain = other.test"] {
         let odd = read_settings(bad)?
         assert (try odd.passkey_site("dc1.corp.example.test", "corp.example.test")).is_err()

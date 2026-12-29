@@ -36,7 +36,8 @@ as SSSD expect them there.
 
 `all.sh` runs every script, each against its own lab, with the container ones side by
 side. `LAB_OFFSET` moves a lab's ports up to make that possible, and
-`BLOODWOOD_OFFSET` tells the container. `FIRST_OFFSET` moves a whole run away from another one. Name suites to run only those.
+`BLOODWOOD_OFFSET` tells the container. `FIRST_OFFSET` moves every suite but
+`host` away from another run. Name suites to run only those.
 
 `linux-winbind.sh` and `linux-policy.sh` need a switch that is off by default. Start their labs with
 `LAB_SETTINGS=allow_netlogon=true tests/interop/lab.sh start DIR`. The `channel` suite

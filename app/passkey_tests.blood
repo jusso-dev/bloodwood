@@ -139,3 +139,29 @@ test "a sign-in with a passkey is checked against what was kept" {
     assert (try passkey.check_use(hex(e.used_page), hex(e.used), hex(e.signature), flipped, x)).is_err()
     assert (try passkey.check_use(hex(e.used_page), hex(e.used), hex(e.signature), kept, expected(e, e.made_for))).is_err()
 }
+
+priv fn stored_value(id: Vec<u8>, name: str, dn: str) -> Vec<u8> fails { passkey.Bad } {
+    let raw: Vec<u8> = std.crypto.sha256(b"corp.example.test").to_vec()
+    raw.push_bytes([0x45, 0, 0, 0, 0])
+    let model: [u8; 16] = [0; 16]
+    raw.push_bytes(model)
+    raw.push_u16_be(id.len().to_u16())
+    raw.push_bytes(id)
+    raw.push_bytes(hex("a4010103272006215820"))
+    let key: [u8; 32] = [5; 32]
+    raw.push_bytes(key)
+    let v = passkey.encode_stored(passkey.Stored { raw, name: name.clone(), created: 134_000_000_000_000_000 })?
+    dir.text_bytes("B:${v.len() * 2}:${std.enc.hex_str(v)}:$dn")
+}
+
+test "an administrator removes the passkey that they mean" {
+    let dn = "CN=Ann: Lee,DC=corp,DC=example,DC=test"
+    let list = listed([stored_value([1, 2, 3, 4, 5, 6, 7, 8, 1], "one", dn)?, stored_value([1, 2, 3, 4, 5, 6, 7, 8, 2], "two", dn)?, stored_value([9, 9], "short", dn)?,
+        stored_value([1, 2, 3, 4, 5, 6, 7, 8, 1], "one again", dn)?, stored_value([7, 7, 7, 7, 7, 7, 7, 7, 7], "alone", std.text.ascii_upper_str(dn))?, stored_value([6], "elsewhere", "CN=Bob,DC=corp,DC=example,DC=test")?, dir.text_bytes("B:2:00:$dn")], dn)
+    assert list.map({ x => x.id.clone() }) == ["010203040506070801", "010203040506070802", "0909", "010203040506070801", "0707070707070707", "", ""]
+}
+
+test "dates that others wrote are shown, or said to be none" {
+    assert when(208_275_840_000_000_000) == "2261-01-01T00:00:00Z" && when(0) == "never"
+    for t in [1i64, -1, 0x7fff_ffff_ffff_fffe, -0x7fff_ffff_ffff_ffff, 210_000_000_000_000_000] { assert when(t) == "at no real time" }
+}

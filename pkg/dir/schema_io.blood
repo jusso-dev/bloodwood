@@ -143,7 +143,9 @@ pub fn Dit.rebuild_schema(mut d: Dit) fails { Fault } {
             fail fault(UNWILLING, 0x20e7, "The change would renumber the schema")
         }
     }
-    d.schema = move next
+    let was = std.mem.replace(mut d.schema, move next)
+    // The change may still be undone, when it cannot be saved.
+    if !d.in_tx { d.old_schema = .None } else if d.old_schema.is_none() { d.old_schema = .Some(move was) }
 }
 
 /// The attributes of the directory object that defines an attribute.

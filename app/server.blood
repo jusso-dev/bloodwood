@@ -936,6 +936,8 @@ priv fn Loop.make_room(mut l: Loop, mut poller: std.sys.Poller) -> bool needs { 
 
 /// Regular upkeep: protect privileged accounts hourly and remove old tombstones twice a day.
 priv fn Loop.chores(mut l: Loop) needs { dc.Store, dc.Files, std.sys.Random } {
+    // It is done as soon as this server is sure of its role. This is for when that could not be saved.
+    if l.core.config.passkeys { l.core.prepare_passkeys() }
     if l.tick >= l.protect_at {
         l.protect_at = l.tick + 3600
         l.core.dit.begin()

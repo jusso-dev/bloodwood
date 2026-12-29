@@ -42,11 +42,12 @@ pub fn Dit.place_keys(mut d: Dit) needs { std.sys.Random } fails { Fault } {
     }
 }
 
-/// The binary parts of an account's keys.
+/// The binary parts of an account's keys. Each value also names an object, which is the account itself. One that
+/// names another object is somebody's mistake or worse, and does not count.
 pub fn Dit.credentials_of(d: Dit, o: Obj) -> Vec<Vec<u8>> {
     let .Some(a) = d.schema.attr_id(KEY_ATTR) else { return [] }
     let out: Vec<Vec<u8>> = []
-    for v in o.values(a) { if v.len() > 8 { out.push(v[8..].to_vec()) } }
+    for v in o.values(a) { if v.len() > 8 && value_id(v) == o.id { out.push(v[8..].to_vec()) } }
     out
 }
 

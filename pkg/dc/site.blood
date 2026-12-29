@@ -23,8 +23,8 @@ priv const COOKIE: str = "__Host-bloodwood"
 priv struct Visit {
     account: u64
     since: i64
-    /// When the password was last set. A new password ends every visit.
-    password: i64
+    /// Which password the account had. A new one ends every visit.
+    password: str
     by_passkey: bool
     /// The passkey that it began with. When an administrator takes that away, the visit ends too.
     key: Vec<u8> = []
@@ -179,11 +179,17 @@ priv fn Core.visit(mut c: Core, token: str) -> Option<Visit> {
     let .Some(v) = c.site.visits.get_cloned(key) else { return .None }
     let good = false
     if c.dit.now - v.since < VISIT_LIFE && c.dit.now >= v.since {
-        if c.dit.get(v.account) is .Some(o) { good = c.dit.sign_in_refusal(o, false).is_none() && (o.int(dir.A_PWD_LAST_SET) ?? 0) == v.password && (v.key.is_empty() || c.passkeys_of(o).any({ k => made_id(k.2) == v.key })) }
+        if c.dit.get(v.account) is .Some(o) { good = c.dit.sign_in_refusal(o, false).is_none() && password_mark(o) == v.password && (v.key.is_empty() || c.passkeys_of(o).any({ k => made_id(k.2) == v.key })) }
     }
     if good { return .Some(v) }
     let _ = c.site.visits.remove(key)
     .None
+}
+
+/// Changes with every new password. The time alone would not, for two in one second.
+priv fn password_mark(o: dir.Obj) -> str {
+    let list = o.generations()
+    "${o.int(dir.A_PWD_LAST_SET) ?? 0} ${if list.is_empty() { 0u32 } else { list[0].kvno }}"
 }
 
 /// Begin a visit, and tell the browser.
@@ -198,7 +204,7 @@ priv fn Core.welcome(mut c: Core, account: u64, key: Vec<u8>) -> Answer needs { 
     if c.site.visits.len() >= MOST_VISITS { c.site.visits.retain({ _, v => now - v.since < VISIT_LIFE }) }
     if c.site.visits.len() >= MOST_VISITS { return no(503, "Too many people are signed in. Try again in a few minutes.") }
     let token = url64(std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") })
-    let password = if c.dit.get(account) is .Some(o) { o.int(dir.A_PWD_LAST_SET) ?? 0 } else { 0 }
+    let password = if c.dit.get(account) is .Some(o) { password_mark(o) } else { "" }
     let v = Visit { account, since: now, password, by_passkey: !key.is_empty(), key: key.clone() }
     let _ = c.site.visits.insert(visit_key(token), v.clone())
     let a = c.state(.Some(v))
