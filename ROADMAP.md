@@ -12,7 +12,7 @@ used it successfully.
 <!-- summary:begin -->
 | Area | Items | Client-tested | Working | Partial | Not started | Left out |
 |---|---:|---:|---:|---:|---:|---:|
-| [administration](docs/roadmap/administration.md) | 728 | 11 | 0 | 0 | 708 | 9 |
+| [administration](docs/roadmap/administration.md) | 728 | 11 | 33 | 20 | 655 | 9 |
 | [authentication](docs/roadmap/authentication.md) | 679 | 138 | 24 | 71 | 314 | 132 |
 | [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 27 | 81 | 109 | 470 | 22 |
 | [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 1 | 0 | 0 | 1050 | 22 |
@@ -25,5 +25,5 @@ used it successfully.
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 154 | 59 | 6 |
 | [settings](docs/roadmap/settings.md) | 213 | 8 | 2 | 39 | 147 | 17 |
 | [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 539 | 22 |
-| **Total** | **6379** | **624** | **287** | **595** | **4558** | **315** |
+| **Total** | **6379** | **624** | **320** | **615** | **4505** | **315** |
 <!-- summary:end -->

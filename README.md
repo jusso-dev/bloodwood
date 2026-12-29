@@ -2,8 +2,8 @@
 
 Bloodwood is a directory server that Active Directory clients can use: LDAP,
 Kerberos, DNS and password changes over one directory, with an admin command
-line. It is written entirely in the [Blood](https://blood-lang.org) programming
-language.
+line, and a desktop console to administer it. It is written entirely in the
+[Blood](https://blood-lang.org) programming language.
 
 > [!WARNING]
 > **Bloodwood is for labs only. Do not put real accounts or real networks behind it.**
@@ -18,6 +18,27 @@ sign users in and apply Group Policy.
 
 It is a rewrite, not a copy: [legacy features are left out and modern ones come
 in](docs/direction.md).
+
+## The console
+
+A desktop program that does the job of Active Directory Users and Computers: search first, the
+directory as a tree and a list, properties beside the list instead of in a stack of windows, nested
+membership at a glance, every job from the keyboard, light and dark.
+
+![The Bloodwood Console: a tree of folders, the people in Engineering, and one person's properties open beside the list](docs/assets/console/user-properties.png)
+
+![The members of the group All staff, with each group inside it and that group's members indented under it](docs/assets/console/group-members.png)
+
+![Searching the whole domain for "ma" lists people, groups and folders with where each one is](docs/assets/console/search.png)
+
+![The new user form open beside the list, with the domain's password rules under the password boxes](docs/assets/console/new-user.png)
+
+![Dark mode: a locked-out account, with an Unlock button and its properties](docs/assets/console/dark-mode.png)
+
+The pictures show the real program, signed in to a lab server with a made-up company in it. They were
+drawn into memory by the toolkit's renderer; **the console has not yet been used in a real window**.
+[docs/console.md](docs/console.md) says how to build and use it, what host code Blood's `ui` package
+brings, and what is missing.
 
 ## What works, and with which clients
 
@@ -64,8 +85,8 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, a recycle bin that restores group membership, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,379 items, about 900 work and
-have tests, about 590 are partial, 315 are legacy and left out on purpose, and
+with sources and an honest status for each. Of 6,379 items, about 940 work and
+have tests, about 620 are partial, 315 are legacy and left out on purpose, and
 **the rest are not started**. The large missing pieces are trusts with Windows domains, replication with Windows servers,
 issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
@@ -167,6 +188,7 @@ tests/interop/lab.sh start /tmp/lab     # a lab with test accounts
 tests/interop/host.sh /tmp/lab          # clients on this machine
 tests/interop/replication.sh /tmp/lab /tmp/lab2   # two servers
 tests/interop/all.sh                    # everything, side by side
+tests/console/e2e.sh                    # the console against a lab; build console.e2e.main first
 ```
 
 The Linux tests run in a container. [tests/interop/README.md](tests/interop/README.md)

@@ -22,6 +22,24 @@ owns the sockets, the clock and the disk.
    SIDs, ACLs, SDDL     AES, Kerberos profiles
 ```
 
+The console is a second program, a client of the first:
+
+```text
+          console (bloodwood-console)
+     window, drawing, TLS to one server
+                    |
+                  admin
+   the console's logic: LDAP session, lists,
+   forms, jobs. Bytes in, bytes out
+                    |
+          ldap   dir   sec   asn1
+```
+
+`pkg/admin` has no host access either, so its tests run it against the server's own session code with
+no sockets. It asks for nothing that another LDAP client could not: the server checks every request.
+A save removes the value that was read and adds the new one, so a change made by someone else in
+between fails the whole save instead of being overwritten.
+
 ## Rules
 
 **Parsers have no permissions.** Every package under `pkg/` declares `caps: []`,
