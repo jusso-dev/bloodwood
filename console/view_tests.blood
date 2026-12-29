@@ -214,3 +214,8 @@ test "a name that cannot be typed into a plain box never falls through to the li
     assert b.c.has_open
     assert b.c.open.dn == "CN=Person 3,CN=Users,$DOMAIN"
 }
+
+test "KRB5CCNAME names a file with or without saying so" {
+    assert cache_from_env("FILE:/tmp/t") == "/tmp/t" && cache_from_env("/tmp/t") == "/tmp/t" && cache_from_env("tickets") == "tickets" && cache_from_env("file:tickets") == "tickets"
+    for other in ["", "API:1", "KCM:501", "KEYRING:session:x", "DIR:/tmp/t"] { assert cache_from_env(other).is_empty() }
+}

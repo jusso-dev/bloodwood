@@ -109,23 +109,26 @@ test "ticket caches are read, and the right ticket is found in them" {
     for version in [0x0503u16, 0x0504] {
         let file = cache_file(version, [("X-CACHECONF:", ["krb5_ccache_conf_data"], 0), ("R", ["krbtgt", "R"], 900), ("R", ["ldap", "DC1.corp.test"], 500), ("OTHER", ["krbtgt", "OTHER"], 900)])
         let all = read_ccache(file)?
-        assert all.len() == 3
+        assert all.tickets.len() == 3 && all.owner.text() == "ann" && all.realm == "R"
         let want = Name { kind: 2, parts: ["ldap", "dc1.corp.test"] }
-        assert ticket_getter(all, 200).is_some() && ticket_getter(all, 901).is_none()
-        if ticket_getter(all, 200) is .Some(h) { assert h.key.etype == 18 && h.key.bytes.len() == 32 && h.client.text() == "ann" && h.end == 900 }
-        let .Some(tgt) = ticket_getter(all, 200) else { assert false; return }
-        assert ticket_for(all, tgt, want, 200).is_some() && ticket_for(all, tgt, want, 600).is_none() && ticket_for(all, tgt, want, 50).is_none()
+        assert all.ticket_getter(200).is_some() && all.ticket_getter(901).is_none()
+        if all.ticket_getter(200) is .Some(h) { assert h.key.etype == 18 && h.key.bytes.len() == 32 && h.client.text() == "ann" && h.end == 900 }
+        let .Some(tgt) = all.ticket_getter(200) else { assert false; return }
+        assert all.ticket_for(want, 200).is_some() && all.ticket_for(want, 600).is_none() && all.ticket_for(want, 50).is_none()
         // Not one in another person's name, nor one with a key that is not understood.
-        let bob = tgt.clone()
-        bob.client = Name.new(1, "bob")
-        assert ticket_for(all, bob, want, 200).is_none()
+        let bob = all.clone()
+        bob.owner = Name.new(1, "bob")
+        assert bob.ticket_for(want, 200).is_none() && bob.ticket_getter(200).is_none()
         let old = all.clone()
-        for h in mut old { h.key.etype = 23 }
-        assert ticket_for(old, tgt, want, 200).is_none()
+        for h in mut old.tickets { h.key.etype = 23 }
+        assert old.ticket_for(want, 200).is_none()
         tgt.wipe()
         assert tgt.key.bytes == [0u8; 32].to_vec()
+        // The service's ticket alone is enough, as "kinit -S" gets it.
+        let alone = read_ccache(cache_file(version, [("R", ["ldap", "dc1.corp.test"], 500)]))?
+        assert alone.ticket_for(want, 200).is_some() && alone.ticket_getter(200).is_none()
         // Cut short anywhere it is refused or has fewer tickets, and never stops the reader.
-        for n in 0u64..file.len() { if (try read_ccache(file.view_of()[0u64..n])) is .Ok(x) { assert x.len() < 3 } }
+        for n in 0u64..file.len() { if (try read_ccache(file.view_of()[0u64..n])) is .Ok(x) { assert x.tickets.len() < 3 } }
     }
     assert (try read_ccache(b"not a cache")).is_err() && (try read_ccache([5, 1])).is_err()
 }

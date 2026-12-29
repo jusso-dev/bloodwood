@@ -25,7 +25,7 @@ pub fn ldap_service(host: str) -> krb.Name { krb.Name { kind: krb.NT_SRV_INST, p
 pub fn Console.connected_with(mut c: Console, held: krb.Held, f: krb.Fresh) {
     if c.phase != .Connecting { return }
     let made = gss.initiate(held, f) catch { _ => {
-        c.unreachable("The ticket uses a kind of encryption that this console does not know. AES is needed.")
+        c.not_signed_in("The ticket uses a kind of encryption that this console does not know. AES is needed.")
         return
     } }
     c.link = Link.new()

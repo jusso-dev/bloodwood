@@ -101,6 +101,12 @@ test "a ticket signs in, without a password anywhere" {
         does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
         new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
         expect_quiet(d)
+        // A key that cannot be used ends the connection too, and does not leave it open.
+        let odd = waiting_desk(core)
+        let short = held.clone()
+        short.key.bytes = [1, 2, 3]
+        odd.console.connected_with(short, fresh_at(core, 41))
+        assert odd.console.phase == .SignedOut && odd.console.wants.hang_up && odd.console.refused.contains("kind of encryption")
         // The same proof again is refused, as a recorded one would be.
         let again = waiting_desk(core)
         again.console.connected_with(held, f)

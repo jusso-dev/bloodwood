@@ -6,7 +6,8 @@ namespace console
 pub fn cache_from_env(value: str) -> str {
     let v = value.trim()
     if std.text.lower(v).starts_with("file:") { return v[5..].clone() }
-    if v.starts_with("/") { v.clone() } else { "" }
+    // Without a kind in front it is a file.
+    if v.starts_with("/") || !v.contains(":") { v.clone() } else { "" }
 }
 
 priv fn fresh() -> krb.Fresh needs { std.sys.Random, std.sys.Clock } fails { Trouble } {
@@ -31,14 +32,18 @@ pub fn ticket_for(server: admin.Server) -> (krb.Held, krb.Fresh)
     // The keys in it are good until the tickets end. This wipes what was read. Copies that were made while
     // working with it are not all wiped.
     for i in 0u64..raw.len() { raw[i] = 0 }
-    let .Ok(all) = move read else { fail trouble("$name is not a ticket file.") }
+    let .Ok(cache) = move read else { fail trouble("$name is not a ticket file.") }
     let service = admin.ldap_service(server.host)
     let f = fresh()?
-    let .Some(tgt) = krb.ticket_getter(all, f.now) else { fail trouble("There is no ticket in $name that is still good. Get one with: kinit -c FILE:$name") }
-    let ready = krb.ticket_for(all, tgt, service, f.now)
-    for h in mut all { h.wipe() }
+    let ready = cache.ticket_for(service, f.now)
+    let getter = cache.ticket_getter(f.now)
+    cache.wipe()
+    if ready is .Some(r) {
+        if getter is .Some(g) { g.wipe() }
+        return (r.clone(), fresh()?)
+    }
+    let .Some(tgt) = getter else { fail trouble("There is no ticket in $name that is still good. Get one with: kinit -c FILE:$name") }
     defer tgt.wipe()
-    if ready is .Some(r) { return (r.clone(), fresh()?) }
     let ask = krb.encode_ticket_request(tgt, service, f) catch { _ => fail trouble("The ticket uses a kind of encryption that this console does not know. AES is needed.") }
     let answer = ask_kdc(server, ask)?
     let held = krb.read_ticket_reply(answer, tgt, service, f) catch {

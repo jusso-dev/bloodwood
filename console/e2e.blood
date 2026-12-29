@@ -207,10 +207,10 @@ priv fn tickets(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.
         click(mut d, page.child("go").child("signin"))
         expect(mut d, "${wrong.0} for a ticket is refused in words", d.c.phase == .SignedOut && d.c.refused.contains(wrong.1))
     }
-    for name in ["ticket", "ready"] {
+    for name in ["ticket", "ready", "only"] {
         d.c.server.ticket_path = "${d.folder}/$name"
         click(mut d, page.child("go").child("signin"))
-        expect(mut d, "signing in with ${if name == "ready" { "a ticket that is there already" } else { "a ticket from kinit" }}", d.c.phase == .Ready && d.c.who == "CORP\\morgan.reid" && d.c.user == "morgan.reid@CORP.EXAMPLE.TEST")
+        expect(mut d, "signing in with ${if name == "ready" { "a ticket that is there already" } else if name == "only" { "nothing but the directory's ticket" } else { "a ticket from kinit" }}", d.c.phase == .Ready && d.c.who == "CORP\\morgan.reid" && d.c.user == "morgan.reid@CORP.EXAMPLE.TEST")
         sign_out(mut d)
     }
     // Without the ticket for the directory, a KDC that is not there is noticed.

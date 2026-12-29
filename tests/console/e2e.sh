@@ -47,6 +47,7 @@ printf '[libdefaults]\n default_realm = CORP.EXAMPLE.TEST\n dns_lookup_kdc = fal
 export KRB5_CONFIG=$work/krb5.conf
 if [ "$what" = day ]; then
     for name in ticket ready; do echo 'Gum-Nut-Harbour-2027' | "$KRB/kinit" -c "FILE:$work/$name" morgan.reid > /dev/null || { echo "kinit failed" >&2; exit 1; }; done
+    echo 'Gum-Nut-Harbour-2027' | "$KRB/kinit" -S ldap/dc1.corp.example.test -c "FILE:$work/only" morgan.reid > /dev/null || { echo "kinit -S failed" >&2; exit 1; }
     "$KRB/kvno" -q -c "FILE:$work/ready" ldap/dc1.corp.example.test || exit 1
     echo "not a ticket" > "$work/junk"
     # A pipe that nobody writes to would hold the window for ever.

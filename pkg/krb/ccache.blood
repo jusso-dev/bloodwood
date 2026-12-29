@@ -61,9 +61,16 @@ priv fn Cursor.principal(mut c: Cursor) -> (Name, str) fails { Bad } {
 /// The most tickets that are read from one file.
 priv const MOST: u64 = 1000
 
-/// Every ticket in a cache file. Notes that the library keeps for itself, and tickets that this code
-/// cannot use, are left out.
-pub fn read_ccache(d: [u8]) -> Vec<Held> fails { Bad } {
+/// What a cache file holds. Notes that the library keeps for itself, and tickets that this code cannot
+/// use, are left out.
+pub struct Cache {
+    /// Whom the file belongs to, and their realm.
+    pub owner: Name
+    pub realm: str
+    pub tickets: Vec<Held>
+}
+
+pub fn read_ccache(d: [u8]) -> Cache fails { Bad } {
     let c = Cursor { d: d.to_vec() }
     let got = try read_tickets(mut c)
     // The copy held every key in the file.
@@ -74,7 +81,7 @@ pub fn read_ccache(d: [u8]) -> Vec<Held> fails { Bad } {
     }
 }
 
-priv fn read_tickets(mut c: Cursor) -> Vec<Held> fails { Bad } {
+priv fn read_tickets(mut c: Cursor) -> Cache fails { Bad } {
     let version = c.u16()?
     if version != 0x0504 && version != 0x0503 { fail Bad { at: 0 } }
     if version == 0x0504 {
@@ -82,7 +89,7 @@ priv fn read_tickets(mut c: Cursor) -> Vec<Held> fails { Bad } {
         let n = c.u16()?
         let _ = c.take(n)?
     }
-    let _ = c.principal()?
+    let owner = c.principal()?
     let out: Vec<Held> = []
     let seen: u64 = 0
     while c.at < c.d.len() && seen < MOST {
@@ -116,29 +123,33 @@ priv fn read_tickets(mut c: Cursor) -> Vec<Held> fails { Bad } {
         out.push(Held { client: who.0.clone(), crealm: who.1.clone(), service: service.0.clone(), srealm: service.1.clone(), key: crypt.Key { etype: etype.to_i32(), bytes: key },
             start: start.to_i64(), end: end.to_i64(), ticket: ticket.clone() })
     }
-    out
+    Cache { owner: owner.0.clone(), realm: owner.1.clone(), tickets: out }
 }
+
+/// Whether a ticket is the owner's own. A file can also hold tickets that a service got in somebody
+/// else's name.
+priv fn Cache.owns(c: Cache, h: Held) -> bool { h.crealm == c.realm && h.client.parts == c.owner.parts && h.srealm == c.realm }
 
 /// The ticket that gets other tickets in its owner's own realm, if one is there and not over.
-pub fn ticket_getter(list: Vec<Held>, now: i64) -> Option<Held> {
-    for h in list {
-        if h.service.parts.len() == 2 && h.service.parts[0] == "krbtgt" && h.service.parts[1] == h.crealm && h.srealm == h.crealm && h.end > now { return .Some(h.clone()) }
+pub fn Cache.ticket_getter(c: Cache, now: i64) -> Option<Held> {
+    for h in c.tickets {
+        if c.owns(h) && h.service.parts.len() == 2 && h.service.parts[0] == "krbtgt" && h.service.parts[1] == c.realm && h.end > now { return .Some(h.clone()) }
     }
     .None
 }
 
-/// A ticket for a service that is there already, whatever case its host is written in. It has to be for
-/// the same person as the ticket that gets others, because a file can also hold tickets that a service
-/// got in somebody else's name.
-pub fn ticket_for(list: Vec<Held>, tgt: Held, service: Name, now: i64) -> Option<Held> {
+/// The owner's ticket for a service, if it is there already, whatever case its host is written in.
+pub fn Cache.ticket_for(c: Cache, service: Name, now: i64) -> Option<Held> {
     let want = std.text.lower(service.text())
-    for h in list {
-        let same = h.crealm == tgt.crealm && h.client.parts == tgt.client.parts
+    for h in c.tickets {
         let known = (try crypt.key_len(h.key.etype)).is_ok()
-        if same && known && h.srealm == tgt.srealm && h.start <= now && h.end > now && std.text.lower(h.service.text()) == want { return .Some(h.clone()) }
+        if known && c.owns(h) && h.start <= now && h.end > now && std.text.lower(h.service.text()) == want { return .Some(h.clone()) }
     }
     .None
 }
+
+/// Forget every key.
+pub fn Cache.wipe(mut c: Cache) { for h in mut c.tickets { h.wipe() } }
 
 /// Forget the key. The ticket alone is of no use to anybody.
 pub fn Held.wipe(mut h: Held) { for i in 0u64..h.key.bytes.len() { h.key.bytes[i] = 0 } }
