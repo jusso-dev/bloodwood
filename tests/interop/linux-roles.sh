@@ -2,7 +2,10 @@
 # Runs inside the client container, once for each stage of roles.sh. The first server, dc1, is on
 # 127.0.0.1 and the second, dc2, on 127.0.0.2.
 . "$(dirname "$0")/linux-common.sh"
-forward_lab 127.0.0.2 "$SECOND_OFFSET" 2>/dev/null
+# When the second server is down its ports have to be closed, as they are on a machine that runs. A forwarder
+# in front of a stopped server swallows what is sent over UDP, and a client that picks it to get a ticket
+# waits half a minute.
+[ "$1" = alone ] || forward_lab 127.0.0.2 "$SECOND_OFFSET" 2>/dev/null
 sleep 0.5
 ONE=dc1.$DOMAIN TWO=dc2.$DOMAIN B=DC=corp,DC=example,DC=test
 printf '[global]\nrealm=%s\nworkgroup=CORP\nsecurity=ads\nnetbios name=CLIENT1\n' "$REALM" > /etc/samba/smb.conf
