@@ -87,7 +87,7 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, a recycle bin that restores group membership, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,379 items, about 940 work and
+with sources and an honest status for each. Of 6,380 items, about 940 work and
 have tests, about 620 are partial, 315 are legacy and left out on purpose, and
 **the rest are not started**. The large missing pieces are trusts with Windows domains, replication with Windows servers,
 issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.
@@ -150,6 +150,8 @@ ldapsearch -x -H ldap://127.0.0.1:10389 -b '' -s base defaultNamingContext
 dig @127.0.0.1 -p 10053 _ldap._tcp.dc._msdcs.corp.example.test SRV
 ```
 
+[The guide](docs/guide/README.md) takes it from there: accounts, password policies, handing jobs over,
+Group Policy, more servers, trusts, and members. It also says where each of Microsoft's tools went.
 `build/bloodwood help` lists every command. To use Kerberos clients without
 touching your system's settings, point `KRB5_CONFIG` at a file of your own, as
 [tests/interop/host.sh](tests/interop/host.sh) does.
@@ -190,6 +192,7 @@ tests/interop/lab.sh start /tmp/lab     # a lab with test accounts
 tests/interop/host.sh /tmp/lab          # clients on this machine
 tests/interop/replication.sh /tmp/lab /tmp/lab2   # two servers
 tests/interop/all.sh                    # everything, side by side
+tests/docs/run.py                       # the steps in the guide
 tests/console/e2e.sh                    # the console against a lab; build console.e2e.main first
 ```
 

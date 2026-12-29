@@ -1,5 +1,5 @@
-/// Group Policy objects and links (MS-GPOL section 2.2). Only the directory half is here: the files
-/// in SYSVOL need an SMB server, which Bloodwood does not have yet.
+/// Group Policy objects and links (MS-GPOL section 2.2). The server makes a policy's folder in SYSVOL
+/// when its object appears.
 namespace bloodwood
 
 pub const GPO_LINK_DISABLED: i64 = 1

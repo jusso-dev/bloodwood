@@ -70,26 +70,72 @@ no option for a password.
 Nothing is sent until the server has shown a certificate that the authority you named signed, for the
 name you typed. The top bar always says which domain, server and account you are using.
 
-## The jobs
+## If you know Active Directory Users and Computers
 
-| Job | How |
-|---|---|
-| Find someone | ⌘K, type part of a name, account name or e-mail address, Enter |
-| Browse | The tree on the left. Folders in the list open with a click |
-| Look at an object | Click its row. It opens beside the list, on pages for general details, account, organisation, groups and all attributes |
-| New user, group or unit | The buttons above the list, or ⌘N, ⌘G, ⇧⌘N. A new object goes in the folder on screen |
-| Edit | Type in the box, then Save (⌘S). Several fields are saved together |
-| Reset a password | Reset password. The domain's rules are shown under the boxes |
-| Unlock, enable, disable | The buttons on the object, or above the list for ticked rows |
-| Group membership | Members and Member of show what is nested in what, at every depth. Add members, Add to groups or Remove |
-| Move, rename, delete | The buttons on the object. F2 renames, ⌘⌫ deletes |
-| Several at once | Tick rows (Space, ⌘-click, ⇧-click or ⌘A), then use the buttons above the list. While anything is ticked, only ticked rows are acted on |
-| Restore | Recycle bin, at the foot of the tree. Restore acts on ticked rows, or the highlighted one |
-| See who has access | Access page. Each line says who, what they may do, and where; what a folder above passes down is listed under that folder |
-| Hand over a job | Access page of a folder, then Give access: tick jobs such as "Reset passwords", choose a group. It counts in that folder and below |
-| Take access away | Take away, beside what is set on the object itself. What is inherited is changed on the folder it comes from |
-| Check one person | Access page, Check someone: what they can do to this object, and through which group. A question mark means that your own account may not read what the answer hangs on |
-| Any attribute | Attributes page, then Edit beside it. To set one that has no value, type its name in the filter |
+The same directory, the same attributes, and one window instead of a stack of them. An object opens
+beside the list, on pages where the property sheet has tabs. This is where each job went.
+
+**Find and look**
+
+| Job | In Microsoft's console | Here | Different or missing |
+|---|---|---|---|
+| Find somebody | **Action**, **Find** | ⌘K, type part of a name, account or e-mail address, Enter | No search by other attributes, and no saved queries |
+| Browse | The tree | The tree on the left. Folders in the list open with a click | Folders that the system uses are hidden until you tick **Show system folders** |
+| See what is hidden | **View**, **Advanced Features** | The same tick, and the Access and Attributes pages, which are always there | |
+| Open an object | Double-click | Click, or Enter | One object at a time |
+| Open a folder's own properties | Right-click, **Properties** | **Folder properties**, above the list | |
+
+**Users**
+
+| Job | In Microsoft's console | Here | Different or missing |
+|---|---|---|---|
+| New user | Right-click a folder, **New**, **User** | **New user** or ⌘N. It goes in the folder on screen | One form, not three steps. The domain's password rules stand under the boxes. No copying of a user |
+| Name, telephone, office, e-mail | **General** tab | **General** page | Mobile is here too, not on a Telephones tab |
+| Address, job title, manager | **Address** and **Organization** tabs | **Organisation** page | Direct reports are on the Attributes page |
+| Sign-in name, expiry, options | **Account** tab | **Account** page | No logon hours or "Log On To": the first is honoured by the server, and is set as an attribute. A date is typed, like `2027-03-31` |
+| Reset a password | Right-click, **Reset Password** | **Reset password** | It can unlock at the same time |
+| Unlock | **Account** tab, tick **Unlock account** | **Unlock**, on the object or above the list | The list shows who is locked out |
+| Enable, disable | Right-click | **Enable**, **Disable** | |
+| Profile, home folder, sessions, dial-in | **Profile**, **Sessions**, **Dial-in** and other tabs | Attributes page | No pages of their own |
+
+**Groups, computers and folders**
+
+| Job | In Microsoft's console | Here | Different or missing |
+|---|---|---|---|
+| New group | **New**, **Group** | **New group** or ⌘G | |
+| Members | **Members** tab | **Members** page | It also shows who is in through another group, at every depth |
+| Member of | **Member Of** tab | **Member of** page | The same. The primary group cannot be changed here |
+| Add several to a group | Select, right-click, **Add to a group** | Tick rows, **Add to groups** | |
+| Turn a group into another kind | **General** tab | Attributes page, `groupType` | No buttons for scope and type once it exists |
+| New computer | **New**, **Computer** | Not here: `bloodwood computer add` or [joining](guide/clients.md) makes it | Contacts, printers and shared folders cannot be made here either |
+| New unit | **New**, **Organizational Unit** | **New OU** or ⇧⌘N | No tick against accidental deletion. The console counts what is inside and asks |
+| Move | Drag, or right-click, **Move** | **Move** | No drag and drop |
+| Rename, delete | F2, Delete | F2, ⌘⌫, or the buttons | Before a folder is deleted you see how much is in it |
+| Restore something deleted | Not there (Administrative Center) | **Recycle bin**, at the foot of the tree | Needs the [recycle bin](guide/accounts.md#the-recycle-bin) to be on |
+
+**Rights and everything else**
+
+| Job | In Microsoft's console | Here | Different or missing |
+|---|---|---|---|
+| Hand over a job | Right-click a folder, **Delegate Control** | Access page, **Give access…** | [Worked example](guide/permissions.md#worked-example-let-the-service-desk-reset-passwords-in-one-unit) |
+| See who has access | **Security** tab, **Advanced** | Access page, in words | No editor for single entries, no Deny, no owner, no auditing |
+| Effective access | **Advanced**, **Effective Access** | **Check someone…** | |
+| Any attribute | **Attribute Editor** tab | Attributes page, **Edit** beside it. For one with no value, type its name in the filter | Binary ones are shown and not edited |
+| Another domain controller | **Change Domain Controller** | Sign out, and sign in to that server | |
+| Raise the functional level, move roles | Right-click the domain | Not here: `bloodwood policy`, [`bloodwood roles`](guide/servers.md) | |
+| Group Policy links | Group Policy Management | Not here yet: [`bloodwood gpo`](guide/group-policy.md) | |
+| Password policies | Administrative Center | Not here yet: [`bloodwood policy` and `pso`](guide/passwords.md) | |
+
+**Several at once.** Tick rows with Space, ⌘-click, ⇧-click or ⌘A, then use the buttons above the
+list. While anything is ticked, only ticked rows are acted on.
+
+**Saving.** Boxes that you changed are marked. **Save** or ⌘S sends them together, and nothing is sent
+before. **Discard** puts them back.
+
+**Who may do what** is decided by the server, for the account that you signed in with. What it may not
+change is shown as text and not as a box.
+
+## What it does to protect you
 
 Before anything is deleted, disabled or removed, the console lists what is affected and waits. The
 keyboard starts on Cancel. For a folder it first counts what is inside.
@@ -115,9 +161,7 @@ stays until it is sent or cancelled.
 **Text from the directory** is shown as plain text. Characters that reorder or hide text are written
 out, such as `⟨U+202E⟩`, and a box whose value holds one does not show it raw.
 
-![The access page of a folder: the service desk may reset passwords and unlock accounts for the users in it](assets/console/access.png)
-
-![Checking what one person can do to an account, with the group that each right comes through](assets/console/check-access.png)
+[Permissions and delegation](guide/permissions.md) explains the Access page, with pictures.
 
 ![Members of a group, with the groups inside it and their members indented under each](assets/console/group-members.png)
 
@@ -136,6 +180,24 @@ out, such as `⟨U+202E⟩`, and a box whose value holds one does not show it ra
 | ⌘S, F2, ⌘⌫ | Save, rename, delete |
 | ⌘A, ⌘R, ⌘D, ⌘/ | Tick all, read again, light or dark, list these |
 | Esc | Close what is open. A form with typing in it asks for Esc twice |
+
+## When it goes wrong
+
+| It says | Do this |
+|---|---|
+| "The server did not prove that it is …, so nothing was sent." | Either the name is not the one in the certificate, such as `dc1.corp.example.test`, or the file is not the `tls/ca.pem` of this very server. Correct it. There is no button to go on without. If only DNS is the trouble, put the address in **IP address** |
+| "There is no address for …" | Type the address in **IP address** |
+| "The name or password is wrong." | Also said for an account that does not exist. Too many tries lock the account, ten unless the [policy](guide/passwords.md) says otherwise |
+| "This account is locked out." or "… disabled." | Another administrator can change that |
+| "The password must be changed before this account can sign in." | Change it with `kpasswd` or on a member first. The console cannot do it at sign-in |
+| "your account does not have the right to do this" | Ask for the job on the [Access page](guide/permissions.md) |
+| "it was changed by someone else at the same time" | Nothing was changed. Look at the new value, and save again if yours should stand |
+| "The server stopped answering." | Sign in again. Typed forms are still there |
+
+## What changes on upgrade
+
+The console keeps nothing on disk: no settings, no list of servers, no password. Replace the program,
+and that is all. It works with an older server, and leaves out what that one does not offer.
 
 ## Tests
 
@@ -163,9 +225,7 @@ it drew, without opening a window.
 - A folder is read in full and sorted in the program, up to 100,000 objects. A search shows the first
   500 matches.
 - The columns are fixed, and there is no drag and drop.
-- Permissions are given as whole jobs. There is no editor for single entries, and forbidding something
-  is shown but not offered. Auditing entries and ownership cannot be changed.
-- Password policy objects and Group Policy links cannot be edited yet.
+- What the tables above call missing.
 - Binary attributes are shown and cannot be edited. Attributes that hold passwords or keys cannot be
   edited there either.
 

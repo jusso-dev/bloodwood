@@ -39,5 +39,7 @@ jobs:
           tests/interop/host.sh "$RUNNER_TEMP/lab"
           tests/interop/replication.sh "$RUNNER_TEMP/lab" "$RUNNER_TEMP/lab2"
           tests/interop/lab.sh stop "$RUNNER_TEMP/lab"
+      - name: The steps in the documentation work
+        run: tests/docs/run.py
       - name: Roadmap statuses are valid
         run: tools/roadmap-summary.sh && git diff --exit-code ROADMAP.md
