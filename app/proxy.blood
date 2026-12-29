@@ -59,7 +59,7 @@ pub fn Conn.reply(mut c: Conn, a: Vec<u8>) {
     c.closing = true
 }
 
-/// How long a connection may last, from its first byte on. What arrives does not make it longer, or a client
+/// How long a connection may last, from when it was accepted. What arrives does not make it longer, or a client
 /// that sends a byte now and then could keep it for good.
 priv const PROXY_NS: u64 = 20_000_000_000
 
@@ -72,19 +72,27 @@ pub fn Loop.end_slow_proxies(mut l: Loop, mut poller: std.sys.Poller) needs { st
     }
 }
 
+/// The most connections to hold here. The server cannot ask how many files it may open, and some systems
+/// allow a program only 256.
+priv const MAX_PROXIES: u64 = 64
+
 /// Make sure that people outside cannot take the places of those inside: these connections get a quarter of
-/// all places, and then the oldest one goes.
+/// all places, and never more than [[MAX_PROXIES]]. The oldest ones go until there is room for one more.
 pub fn Loop.limit_proxies(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
-    let n: u64 = 0
-    let oldest: Option<(u64, u64)> = .None
-    for i in 0..l.conns.len() {
-        if l.conns[i] is .Some(c) {
-            if !(c.kind is .Proxy) { continue }
-            n += 1
-            if oldest is .Some(o) { if c.opened_ns >= o.1 { continue } }
-            oldest = .Some((i, c.opened_ns))
+    let most = std.num.min(std.num.max(l.max_conns / 4, 4), MAX_PROXIES)
+    loop {
+        let n: u64 = 0
+        let oldest: Option<(u64, u64)> = .None
+        for i in 0..l.conns.len() {
+            if l.conns[i] is .Some(c) {
+                if !(c.kind is .Proxy) { continue }
+                n += 1
+                if oldest is .Some(o) { if c.opened_ns >= o.1 { continue } }
+                oldest = .Some((i, c.opened_ns))
+            }
         }
+        if n < most { return }
+        let .Some(o) = oldest else { return }
+        if std.mem.replace(mut l.conns[o.0], .None) is .Some(c) { c.close(mut poller) }
     }
-    if n < std.num.max(l.max_conns / 4, 4) { return }
-    if oldest is .Some(o) { if std.mem.replace(mut l.conns[o.0], .None) is .Some(c) { c.close(mut poller) } }
 }

@@ -3,6 +3,7 @@
   guess_check.py pair KERBEROS_PORT ACCOUNT        two wrong Kerberos requests in one TCP message
   guess_check.py offer KERBEROS_PORT ACCOUNT       offer SPAKE over UDP and go away
   guess_check.py https HTTPS_PORT ACCOUNT CA HOST  a wrong one over HTTPS, checked against HOST
+  guess_check.py many KERBEROS_PORT ACCOUNT        the same one on 20 TCP connections, none of which may hang
   guess_check.py repeat KERBEROS_PORT ACCOUNT      the same one from two UDP ports and over TCP"""
 import os, socket, ssl, struct, sys, threading, time
 
@@ -44,6 +45,24 @@ if sys.argv[1] == "https":
             got += part
     print(got[:40])
     sys.exit(0 if got.startswith(b"HTTP/1.1 200 ") and b"\xa6\x03\x02\x01\x18" in got else 1)
+if sys.argv[1] == "many":
+    m = request(15, who)
+    all_of_them = [socket.create_connection(("127.0.0.1", port), timeout=8) for _ in range(20)]
+    for s in all_of_them:
+        s.sendall(struct.pack(">I", len(m)) + m)
+    answered = ended = 0
+    for s in all_of_them:
+        try:
+            if s.recv(4096):
+                answered += 1
+            else:
+                ended += 1
+        except ConnectionError:
+            ended += 1
+        except TimeoutError:
+            pass
+    print(f"{answered} answered, {ended} closed")
+    sys.exit(0 if answered == 16 and ended == 4 else 1)
 if sys.argv[1] == "offer":
     socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(request(13, who, True), ("127.0.0.1", port))
     sys.exit(0)

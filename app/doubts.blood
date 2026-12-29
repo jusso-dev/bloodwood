@@ -74,13 +74,16 @@ pub fn Loop.check(mut l: Loop, value: Vec<u8>, request: Vec<u8>, asker: Asker, d
 /// again, perhaps in another way, and that is still one attempt.
 pub fn Loop.is_waiting_for(l: Loop, request: [u8]) -> bool { l.checks.any({ x => x.request.len() > 0 && x.request == request.to_vec() }) }
 
-/// Give the answer to that request to this client as well.
-pub fn Loop.join_check(mut l: Loop, request: [u8], asker: Asker) {
+/// Give the answer to that request to this client as well. Returns false when it will not get one.
+pub fn Loop.join_check(mut l: Loop, request: [u8], asker: Asker) -> bool {
     for i in 0..l.checks.len() {
         if l.checks[i].request != request.to_vec() { continue }
-        if l.checks[i].askers.len() < MAX_ASKERS && !l.checks[i].askers.any({ x => same_asker(x, asker) }) { l.checks[i].askers.push(asker.clone()) }
-        return
+        if l.checks[i].askers.any({ x => same_asker(x, asker) }) { return true }
+        if l.checks[i].askers.len() >= MAX_ASKERS { return false }
+        l.checks[i].askers.push(asker.clone())
+        return true
     }
+    false
 }
 
 priv fn same_asker(a: Asker, b: Asker) -> bool {

@@ -27,6 +27,8 @@ t() { bash -c "$1"; }
 } > "$work/made.log" 2>&1 || { cat "$work/made.log"; exit 1; }
 signal_lab "$LAB"; sleep 1
 cp "$work/server.key" "$LAB/tls/server.key"; cat "$work/server.pem" "$work/ca.pem" > "$LAB/tls/server.pem"
+# As few open files as macOS gives a program, so that a crowd can reach the limit.
+ulimit -n 256
 $bw serve --home "$LAB" >> "$LAB/server.log" 2>&1 &
 echo $! > "$LAB.pid"
 for _ in $(seq 1 40); do [ -S "$LAB/ldapi" ] && break; sleep 0.2; done
@@ -51,6 +53,7 @@ check "a password can be changed" t 'printf "New-Gum-Leaf-99\nTall-Tree-Moss-42\
 check "a client that does not trust the certificate sends nothing" t '! sign stranger ann Tall-Tree-Moss-42; cat $work/trace; grep -qi "certificate" $work/trace && ! grep -q "Received answer" $work/trace'
 check "another path leads nowhere" t '! sign elsewhere ann Tall-Tree-Moss-42; cat $work/trace; grep -q "HTTPS request" $work/trace && ! grep -q "Received error from KDC" $work/trace'
 check "requests that no proper client sends are refused, and the rest are served meanwhile" python3 -I tests/interop/proxy_check.py "$PORT" "$work/ca.pem"
+check "a crowd outside does not keep LDAP clients out" python3 -I tests/interop/proxy_check.py "$PORT" "$work/ca.pem" $((10636 + OFFSET))
 check "the server is well after that" t 'sign good ann Tall-Tree-Moss-42'
 echo "$fails failed"
 exit $((fails > 0))

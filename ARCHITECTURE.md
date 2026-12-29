@@ -146,7 +146,9 @@ the next one.
 A client that cannot reach the KDC's port posts the same messages to `/KdcProxy`. `pkg/http` reads one
 request and gives one response, and refuses anything that two readers could take differently: repeated
 or odd lengths, chunked bodies, bare line ends. The server answers for its own domain only and never
-passes a message on, so it cannot be used to reach other machines.
+passes a message on, so it cannot be used to reach other machines. These connections last 20 seconds at
+most and get a quarter of all places, at most 64, so that a crowd outside cannot shut out the clients
+inside.
 
 ## File sharing and remote procedure calls (`pkg/dc/smb_session.blood`, `rpc_*.blood`)
 

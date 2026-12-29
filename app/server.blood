@@ -461,7 +461,10 @@ pub fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer
             l.check(q.0, [], .Bind { slot, age: l.ages[slot] }, q.1, [])
         }
         for q in std.mem.replace(mut c.doubts, []) { l.check(q.0, q.1, .Stream { slot, age: l.ages[slot] }, q.2, q.3) }
-        for q in std.mem.replace(mut c.repeats, []) { l.join_check(q, .Stream { slot, age: l.ages[slot] }) }
+        for q in std.mem.replace(mut c.repeats, []) {
+            // With too many waiting for this answer already, the client is better off asking again.
+            if !l.join_check(q, .Stream { slot, age: l.ages[slot] }) { c.closing = true }
+        }
         if c.role_wanted() is .Some(r) { l.wanted.push((slot, l.ages[slot], r, false)) }
         let busy = c.has_work()
         if c.ended && !busy && !c.awaits_role() { c.closing = true }
@@ -848,7 +851,7 @@ priv fn Loop.one_datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) -
         }
     }
     if kind is .Kerberos && l.is_waiting_for(data) {
-        l.join_check(data, .Datagram { index, to: info.addr })
+        let _ = l.join_check(data, .Datagram { index, to: info.addr })
         return true
     }
     let from: Option<[u8; 4]> = if info.addr.ip() is .V4(ip) { .Some(ip.octets()) } else { .None }
@@ -893,7 +896,9 @@ priv fn Loop.run_short(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.
         l.max_asks = std.num.max(open / 8, 4)
         l.core.log("out of file descriptors, so no more than $most connections from now on. Raise the limit on open files for more")
     }
-    let freed = false
+    // Connections from outside give up their places first.
+    l.limit_proxies(mut poller)
+    let freed = l.open_conns() < open
     for _i in 0..open / 4 { if l.make_room(mut poller) { freed = true } else { break } }
     // The waiting client raises the same event again at once.
     if !freed { std.sys.Clock.sleep(std.time.millis(20)) }

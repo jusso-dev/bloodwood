@@ -1,11 +1,13 @@
 """Send odd requests to Kerberos over HTTPS.
 
-    proxy_check.py PORT CA_FILE
+    proxy_check.py PORT CA_FILE          odd requests, one at a time
+    proxy_check.py PORT CA_FILE LDAPS    a crowd that trickles, while LDAP clients want an answer
 """
 import socket
 import ssl
 import struct
 import sys
+import threading
 import time
 
 port, ca = int(sys.argv[1]), sys.argv[2]
@@ -54,6 +56,61 @@ body = tlv(0x30, tlv(0xA0, tlv(3, bytes(5))) + tlv(0xA1, name(1, b"ann")) + tlv(
            + tlv(0xA5, tlv(0x18, b"20370101000000Z")) + tlv(0xA7, tlv(2, b"\x07")) + tlv(0xA8, tlv(0x30, tlv(2, b"\x12"))))
 as_req = tlv(0x6A, tlv(0x30, tlv(0xA1, tlv(2, b"\x05")) + tlv(0xA2, tlv(2, b"\x0a")) + tlv(0xA4, body)))
 good = post(message(as_req))
+
+
+def crowd(ldaps, size=240, seconds=12):
+    """Hold as many connections as the server lets us, a byte on each now and then, and open new ones for those
+    that it ends. Returns how many LDAP clients got an answer meanwhile."""
+    held, stop = [], threading.Event()
+
+    def trickle():
+        while not stop.is_set():
+            for s in held[:]:
+                try:
+                    s.send(b"\0")
+                    if s.recv(1) == b"":
+                        raise OSError
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    held.remove(s)
+                    s.close()
+            while len(held) < size and not stop.is_set():
+                try:
+                    s = socket.create_connection(("127.0.0.1", port), timeout=2)
+                    # The start of a long TLS message whose rest never comes.
+                    s.send(b"\x16\x03\x01\x3f\x00\x01")
+                    s.setblocking(False)
+                    held.append(s)
+                except OSError:
+                    break
+            time.sleep(0.15)
+
+    thread = threading.Thread(target=trickle)
+    thread.start()
+    time.sleep(3)
+    asked = answered = 0
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        asked += 1
+        try:
+            with context.wrap_socket(socket.create_connection(("127.0.0.1", ldaps), timeout=3), server_hostname="localhost") as s:
+                s.sendall(bytes.fromhex("300c020101600702010304008000"))
+                answered += s.recv(100)[:1] == b"0"
+        except OSError:
+            pass
+        time.sleep(0.3)
+    stop.set()
+    thread.join()
+    for s in held:
+        s.close()
+    return asked, answered
+
+
+if len(sys.argv) > 3:
+    asked, answered = crowd(int(sys.argv[3]))
+    print(f"{answered} of {asked} LDAP clients got an answer")
+    sys.exit(0 if asked > 10 and answered == asked else 1)
 cases = [
     ("a proper request", 200, good, 1),
     ("the same in 150 pieces", 200, good, 150),

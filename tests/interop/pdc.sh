@@ -147,6 +147,7 @@ export -f slow_answer
 check "a stranger's offer does not cut short what others wait for" t 'slow_answer; r=$?; password Red-Fern-Leaf-91; soon "sign tcp Red-Fern-Leaf-91" && exit $r'
 check "a silent PDC emulator costs one wait, not one for everybody" t 'unlock; sleep 1; bind wrong-one; n=$(silences); signal_lab $A STOP || exit 1; s=$SECONDS; bind wrong-two; first=$((SECONDS - s)); ! bind wrong-three && ! sign tcp wrong-four && bind Red-Fern-Leaf-91; r=$?; m=$(silences); signal_lab $A CONT; sleep 1; unlock; echo "$first s for the first, $((m - n)) waits in all"; [ $r = 0 ] && [ $first -ge 2 ] && [ $((m - n)) = 1 ]'
 check "one request sent three times is one attempt with three answers" t 'sleep 1; unlock; a=$(count $B); sleep 30; bind wrong-one; signal_lab $A STOP || exit 1; python3 -I tests/interop/guess_check.py repeat $((10088 + OB)) pip; r=$?; signal_lab $A CONT; sleep 1; echo "from $a to $(count $B)"; [ $r = 0 ] && [ $(count $B) = $((a + 2)) ]; r=$?; unlock; exit $r'
+check "of many that wait for one answer, none is left hanging" t 'sleep 30; unlock; bind wrong-one; signal_lab $A STOP || exit 1; python3 -I tests/interop/guess_check.py many $((10088 + OB)) pip; r=$?; signal_lab $A CONT; sleep 1; unlock; exit $r'
 # A new start forgets that the PDC emulator was silent, so the second server does try to reach it.
 signal_lab "$A" || { echo "FAIL  the first server is not running"; fails=$((fails + 1)); }
 signal_lab "$B"; sleep 1.2; serve "$B"
