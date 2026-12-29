@@ -15,7 +15,8 @@ def visit(url):
 
 
 def body():
-    return js("return document.body ? document.body.innerText : '';")
+    """What the page says: nothing while one page gives way to the next, for which Firefox answers null."""
+    return js("return document.body ? document.body.innerText : '';") or ""
 
 
 def at_app(name):
