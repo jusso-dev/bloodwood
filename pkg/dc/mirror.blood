@@ -194,9 +194,13 @@ pub fn Core.files_arrived(mut c: Core, look: u64) needs { Store, std.sys.Random 
 }
 
 /// Whether there is any file here, or something that cannot be read and may be one.
-pub fn has_files() -> bool needs { Files } {
-    let items: Vec<Item> = []
-    !walk("", mut items) || items.any({ i => !i.is_dir })
+pub fn has_files() -> bool needs { Files } { has_files_in("", 0) }
+
+priv fn has_files_in(path: str, depth: u64) -> bool needs { Files } {
+    let .Some(found) = Files.list(path) else { return true }
+    if depth > 100 { return true }
+    for f in found { if !f.is_dir || has_files_in(if path.is_empty() { f.name.clone() } else { "$path/${f.name}" }, depth + 1) { return true } }
+    false
 }
 
 /// What the SYSVOL files here look like, if they can all be read.

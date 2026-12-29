@@ -590,6 +590,8 @@ test "a new name replaces whole words, and leaves alone what it does not know" {
     assert renamed("Li Li", ("Li", "Li"), ("Li", "Wang")) == "Li Wang" && renamed("Li, Li", ("Li", "Li"), ("Li", "Wang")) == "Wang, Li"
     assert renamed("Ann Hann", ("Ann", "Hann"), ("Eva", "Hann")) == "Eva Hann"
     assert renamed("Zoë D'Àlton", ("Zoë", "D'Àlton"), ("Zoë", "Berg")) == "Zoë Berg"
+    assert renamed("Ann Lee (Lee)", ("Ann", "Lee"), ("Ann", "Berg")) == "Ann Berg (Lee)"
+    assert renamed("Lee Ann Lee", ("Ann", "Lee"), ("Ann", "Berg")) == "Lee Ann Lee"
     // Nothing is known of the old names, or they are not in it.
     assert renamed("Freya Jensen", ("", ""), ("Freya", "Jensen")) == "Freya Jensen"
     assert renamed("The  Boss", ("Ann", "Lee"), ("Ann", "Berg")) == "The  Boss"
@@ -967,11 +969,15 @@ test "somebody with a new name gets it everywhere, in one go" {
         does(mut d, mut core, .Rename)
         does(mut d, mut core, .Type { which: .Last, text: "Lindqvist " })
         assert d.console.sheet.name == "Freya Lindqvist" && d.console.sheet.account == "freya.jensen" && d.console.typed_form()
+        does(mut d, mut core, .Type { which: .Account, text: " bob. tan " })
+        assert d.console.sheet.upn == "bob.tan@corp.example.test"
         does(mut d, mut core, .Type { which: .Account, text: " bob.tan " })
         assert d.console.sheet.upn == "bob.tan@corp.example.test"
         // Somebody has that name, so nothing at all is changed, and the form can be sent again.
         does(mut d, mut core, .Submit)
         assert d.console.has_sheet && !d.console.sheet.problem.is_empty()
+        // The server has refused it, so nothing has to be put back.
+        assert d.console.sheet.sent.is_empty()
         assert d.console.shown().rows.any({ r => r.name == "Freya Jensen" && r.account == "freya.jensen" })
         does(mut d, mut core, .Type { which: .Account, text: "freya.lindqvist" })
         does(mut d, mut core, .Submit)

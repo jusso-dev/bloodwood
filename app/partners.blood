@@ -99,11 +99,16 @@ pub fn Loop.settle_files(mut l: Loop) needs { dc.Store, std.sys.Random } {
 }
 
 /// Keep a copy of the SYSVOL files that are about to be replaced, when they have changes that nobody else has.
-/// Returns whether there is one.
-priv fn Loop.keep_files(mut l: Loop) -> bool needs { std.sys.Fs } {
+/// Returns whether there is one, or no need of one.
+priv fn Loop.keep_files(mut l: Loop) -> bool needs { std.sys.Fs, dc.Files } {
     let last: u64 = if l.core.dit.past.files.len() > 0 { l.core.dit.past.files[l.core.dit.past.files.len() - 1] } else { 0 }
     // An answer can come in several parts.
     if l.kept == .Some(last) { return true }
+    // A server that has just joined has no files that could be kept, and what the first part brings is not its own.
+    if !dc.has_files() {
+        l.kept = .Some(last)
+        return true
+    }
     let aside = "${l.home}/sysvol.before-${dir.format_time(l.core.dit.now)[0u64..14]}"
     if std.sys.Fs.exists(aside) ?? true { return false }
     if !copy_tree("${l.home}/sysvol", aside) {
@@ -434,8 +439,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                         l.pulls[c.partner].compared = true
                         return
                     }
-                    // A server that has just joined has no files that could be kept.
-                    let why: str = if !dc.has_changes(value) { "" } else if n.aside && dc.has_files() && !l.keep_files() { "those here cannot be kept aside first" } else { "" }
+                    let why: str = if !dc.has_changes(value) { "" } else if n.aside && !l.keep_files() { "those here cannot be kept aside first" } else { "" }
                     if why.is_empty() && (try l.core.files_expected(n)).is_err() { why = "nothing can be saved here" }
                     if !why.is_empty() {
                         // Nothing is touched. The next pull tries again.

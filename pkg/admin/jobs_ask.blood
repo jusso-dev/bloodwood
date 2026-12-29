@@ -525,7 +525,12 @@ pub fn Console.submit(mut c: Console) {
                     let t = c.sheet.targets[0].clone()
                     let same = c.sheet.name == typed(rdn_value(t.dn)) || name == rdn_value(t.dn)
                     let mods = new_names(c.sheet)
-                    for m in mods { if !c.sheet.sent.contains(m.attr) { c.sheet.sent.push(m.attr.clone()) } }
+                    c.sheet.trying = []
+                    for m in mods {
+                        if c.sheet.sent.contains(m.attr) { continue }
+                        c.sheet.sent.push(m.attr.clone())
+                        c.sheet.trying.push(m.attr.clone())
+                    }
                     // The names around it first: if one of them is taken, nothing has changed yet, and the form can be sent
                     // again. If the rename itself fails, sending them twice does no harm.
                     if !mods.is_empty() { steps.push(Step { what: "change the names of ${shown(t.name)}", op: .Modify { dn: t.dn.clone(), mods } }) }

@@ -286,7 +286,7 @@ pub fn Listing.arrange(mut l: Listing) {
                 .Account => compare(x.key_account, y.key_account)
                 .Detail => compare(x.key_detail, y.key_detail)
                 // In the bin this column says when something was deleted.
-                .Status => if x.gone_at.is_empty() { compare_u64(status_rank(x.status), status_rank(y.status)) } else { compare(x.gone_at, y.gone_at) }
+                .Status => if x.gone_at.is_empty() && y.gone_at.is_empty() { compare_u64(status_rank(x.status), status_rank(y.status)) } else { compare(x.gone_at, y.gone_at) }
             }
             // Things that went together stay in the order of their names.
             if first == .Equal && by == .Status { return if x.key_name == y.key_name { compare_u64(a, b) } else { compare(x.key_name, y.key_name) } }

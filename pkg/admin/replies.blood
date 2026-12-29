@@ -365,6 +365,10 @@ priv fn Console.finish(mut c: Console) {
     if c.has_sheet {
         if c.sheet.busy {
             c.sheet.busy = false
+            if c.sheet.kind == .Rename && job.refused.contains(0) && job.steps[0].op is .Modify { .. } {
+                let undone = c.sheet.trying.clone()
+                c.sheet.sent.retain({ a => !undone.contains(a) })
+            }
             // A new name that is taken: the other names are changed, and the form is there for another one.
             let taken = c.sheet.kind == .Rename && job.refused.len() > 0 && job.steps[if job.refused.len() > 0 { job.refused[0] } else { 0 }].op is .ModifyDn { .. }
             if bad && (worked == 0 || taken) {
