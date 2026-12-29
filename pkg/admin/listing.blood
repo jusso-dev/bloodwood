@@ -149,6 +149,13 @@ pub fn Listing.empty_for_reload(mut l: Listing) {
 
 pub fn Listing.len(l: Listing) -> u64 { l.order.len() }
 
+/// How many rows there are before the filters: those that may be shown at all.
+pub fn Listing.total(l: Listing) -> u64 {
+    let n: u64 = 0
+    for r in l.rows { if l.advanced || !r.advanced { n += 1 } }
+    n
+}
+
 pub fn Listing.row(l: Listing, at: u64) -> Option<Row> {
     if at >= l.order.len() { return .None }
     .Some(l.rows[l.order[at]].clone())

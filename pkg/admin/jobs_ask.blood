@@ -54,6 +54,21 @@ priv fn several(rows: Vec<Row>, one: str) -> str {
     if rows.len() == 1 { shown(rows[0].name) } else { "${rows.len()} $one" }
 }
 
+/// What several rows are, in the plural.
+priv fn kinds(rows: Vec<Row>) -> str {
+    if rows.is_empty() { return "objects" }
+    let k = rows[0].kind
+    for r in rows { if r.kind != k { return "objects" } }
+    match k {
+        .User => "users"
+        .Group => "groups"
+        .Computer => "computers"
+        .Contact => "contacts"
+        .Ou => "organisational units"
+        _ => "objects"
+    }
+}
+
 /// The names that a question lists, so that nobody agrees to more than they read.
 priv fn named(rows: Vec<Row>) -> Vec<str> {
     let out: Vec<str> = []
@@ -145,7 +160,7 @@ pub fn Console.ask_delete(mut c: Console) {
     }
     let lines = named(rows)
     lines.push(if c.recycle_bin { "They can be restored from the recycle bin." } else { "The recycle bin is off, so a restored object comes back without its groups or most of its details." })
-    c.question(Confirm { title: "Delete ${several(rows, "objects")}?", lines, verb: "Delete", steps, done_text: "Deleted ${several(rows, "objects")}", after: if folders > 0 { .ReloadTree } else { .Reload }, counting: folders > 0, folders })
+    c.question(Confirm { title: "Delete ${several(rows, kinds(rows))}?", lines, verb: if rows.len() == 1 { "Delete" } else { "Delete ${several(rows, kinds(rows))}" }, steps, done_text: "Deleted ${several(rows, "objects")}", after: if folders > 0 { .ReloadTree } else { .Reload }, counting: folders > 0, folders })
     // A folder takes what is inside it, so say how much that is before asking.
     if folders > 0 {
         c.new_count()

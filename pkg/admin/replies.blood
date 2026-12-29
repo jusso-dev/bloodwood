@@ -28,6 +28,9 @@ priv fn Console.take(mut c: Console, d: Done) {
                 for f in e.texts("msDS-EnabledFeature") { if std.text.lower(f).contains("recycle bin") { c.recycle_bin = true } }
             }
         }
+        .Policy => {
+            for e in d.entries { c.rules = password_rules(e.int("minPwdLength"), e.int("pwdProperties")) }
+        }
         .Tree { gen } => if gen == c.tree_gen { c.grew(d) }
         .Listing { gen } => if gen == c.list_gen { c.listed(d) }
         .Found { gen } => if gen == c.found_gen { c.searched(d) }
@@ -89,12 +92,22 @@ priv fn Console.arrived(mut c: Console, d: Done) {
     c.link.search(.Features, Search {
         base: "CN=Partitions,${c.config_dn}", scope: BASE, filter: everything(), attrs: ["msDS-EnabledFeature"],
     })
+    c.link.search(.Policy, Search { base: domain.clone(), scope: BASE, filter: everything(), attrs: ["minPwdLength", "pwdProperties"] })
     if c.folder.is_empty() {
         c.folder = domain.clone()
         let _ = c.opened.insert(std.text.lower(domain))
     }
     c.load_tree()
     if again { c.refresh() } else { c.load_folder(false) }
+}
+
+/// The domain's rules for passwords, said once where passwords are typed. A policy of its own for
+/// some accounts can ask for more.
+pub fn password_rules(length: i64, properties: i64) -> str {
+    let out = "The domain asks for at least $length ${if length == 1 { "character" } else { "characters" }}"
+    if properties & 1 != 0 { out.push(", from three of: capitals, small letters, digits and symbols, without the person's names") }
+    out.push(". Some accounts have stricter rules.")
+    out
 }
 
 priv fn Console.grew(mut c: Console, d: Done) {

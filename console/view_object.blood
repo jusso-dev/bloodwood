@@ -93,7 +93,7 @@ priv fn account_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
 }
 
 /// One object in a tree of groups or members.
-priv fn membership_line(mut v: ui.View<admin.Msg>, at: u64, line: admin.Line, removable: bool, l: Look) {
+priv fn membership_line(mut v: ui.View<admin.Msg>, at: u64, line: admin.Line, removable: bool, note: str, l: Look) {
     let back = v.style(ui.Style { bg: .Some(l.clear), hover_bg: .Some(l.hover), radius: 6.0 })
     v.row_ix(at, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(4.0, 0.0), style: back }) { mut v =>
         let indent = std.num.min(line.depth, 8).to_f32() * 20.0
@@ -108,6 +108,7 @@ priv fn membership_line(mut v: ui.View<admin.Msg>, at: u64, line: admin.Line, re
             say(mut v, "name", t, l.text, 13.0)
             if line.again { say(mut v, "again", "(above)", l.faint, 11.0) }
             if line.row.status == .Disabled { badge(mut v, "off", "Disabled", l.muted, l) }
+            if !note.is_empty() { say(mut v, "note", note, l.muted, 11.5) }
         }
         v.on_click(.OpenDn(line.row.dn.clone()))
         if removable { button(mut v, "remove", "Remove", .Quiet, l, .RemoveMember(line.row.dn.clone())) }
@@ -125,15 +126,27 @@ priv fn member_of_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let distinct: Set<str> = Set.new()
     for x in lines { let _ = distinct.insert(std.text.lower(x.row.dn)) }
     say(mut v, "sum", "Directly in $direct ${if direct == 1 { "group" } else { "groups" }}, ${distinct.len()} in all through nesting", l.muted, 12.0)
+    say(mut v, "how", "Indented under a group are the groups that it is in.", l.faint, 11.5)
     button(mut v, "add", "Add to groups…", .Soft, l, .AddToGroup)
     let listed = o.entry.texts("memberOf")
     v.col("tree", ui.Box { gap: 1.0 }) { mut v =>
         for i in 0u64..lines.len() {
             // The primary group is not held in `member`, so it cannot be removed from here.
             let removable = lines[i].depth == 0 && listed.any({ d => admin.same_dn(d, lines[i].row.dn) })
-            membership_line(mut v, i, lines[i], removable, l)
+            let note: str = if lines[i].depth == 0 && !removable { "primary group" } else { "" }
+            membership_line(mut v, i, lines[i], removable, note, l)
         }
     }
+}
+
+/// How many lines stand directly under line `at`.
+priv fn under(lines: Vec<admin.Line>, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in at + 1..lines.len() {
+        if lines[i].depth <= lines[at].depth { break }
+        if lines[i].depth == lines[at].depth + 1 { n += 1 }
+    }
+    n
 }
 
 priv fn members_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
@@ -147,6 +160,7 @@ priv fn members_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let people: Set<str> = Set.new()
     for x in lines { if x.row.kind == .User { let _ = people.insert(std.text.lower(x.row.dn)) } }
     say(mut v, "sum", "$direct direct ${if direct == 1 { "member" } else { "members" }}, ${people.len()} ${if people.len() == 1 { "person" } else { "people" }} in all through nesting", l.muted, 12.0)
+    say(mut v, "how", "Indented under a group are its own members.", l.faint, 11.5)
     button(mut v, "add", "Add members…", .Soft, l, .AddMembers)
     let listed = o.entry.texts("member")
     let ranged = listed.is_empty()
@@ -154,36 +168,59 @@ priv fn members_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         // A very large group is cut off here; search finds the rest.
         for i in 0u64..std.num.min(lines.len(), 300) {
             let removable = lines[i].depth == 0 && (ranged || listed.any({ d => admin.same_dn(d, lines[i].row.dn) }))
-            membership_line(mut v, i, lines[i], removable, l)
+            let count = under(lines, i)
+            let note: str = if count > 0 { "$count ${if count == 1 { "member" } else { "members" }}" } else { "" }
+            membership_line(mut v, i, lines[i], removable, note, l)
         }
     }
     if lines.len() > 300 { say(mut v, "more", "and ${lines.len() - 300} more. Search finds any of them.", l.faint, 12.0) }
 }
 
+priv fn attribute_filter(move s: str) -> admin.Msg { .Type { which: .Attribute, text: s.clone() } }
+
+priv const NAME_W: f32 = 148.0
+
 priv fn attributes_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let o = c.open
+    let want = std.text.lower(c.attr_filter.trim())
+    input(mut v, "find", "Filter attributes", c.attr_filter, "Filter attributes", .Fill, l, attribute_filter)
     let names: Vec<(str, u64)> = []
-    for i in 0u64..o.entry.attrs.len() { names.push((std.text.lower(o.entry.attrs[i].0), i)) }
+    for i in 0u64..o.entry.attrs.len() {
+        let low = std.text.lower(o.entry.attrs[i].0)
+        // The console's own question about what may be written is not the object's data.
+        if low == "allowedattributeseffective" || low == "distinguishedname" || !low.contains(want) { continue }
+        names.push((low, i))
+    }
     names.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
-    say(mut v, "dn-label", "distinguishedName", l.muted, 11.0)
     let mono = v.style(ui.Style { color: .Some(l.text), font: ui.Font.sized(11.0, ui.FACE_MONO) })
-    let parts = wrap_names(mut v, admin.shown_up_to(o.entry.dn, 600))
-    for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("dn", parts[i], mono) } }
-    for n in 0u64..names.len() {
-        let a = names[n].1
-        let attr = o.entry.attrs[a].0.clone()
-        // The name is above. The other is the console's own question about what may be written.
-        if std.text.lower(attr) == "distinguishedname" || std.text.lower(attr) == "allowedattributeseffective" { continue }
-        v.col_ix(n + 100, ui.Box { gap: 1.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
-            say(mut v, "attr", admin.shown(attr), l.muted, 11.0)
-            let count = o.entry.attrs[a].1.len()
-            for k in 0u64..std.num.min(count, 40) {
-                let text = admin.value_text(attr, o.entry.attrs[a].1[k].view_of())
-                let t = fit(mut v, text, INNER, 11.0)
-                let st = v.style(ui.Style { color: .Some(l.text), font: ui.Font.sized(11.0, ui.FACE_MONO) })
-                v.row_ix(k, ui.Box {}) { mut v => v.text("v", t, st) }
+    if want.is_empty() {
+        v.col("dn", ui.Box { gap: 1.0 }) { mut v =>
+            say(mut v, "label", "distinguishedName", l.muted, 11.0)
+            let parts = wrap_names(mut v, admin.shown_up_to(o.entry.dn, 600))
+            for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("part", parts[i], mono) } }
+        }
+    }
+    if names.is_empty() { say(mut v, "none", "No attribute has that in its name.", l.muted, 12.0) }
+    v.col("all", ui.Box { gap: 5.0 }) { mut v =>
+        for n in 0u64..names.len() {
+            let a = names[n].1
+            let attr = o.entry.attrs[a].0.clone()
+            v.row_ix(n, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                v.col("name", ui.Box { w: .Fixed { pt: NAME_W } }) { mut v =>
+                    let t = fit(mut v, admin.shown(attr), NAME_W - 4.0, 11.5)
+                    say(mut v, "t", t, l.muted, 11.5)
+                }
+                v.col("values", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    let count = o.entry.attrs[a].1.len()
+                    for k in 0u64..std.num.min(count, 40) {
+                        let text = admin.value_text(attr, o.entry.attrs[a].1[k].view_of())
+                        let t = fit(mut v, text, INNER - NAME_W - 10.0, 11.0, ui.FACE_MONO)
+                        let st = v.style(ui.Style { color: .Some(l.text), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+                        v.row_ix(k, ui.Box {}) { mut v => v.text("v", t, st) }
+                    }
+                    if count > 40 { say(mut v, "more", "and ${count - 40} more values", l.faint, 11.0) }
+                }
             }
-            if count > 40 { say(mut v, "more", "and ${count - 40} more values", l.faint, 11.0) }
         }
     }
 }
@@ -203,7 +240,7 @@ priv fn wrap_names(mut v: ui.View<admin.Msg>, s: str) -> Vec<str> {
             line = next
         }
     }
-    if !line.is_empty() { out.push(fit(mut v, line, INNER, 11.0)) }
+    if !line.is_empty() { out.push(fit(mut v, line, INNER, 11.0, ui.FACE_MONO)) }
     out
 }
 
@@ -211,20 +248,29 @@ priv fn actions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let o = c.open
     let status = o.entry.status()
     let account = o.kind == .User || o.kind == .Computer
+    let picked = c.shown().marked.len()
+    // With rows ticked, every action is about those rows, so none is offered beside one object.
+    if picked > 0 {
+        v.col("actions", ui.Box { pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            say(mut v, "picked", "$picked rows are selected. The buttons above the list act on them.", l.warn, 12.0)
+        }
+        return
+    }
     v.col("actions", ui.Box { gap: 6.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-        v.row("first", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-            if account {
+        if account {
+            v.row("first", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+                if status == .Locked { button(mut v, "unlock", "Unlock", .Main, l, .Unlock) }
                 button(mut v, "reset", "Reset password", .Soft, l, .ResetPassword)
                 if status == .Disabled { button(mut v, "enable", "Enable", .Soft, l, .Enable) }
                 else { button(mut v, "disable", "Disable", .Soft, l, .Disable) }
-                if status == .Locked { button(mut v, "unlock", "Unlock", .Main, l, .Unlock) }
             }
-            if o.kind == .Group { button(mut v, "members", "Add members", .Soft, l, .AddMembers) }
         }
-        v.row("second", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-            if o.kind != .Domain {
+        if o.kind != .Domain {
+            v.row("second", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
                 button(mut v, "move", "Move", .Soft, l, .Move)
                 button(mut v, "rename", "Rename", .Soft, l, .Rename)
+                // Apart from the rest, so that it is not hit by mistake.
+                gap(mut v, "far")
                 button(mut v, "delete", "Delete", .Danger, l, .Delete)
             }
         }
@@ -240,8 +286,10 @@ pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             let name: str = if o.loaded { admin.shown(o.entry.name()) } else { admin.shown(admin.rdn_value(o.dn)) }
             let t = fit(mut v, name, INNER - 110.0, 16.0)
             strong(mut v, "name", t, l.text, 16.0)
-            let where: str = "${o.kind.label()} in ${admin.path_of(admin.parent_dn(o.dn))}"
-            let w = fit(mut v, where, INNER - 70.0, 11.5)
+            let account = o.entry.text("sAMAccountName")
+            let lead: str = if account.is_empty() { o.kind.label().clone() } else { "${admin.shown(account)} · ${o.kind.label()}" }
+            let where: str = "$lead in ${admin.path_of(admin.parent_dn(o.dn))}"
+            let w = fit_end(mut v, where, INNER - 70.0, 11.5)
             say(mut v, "where", w, l.muted, 11.5)
         }
         if o.loaded { badge(mut v, "status", status.label(), status_color(status, l), l) }

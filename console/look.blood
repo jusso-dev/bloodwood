@@ -8,6 +8,8 @@ pub struct Look {
     pub panel: ui.Color
     pub side: ui.Color
     pub line: ui.Color
+    /// The edge of a box that can be typed in or ticked: stronger than a dividing line.
+    pub edge: ui.Color
     pub text: ui.Color
     pub muted: ui.Color
     pub faint: ui.Color
@@ -30,15 +32,15 @@ pub fn look_for(dark: bool) -> Look {
     let clear = ui.Color.from_rgb(0u32, 0.0)
     if dark {
         return Look {
-            dark, bg: rgb(0x150e0d), panel: rgb(0x1e1514), side: rgb(0x1a1110), line: rgb(0x3a2a28), text: rgb(0xf6ede6),
-            muted: rgb(0xbba7a0), faint: rgb(0x8d7871), accent: rgb(0xf0524b), strong: rgb(0xa32a24), cream: rgb(0xfbefe3),
+            dark, bg: rgb(0x150e0d), panel: rgb(0x1e1514), side: rgb(0x1a1110), line: rgb(0x3a2a28), edge: rgb(0x735b55), text: rgb(0xf6ede6),
+            muted: rgb(0xc4b1aa), faint: rgb(0xa18c85), accent: rgb(0xf0524b), strong: rgb(0xa32a24), cream: rgb(0xfbefe3),
             hover: rgb(0x2a1c1a), picked: rgb(0x48231f), good: rgb(0x74cd91), warn: rgb(0xe6b85e), bad: rgb(0xff8078),
             scrim: ui.Color.from_rgb(0x000000u32, 0.55), clear,
         }
     }
     Look {
-        dark, bg: rgb(0xffffff), panel: rgb(0xfcf9f7), side: rgb(0xf5eee9), line: rgb(0xe6dad2), text: rgb(0x2a1612),
-        muted: rgb(0x6f5952), faint: rgb(0x9c877f), accent: rgb(0xa32a24), strong: rgb(0xa32a24), cream: rgb(0xfbefe3),
+        dark, bg: rgb(0xffffff), panel: rgb(0xfcf9f7), side: rgb(0xf5eee9), line: rgb(0xe6dad2), edge: rgb(0xa8948b), text: rgb(0x2a1612),
+        muted: rgb(0x654f48), faint: rgb(0x836e67), accent: rgb(0xa32a24), strong: rgb(0xa32a24), cream: rgb(0xfbefe3),
         hover: rgb(0xf6ece6), picked: rgb(0xf7dcd6), good: rgb(0x23683c), warn: rgb(0x8a5300), bad: rgb(0xa8201a),
         scrim: ui.Color.from_rgb(0x2a1612u32, 0.35), clear,
     }
@@ -124,6 +126,14 @@ pub fn chevron<Msg>(mut v: ui.View<Msg>, key: str, open: bool, ink: ui.Color) {
             c.line(pt(3.5, 2.0), pt(6.5, 5.0), st)
             c.line(pt(6.5, 5.0), pt(3.5, 8.0), st)
         }
+    }
+}
+
+/// The tick in a ticked box, in an 11 point square.
+pub fn tick_mark<Msg>(mut v: ui.View<Msg>, key: str, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: 11.0, h: 11.0 }) { mut c, _ =>
+        c.line(pt(1.5, 6.0), pt(4.2, 8.6), stroke(ink, 2.0))
+        c.line(pt(4.2, 8.6), pt(9.5, 2.4), stroke(ink, 2.0))
     }
 }
 

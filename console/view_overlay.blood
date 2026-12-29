@@ -8,7 +8,10 @@ priv fn panel(mut v: ui.View<admin.Msg>, key: str, l: Look, body: |mut ui.View<a
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(l.scrim) })
     v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
         let card = v.style(ui.Style { bg: .Some(l.panel), border_w: 1.0, border: .Some(l.line), radius: 12.0, pad: ui.Insets.all(22.0), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.25 })
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH }, h: .Hug, gap: 12.0, style: card }) { mut v => body(mut v) }
+        v.col("card", ui.Box { w: .Fixed { pt: WIDTH }, h: .Hug, gap: 12.0, style: card }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Escape)
+            body(mut v)
+        }
     }
 }
 

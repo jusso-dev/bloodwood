@@ -152,6 +152,10 @@ pub struct Console {
     pub domain_dns: str = ""
     pub config_dn: str = ""
     pub recycle_bin: bool = false
+    /// What the domain asks of a new password, in words.
+    pub rules: str = ""
+    /// Filters the list of all attributes.
+    pub attr_filter: str = ""
 
     pub tree: Vec<Node> = []
     pub opened: Set<str>

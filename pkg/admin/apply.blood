@@ -175,6 +175,7 @@ priv fn Console.type_in(mut c: Console, which: Box1, text: str) {
         .Address => c.server.address = typed(text)
         .CaPath => c.server.ca_path = typed(text)
         .User => c.user = typed(text)
+        .Attribute => c.attr_filter = typed(text)
         .Query => {
             c.query = typed(text)
             c.search_soon()

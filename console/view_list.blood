@@ -8,15 +8,25 @@ struct Columns {
     name: f32
     account: f32
     detail: f32
+    status: bool = false
 }
 
 /// How the room is shared between the columns.
-priv fn columns(width: f32, bin: bool) -> Columns {
-    let room = std.num.max(width - CHECK_W - STATUS_W - 72.0, 260.0)
-    if bin { return Columns { name: room * 0.34, account: room * 0.22, detail: room * 0.44 + STATUS_W } }
+priv fn columns(width: f32, bin: bool, status: bool) -> Columns {
+    let room = std.num.max(width - CHECK_W - (if status { STATUS_W } else { 0.0 }) - 82.0, 260.0)
+    if bin { return Columns { name: room * 0.34, account: room * 0.22, detail: room * 0.44 } }
     let name = room * 0.36
     let account = room * 0.25
-    Columns { name, account, detail: room - name - account }
+    Columns { name, account, detail: room - name - account, status }
+}
+
+/// Whether any row has a state worth a column. An ordinary folder gives the room to the rest.
+priv fn has_states(list: admin.Listing) -> bool {
+    for i in list.order {
+        let s = list.rows[i].status
+        if s != .Enabled && s != .Plain { return true }
+    }
+    false
 }
 
 priv fn quick_typed(move s: str) -> admin.Msg { .Type { which: .Quick, text: s.clone() } }
@@ -39,7 +49,7 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         .Bin => if c.recycle_bin { "Deleted objects can be restored with their groups." } else { "The recycle bin is off: restored objects come back without their groups or most details." }
     }
     v.row("head", ui.Box { h: .Fixed { pt: 66.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        let room = std.num.max(width - (if c.place == .Folder { 410.0 } else { 160.0 }), 160.0)
+        let room = std.num.max(width - (if c.place == .Folder { 460.0 } else if c.place == .Bin { 260.0 } else { 160.0 }), 160.0)
         v.col("titles", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
             let t = fit(mut v, title, room, 18.0)
             strong(mut v, "title", t, l.text, 18.0)
@@ -48,13 +58,17 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         }
         match c.place {
             .Folder => {
-                if !admin.same_dn(c.folder, c.domain_dn) { button(mut v, "props", "Properties", .Quiet, l, .OpenDn(c.folder.clone())) }
+                if !admin.same_dn(c.folder, c.domain_dn) { button(mut v, "props", "Folder properties", .Quiet, l, .OpenDn(c.folder.clone())) }
                 button(mut v, "ou", "New OU", .Soft, l, .NewOu)
                 button(mut v, "group", "New group", .Soft, l, .NewGroup)
                 button(mut v, "user", "New user", .Main, l, .NewUser)
             }
             .Search => button(mut v, "back", "Close search", .Soft, l, .ClearSearch)
-            .Bin => button(mut v, "back", "Back to folders", .Soft, l, .ShowFolder)
+            .Bin => {
+                button(mut v, "back", "Back to folders", .Soft, l, .ShowFolder)
+                // The rows that are ticked, or else the one that the keyboard is on.
+                if c.shown().len() > 0 { button(mut v, "restore", "Restore…", .Main, l, .Restore) }
+            }
         }
     }
     let _ = l2
@@ -66,7 +80,7 @@ priv fn filters(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
     v.row("filters", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: back }) { mut v =>
         if picked > 0 {
             let can = c.can()
-            strong(mut v, "count", "$picked picked", l.text, 12.5)
+            strong(mut v, "count", "$picked selected", l.text, 12.5)
             v.spacer("sp", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
             if c.place == .Bin {
                 button(mut v, "restore", "Restore", .Soft, l, .Restore)
@@ -109,7 +123,7 @@ priv fn column_heads(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Co
         header_cell(mut v, "account", "ACCOUNT", .Account, w.account, c, l)
         let third: str = match c.place { .Folder => "DETAILS", .Search => "LOCATION", .Bin => "WAS IN" }
         header_cell(mut v, "detail", third, .Detail, w.detail, c, l)
-        if c.place != .Bin { header_cell(mut v, "status", "STATUS", .Status, STATUS_W, c, l) }
+        if w.status { header_cell(mut v, "status", "STATUS", .Status, STATUS_W, c, l) }
     }
 }
 
@@ -118,15 +132,15 @@ priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns
     let picked = list.is_marked(r.dn)
     let here = at == list.cursor
     let open = c.has_open && admin.same_dn(c.open.dn, r.dn)
-    let fill = if picked || open { l.picked } else if here { l.hover } else { l.bg }
-    let row = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(if picked || open { l.picked } else { l.hover }), pressed_bg: .Some(l.picked) })
-    v.row_ix(at, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0), style: row }) { mut v =>
-        let square = v.style(ui.Style {
-            bg: .Some(if picked { l.strong } else { l.clear }), color: .Some(l.cream), border_w: 1.2, border: .Some(if picked { l.strong } else { l.faint }),
-            radius: 3.5, font: ui.Font.sized(10.0, ui.FACE_BOLD), text_align: .Some(ui.TextAlign.Center),
-        })
-        v.button_box("pick", if picked { "✓" } else { "" }, .Fixed { pt: 15.0 }, .Fixed { pt: 15.0 }, square, .Mark(at))
-        v.spacer("s", .Fixed { pt: CHECK_W - 15.0 }, .Fixed { pt: 1.0 })
+    // Ticked rows are pink. The row that is open beside the list has a bar, so the two are not confused.
+    let fill = if picked { l.picked } else if here || open { l.hover } else { l.bg }
+    let row = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(if picked { l.picked } else { l.hover }), pressed_bg: .Some(l.picked) })
+    v.row_ix(at, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, style: row }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(if open { l.accent } else { l.clear }) })
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 34.0 }, style: bar })
+        v.spacer("edge", .Fixed { pt: 5.0 }, .Fixed { pt: 1.0 })
+        square(mut v, "pick", picked, 16.0, l, .Mark(at))
+        v.spacer("s", .Fixed { pt: CHECK_W - 16.0 }, .Fixed { pt: 1.0 })
         v.col("icon", ui.Box { w: .Fixed { pt: 18.0 } }) { mut v => icon(mut v, "k", r.kind, if picked || open { l.accent } else { l.muted }) }
         let quiet = r.status == .Disabled
         v.col("name", ui.Box { w: .Fixed { pt: w.name } }) { mut v =>
@@ -134,7 +148,9 @@ priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns
             say(mut v, "t", t, if quiet { l.muted } else { l.text }, 13.0)
         }
         v.col("account", ui.Box { w: .Fixed { pt: w.account } }) { mut v =>
-            let t = fit(mut v, admin.shown(r.account), w.account - 4.0, 12.0)
+            // A group's account name is nearly always its name, which is just to the left.
+            let account: str = if r.kind == .Group && r.account == r.name { "" } else { admin.shown(r.account) }
+            let t = fit(mut v, account, w.account - 4.0, 12.0)
             say(mut v, "t", t, l.muted, 12.0)
         }
         v.col("detail", ui.Box { w: .Fixed { pt: w.detail } }) { mut v =>
@@ -142,7 +158,7 @@ priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns
             let t = fit(mut v, text, w.detail - 4.0, 12.0)
             say(mut v, "t", t, l.muted, 12.0)
         }
-        if c.place != .Bin {
+        if w.status {
             v.row("status", ui.Box { w: .Fixed { pt: STATUS_W }, align: .Center }) { mut v =>
                 // Only what differs from the ordinary is worth a colour.
                 if r.status != .Enabled { badge(mut v, "b", r.status.label(), status_color(r.status, l), l) }
@@ -153,6 +169,8 @@ priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns
     v.on_input({ move e =>
         match e.kind {
             .Down { .. } => if e.mods.cmd { ui.Reply<admin.Msg>.Send(.Mark(at)) } else if e.mods.shift { .Send(.MarkTo(at)) } else { .Pass }
+            // The row under the pointer is offered the wheel first, and the list is what scrolls.
+            .Wheel { dy, .. } => .Send(.Wheel(dy.to_i64()))
             _ => .Pass
         }
     })
@@ -172,7 +190,7 @@ priv fn empty_words(c: admin.Console) -> str {
 
 priv fn footer(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let list = c.shown()
-    let total = list.rows.len()
+    let total = list.total()
     let showing = list.len()
     let text: str = if list.loading { "Loading… $total so far" }
         else if showing == total { "$showing ${if showing == 1 { "object" } else { "objects" }}" }
@@ -225,18 +243,34 @@ pub fn wrap_words<Msg>(mut v: ui.View<Msg>, s: str, width: f32, size: f32, most:
     out
 }
 
+/// Where in a long list the window is.
+priv fn scroll_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let list = c.shown()
+    let total = list.len()
+    if total <= c.height || c.height == 0 { return }
+    let room = c.height.to_f32() * 34.0
+    let thumb = std.num.max(room * c.height.to_f32() / total.to_f32(), 24.0)
+    let above = (room - thumb) * list.top.to_f32() / (total - c.height).to_f32()
+    v.col("bar", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fill }) { mut v =>
+        v.spacer("above", .Fixed { pt: 4.0 }, .Fixed { pt: above })
+        let st = v.style(ui.Style { bg: .Some(l.edge), radius: 2.0 })
+        v.rect("thumb", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: thumb }, style: st })
+    }
+}
+
 pub fn center(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let vp = v.vp()
     let pane: f32 = if c.has_sheet || c.has_open { PANE + 1.0 } else { 0.0 }
     let width = std.num.max(vp.w - SIDE - 1.0 - pane, 320.0)
-    let cols = columns(width, c.place == .Bin)
+    let cols = columns(width, c.place == .Bin, c.place != .Bin && has_states(c.shown()))
     v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         heading(mut v, c, l, width)
         filters(mut v, c, l, width)
         rule(mut v, "r1", l)
         column_heads(mut v, c, l, cols)
         rule(mut v, "r2", l)
-        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+        v.row("rows", ui.Box { h: .Fill }) { mut v =>
+        v.col("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let list = c.shown()
             if list.len() == 0 {
                 v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
@@ -250,6 +284,8 @@ pub fn center(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                     one_row(mut v, c, l, cols, at, r)
                 }
             }
+        }
+        scroll_bar(mut v, c, l)
         }
         v.on_input({ move e =>
             match e.kind {

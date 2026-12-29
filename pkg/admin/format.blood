@@ -171,7 +171,7 @@ pub fn value_text(attr: str, v: [u8]) -> str {
     if one_of(TIMES, a) { return generalized_text(text) }
     let number = dir.parse_i64(v)
     if number is .Some(n) {
-        if one_of(FILETIMES, a) { return "$n (${filetime_text(n)})" }
+        if one_of(FILETIMES, a) { return "${filetime_text(n)} ($n)" }
         if a == "useraccountcontrol" || a == "msds-user-account-control-computed" { return "$n (${flag_names(n, UAC_NAMES)})" }
         if a == "grouptype" { return "$n (${flag_names(n & 0xffff_ffff, GROUP_NAMES)})" }
     }

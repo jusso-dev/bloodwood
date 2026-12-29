@@ -122,7 +122,7 @@ pub fn sign_in_form(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         v.row("go", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             button(mut v, "signin", if busy { "Signing in…" } else { "Sign in" }, .Main, l, .SignIn)
             gap(mut v, "space")
-            button(mut v, "theme", if c.dark { "Light" } else { "Dark" }, .Quiet, l, .ToggleDark)
+            button(mut v, "theme", if c.dark { "Light theme" } else { "Dark theme" }, .Quiet, l, .ToggleDark)
         }
     }
 }
@@ -146,7 +146,7 @@ priv fn sign_in_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 }
             }
             sign_in_form(mut v, c, l)
-            say(mut v, "warning", "Bloodwood is for labs only. Do not use real accounts.", l.faint, 11.0)
+            say(mut v, "warning", "Bloodwood is for labs only. Do not use real accounts.", l.muted, 11.5)
         }
     }
 }
@@ -164,15 +164,14 @@ priv fn top_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             say(mut v, "what", "Console", l.muted, 13.0)
         }
         v.col("search", ui.Box { w: .Fixed { pt: 430.0 } }) { mut v =>
-            input(mut v, "box", "Search the directory", c.query, "Search by name, account or e-mail      ⌘K", .Fill, l, query_typed)
-            v.on_key(.Enter, ui.Mods {}, .Search)
+            input(mut v, "box", "Search the directory", c.query, "Search by name, account or e-mail      ⌘K", .Fill, l, query_typed, .Search)
         }
         gap(mut v, "space")
         v.col("who", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
             strong(mut v, "account", admin.shown(c.who), l.text, 12.0)
             say(mut v, "domain", "${admin.shown(c.domain_dns)} on ${admin.shown(c.server.host)}", l.muted, 11.0)
         }
-        button(mut v, "theme", if c.dark { "Light" } else { "Dark" }, .Soft, l, .ToggleDark)
+        button(mut v, "theme", if c.dark { "Light theme" } else { "Dark theme" }, .Soft, l, .ToggleDark)
         button(mut v, "out", "Sign out", .Soft, l, .SignOut)
     }
 }

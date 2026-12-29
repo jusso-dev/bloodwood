@@ -43,8 +43,24 @@ priv fn who_line(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
     }
     if s.targets.len() > 6 { names.push(" and ${s.targets.len() - 6} more") }
     let parts = wrap_words(mut v, names, INNER, 13.0, 4)
-    v.col("who", ui.Box { gap: 2.0 }) { mut v =>
+    v.col("who", ui.Box { gap: 3.0 }) { mut v =>
         for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => strong(mut v, "t", parts[i], l.text, 13.0) } }
+        // For one object, say enough to be sure it is the right one.
+        if s.targets.len() == 1 {
+            let t = s.targets[0]
+            let lead: str = if t.account.is_empty() { t.kind.label().clone() } else { admin.shown(t.account) }
+            let w = fit_end(mut v, "$lead · ${admin.path_of(admin.parent_dn(t.dn))}", INNER, 12.0)
+            say(mut v, "where", w, l.muted, 12.0)
+            if t.status != .Enabled && t.status != .Plain { say(mut v, "state", t.status.label(), status_color(t.status, l), 12.0) }
+        }
+    }
+}
+
+priv fn password_rules(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    if c.rules.is_empty() { return }
+    let parts = wrap_words(mut v, c.rules, INNER, 11.5, 4)
+    v.col("rules", ui.Box { gap: 2.0 }) { mut v =>
+        for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "t", parts[i], l.muted, 11.5) } }
     }
 }
 
@@ -136,6 +152,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 entry_box(mut v, "account", "Account name", s.account, "first.last", l, account_typed)
                 entry_box(mut v, "upn", "Sign-in name", s.upn, "name@${c.domain_dns}", l, upn_typed)
                 passwords(mut v, c, l)
+                password_rules(mut v, c, l)
                 tick(mut v, "must", "Must change password at next sign-in", s.must_change, l, .Toggle(.MustChange))
                 tick(mut v, "enabled", "Account is enabled", s.enabled, l, .Toggle(.Enabled))
                 entry_box(mut v, "description", "Description", s.description, "", l, description_typed)
@@ -158,7 +175,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 passwords(mut v, c, l)
                 tick(mut v, "must", "Must change password at next sign-in", s.must_change, l, .Toggle(.MustChange))
                 if s.targets.len() > 0 && s.targets[0].status == .Locked { tick(mut v, "unlock", "Unlock the account too", s.unlock, l, .Toggle(.Unlock)) }
-                say(mut v, "note", "The domain's password policy applies.", l.faint, 11.5)
+                password_rules(mut v, c, l)
             }
             .Rename => {
                 who_line(mut v, s, l)

@@ -16,8 +16,9 @@ pub fn strong<Msg>(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, si
 }
 
 /// `s` cut to what fits `width`, with an ellipsis. Cuts between characters.
-pub fn fit<Msg>(mut v: ui.View<Msg>, s: str, width: f32, size: f32) -> str {
-    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+pub fn fit<Msg>(mut v: ui.View<Msg>, s: str, width: f32, size: f32, face: u8 = ui.FACE_REGULAR) -> str {
+    // Measured in the face it will be drawn in.
+    let font = ui.Font.sized(size, face)
     if s.len() == 0 || v.measure_text(s, font) <= width { return s.clone() }
     // Guess from the average width, then walk to the exact cut.
     let marks: Vec<u64> = []
@@ -102,13 +103,15 @@ pub fn chip(mut v: ui.View<admin.Msg>, key: str, label: str, on: bool, l: Look, 
 
 /// A text box. `hint` shows faintly while it is empty, and is what a screen reader calls it; without
 /// one the label does both.
-pub fn input(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, hint: str, width: ui.Sizing, l: Look, send: |move str| -> admin.Msg) {
-    let boxed = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 7.0 })
+pub fn input(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, hint: str, width: ui.Sizing, l: Look, send: |move str| -> admin.Msg, enter: admin.Msg = .Nothing) {
+    let boxed = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.edge), radius: 7.0 })
     v.row(key, ui.Box { w: width, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(3.0, 0.0), style: boxed }) { mut v =>
         // The toolkit writes the hint in the box's own colour, so an empty box takes the faint one.
         let ink = if value.is_empty() { l.faint } else { l.text }
         let st = v.style(ui.Style { bg: .Some(l.clear), color: .Some(ink), border_w: 0.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0), caret_ink: .Some(l.accent) })
         v.field("in", if hint.is_empty() { label } else { hint }, value, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }, send)
+        // Bound to the text field itself, which is what has the keyboard.
+        if enter != .Nothing { v.on_key(.Enter, ui.Mods {}, enter.clone()) }
     }
 }
 
@@ -118,7 +121,7 @@ pub fn secret(mut v: ui.View<admin.Msg>, key: str, label: str, which: admin.Secr
     let has = c.typing == .Some(which)
     let n = std.num.min(c.secret_len(which), 40)
     v.col(key, ui.Box {}) { mut v =>
-        let boxed = v.style(ui.Style { bg: .Some(l.bg), border_w: if has { 1.5 } else { 1.0 }, border: .Some(if has { l.accent } else { l.line }), radius: 7.0 })
+        let boxed = v.style(ui.Style { bg: .Some(l.bg), border_w: if has { 1.5 } else { 1.0 }, border: .Some(if has { l.accent } else { l.edge }), radius: 7.0 })
         v.row("box", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 3.0, pad: ui.Insets.xy(11.0, 0.0), style: boxed }) { mut v =>
             let dots: str = ""
             for _i in 0..n { dots.push("•") }
@@ -150,16 +153,24 @@ pub fn secret(mut v: ui.View<admin.Msg>, key: str, label: str, which: admin.Secr
     }
 }
 
+/// The square that is ticked or not. It takes a click, and Space or Enter when it has the keyboard.
+pub fn square(mut v: ui.View<admin.Msg>, key: str, on: bool, size: f32, l: Look, msg: admin.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if on { l.strong } else { l.clear }), border_w: 1.5, border: .Some(if on { l.strong } else { l.edge }),
+        pressed_border: .Some(l.accent), radius: 4.0,
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if on { tick_mark(mut v, "t", l.cream) }
+    }
+    v.on_click(msg.clone())
+    v.on_key(.Space, ui.Mods {}, msg.clone())
+    v.on_key(.Enter, ui.Mods {}, msg.clone())
+}
+
 /// A box that is ticked or not, with its words beside it.
 pub fn tick(mut v: ui.View<admin.Msg>, key: str, label: str, on: bool, l: Look, msg: admin.Msg) {
     v.row(key, ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
-        let square = v.style(ui.Style {
-            bg: .Some(if on { l.strong } else { l.bg }), color: .Some(l.cream), border_w: 1.5, border: .Some(if on { l.strong } else { l.faint }),
-            pressed_border: .Some(l.accent), radius: 4.0, font: ui.Font.sized(11.0, ui.FACE_BOLD), text_align: .Some(ui.TextAlign.Center),
-        })
-        v.button_box("b", if on { "✓" } else { "" }, .Fixed { pt: 17.0 }, .Fixed { pt: 17.0 }, square, msg.clone())
-        v.on_key(.Space, ui.Mods {}, msg.clone())
-        v.on_key(.Enter, ui.Mods {}, msg.clone())
+        square(mut v, "b", on, 17.0, l, msg.clone())
         say(mut v, "l", label, l.text, 12.5)
     }
 }

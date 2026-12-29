@@ -1,0 +1,192 @@
+/// The window without a screen or a server: real clicks and key presses into the real `draw`.
+namespace console
+
+priv const DOMAIN: str = "DC=corp,DC=example,DC=test"
+
+priv struct Bench {
+    w: ui.Scene<admin.Msg>
+    sh: ui.FakeShell
+    c: admin.Console
+}
+
+priv fn bench(move c: admin.Console) -> Bench {
+    let b = Bench { w: ui.Scene.open<admin.Msg>(4096, WIDE, HIGH), sh: ui.FakeShell {}, c }
+    b.c.height = rows_that_fit(HIGH)
+    redraw(mut b)
+    b
+}
+
+priv fn redraw(mut b: Bench) {
+    b.w.invalidate()
+    let _ = b.w.step_with(b.c, mut b.sh, text_engine(), draw)
+}
+
+priv fn send(mut b: Bench, input: ui.Input) {
+    let _ = b.w.input_with(mut b.c, input, draw, { mut c, move msg, move cmds => handle(mut c, move msg, move cmds) })
+    redraw(mut b)
+}
+
+priv fn press(mut b: Bench, key: ui.KeyIn) { send(mut b, .Key { key }) }
+
+priv fn command(mut b: Bench, letter: u32) { send(mut b, .Key { key: .Char { ch: letter }, mods: ui.Mods { cmd: true } }) }
+
+priv fn type_text(mut b: Bench, text: str) { send(mut b, .Commit { text: text.clone() }) }
+
+/// Click the middle of the node with this identity. It must be on screen.
+priv fn click(mut b: Bench, id: ui.Id) {
+    let .Some(r) = b.w.rect_of(id) else {
+        assert false
+        return
+    }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    send(mut b, .Down { x, y })
+    send(mut b, .Up { x, y })
+}
+
+priv fn page() -> ui.Id { ui.key("app").child("root") }
+
+priv fn sign_in_form_id() -> ui.Id { page().child("signin").child("card").child("form") }
+
+priv fn row_id(at: u64) -> ui.Id { page().child("body").child("center").child("rows").child("lines").index(at) }
+
+priv fn person(n: u64) -> admin.Row {
+    admin.row_of(admin.Entry { dn: "CN=Person $n,CN=Users,$DOMAIN", attrs: [
+        ("objectClass", [dir.text_bytes("user")]),
+        ("name", [dir.text_bytes("Person ${10000 + n}")]),
+        ("sAMAccountName", [dir.text_bytes("person$n")]),
+        ("userAccountControl", [dir.text_bytes("512")]),
+    ] })
+}
+
+/// A console that is signed in and shows a folder of `count` people.
+priv fn signed_in(count: u64) -> admin.Console {
+    let c = admin.Console.new()
+    c.phase = .Ready
+    c.domain_dn = DOMAIN
+    c.domain_dns = "corp.example.test"
+    c.folder = "CN=Users,$DOMAIN"
+    c.who = "CORP\\tester"
+    for n in 0..count { c.list.rows.push(person(n)) }
+    c.list.arrange()
+    c
+}
+
+test "the sign-in form takes typing, and the password goes nowhere but its box" {
+    let b = bench(admin.Console.new())
+    let form = sign_in_form_id()
+    click(mut b, form.child("user").child("user").child("in"))
+    type_text(mut b, "ann@corp.example.test")
+    assert b.c.user == "ann@corp.example.test"
+    click(mut b, form.child("password").child("password").child("box"))
+    type_text(mut b, "Gum-Nut-Harbour-2027")
+    assert b.c.secret_len(.SignIn) == 20
+    assert b.c.user == "ann@corp.example.test"
+    press(mut b, .Backspace)
+    assert b.c.secret_len(.SignIn) == 19
+    // Enter in the password box asks to sign in, which first says what is missing.
+    press(mut b, .Enter)
+    assert b.c.refused == "Type the server's name."
+}
+
+test "the keyboard moves through a list, picks rows and opens one" {
+    let b = bench(signed_in(40))
+    press(mut b, .Down)
+    press(mut b, .Down)
+    assert b.c.list.cursor == 2
+    press(mut b, .Space)
+    assert b.c.list.picked().len() == 1
+    press(mut b, .End)
+    assert b.c.list.cursor == 39
+    assert b.c.list.top > 0
+    press(mut b, .Home)
+    assert b.c.list.cursor == 0
+    press(mut b, .Enter)
+    assert b.c.has_open
+    assert b.c.open.dn == "CN=Person 0,CN=Users,$DOMAIN"
+    press(mut b, .Escape)
+    assert !b.c.has_open
+}
+
+test "a click opens a row, and the box beside it only picks it" {
+    let b = bench(signed_in(10))
+    click(mut b, row_id(3).child("pick"))
+    assert b.c.list.picked().len() == 1
+    assert !b.c.has_open
+    click(mut b, row_id(4).child("name"))
+    assert b.c.has_open
+    assert b.c.open.dn == "CN=Person 4,CN=Users,$DOMAIN"
+}
+
+test "a folder of ten thousand draws only what is on screen" {
+    let b = bench(signed_in(10_000))
+    assert b.w.rect_of(row_id(0)).is_some()
+    assert b.w.rect_of(row_id(b.c.height)).is_none()
+    assert b.w.rect_of(row_id(9_999)).is_none()
+    press(mut b, .End)
+    assert b.w.rect_of(row_id(9_999)).is_some()
+    assert b.w.rect_of(row_id(0)).is_none()
+    send(mut b, .Wheel { x: 600.0, y: 400.0, dy: -340.0 })
+    assert b.c.list.top == 10_000 - b.c.height - 10
+}
+
+test "a question before deleting starts on Cancel, so Enter alone deletes nothing" {
+    let b = bench(signed_in(5))
+    send(mut b, .Key { key: .Backspace, mods: ui.Mods { cmd: true } })
+    assert b.c.has_confirm
+    assert b.c.confirm.title == "Delete Person 10000?"
+    press(mut b, .Enter)
+    assert !b.c.has_confirm
+    assert b.c.link.out.is_empty()
+    // Saying yes takes a choice of its own.
+    send(mut b, .Key { key: .Backspace, mods: ui.Mods { cmd: true } })
+    click(mut b, ui.key("app").child("confirm").child("card").child("buttons").child("yes"))
+    assert b.c.has_job
+    assert !b.c.link.out.is_empty()
+}
+
+test "a new form starts in its first box, and Escape does not throw typing away at once" {
+    let b = bench(signed_in(5))
+    command(mut b, 'n')
+    assert b.c.has_sheet
+    type_text(mut b, "Ann")
+    assert b.c.sheet.first == "Ann"
+    press(mut b, .Tab)
+    type_text(mut b, "Lee")
+    assert b.c.sheet.last == "Lee"
+    assert b.c.sheet.account == "ann.lee"
+    press(mut b, .Escape)
+    assert b.c.has_sheet
+    press(mut b, .Escape)
+    assert !b.c.has_sheet
+}
+
+test "searching starts from anywhere with a keystroke" {
+    let b = bench(signed_in(5))
+    command(mut b, 'k')
+    type_text(mut b, "per")
+    assert b.c.query == "per"
+    press(mut b, .Enter)
+    assert b.c.place == .Search
+    assert b.c.asked == "per"
+}
+
+test "the theme and the shortcuts are a key away" {
+    let b = bench(signed_in(1))
+    assert !b.c.dark
+    command(mut b, 'd')
+    assert b.c.dark
+    command(mut b, '/')
+    assert b.c.help
+    press(mut b, .Escape)
+    assert !b.c.help
+}
+
+test "Escape answers no to a question" {
+    let b = bench(signed_in(3))
+    send(mut b, .Key { key: .Backspace, mods: ui.Mods { cmd: true } })
+    assert b.c.has_confirm
+    press(mut b, .Escape)
+    assert !b.c.has_confirm
+    assert b.c.link.out.is_empty()
+}
