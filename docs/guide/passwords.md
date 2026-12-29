@@ -29,7 +29,9 @@ bloodwood policy set min-length=16 max-age=none
 | `machine-quota` | 0 | Computers that an ordinary user may add. Not a password rule, but it is kept in the same place |
 
 A user who changes their own password has to follow every rule. When an administrator **resets** it,
-only length and complexity count. Computers follow length and history.
+only length and complexity count. Computers follow length and history. A new
+password that a computer sends over its Netlogon channel is taken as it is, because computers make up long
+random ones.
 
 A new policy does not look at old passwords. It counts from the next change, except for the ages and
 the lockout, which count at once.
@@ -61,7 +63,8 @@ It says `domain` when no fine-grained policy reaches the account.
 `pso add` takes the domain settings above as options, without `machine-quota`, and these defaults:
 `precedence` 10, `min-length` 14, `history` 24, `complexity` on, `max-age` none, `min-age` 1 day, and
 lockout after 10 for 15 minutes. `pso unapply NAME WHO` and `pso delete NAME` take it back. To change
-one that exists, delete it and add it again. Do not type an age into the attribute by hand: it is a
+one that exists, make the new one first, apply it to everybody whom `pso list` shows for the old one, and
+delete the old one last. Nobody is left without it that way. Do not type an age into the attribute by hand: it is a
 negative count of 100-nanosecond units, and a plain `90` there means "never".
 
 ## Which policy applies, and why

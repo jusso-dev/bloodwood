@@ -90,7 +90,12 @@ pub fn well_known(sid: str) -> Option<str> {
 pub fn Names.who(n: Names, s: sec.Sid) -> str {
     let text = s.text()
     if well_known(text) is .Some(w) { return w }
-    if n.sids.get_view(text) is .Some(r) { return shown(r.name) }
+    if n.sids.get_view(text) is .Some(r) {
+        // Two people can have one name, in different folders.
+        let twin = false
+        for k in n.sids.keys() { if k != text { if n.sids.get_view(k) is .Some(o) { if std.text.lower(o.name) == std.text.lower(r.name) { twin = true } } } }
+        return if twin { "${shown(r.name)} (${shown(if r.account.is_empty() { r.dn.clone() } else { r.account.clone() })})" } else { shown(r.name) }
+    }
     "Unknown account $text"
 }
 
@@ -168,6 +173,8 @@ pub struct Access {
     pub show_domain: bool = false
     /// Answers still on their way.
     pub waiting: u64 = 0
+    /// The change number could not be read, so a change could undo somebody else's unseen.
+    pub blind: bool = false
 }
 
 pub fn Access.new() -> Access { Access { names: Names.new() } }
@@ -264,6 +271,8 @@ priv fn alike(a: sec.Ace, b: sec.Ace) -> bool {
 /// Two entries that are the same entry.
 pub fn same_entry(a: sec.Ace, b: sec.Ace) -> bool {
     let keep = ~sec.INHERITED
+    // Kinds that are not understood here only equal their own kind.
+    if a.kind != b.kind && !(is_plain(a) && is_plain(b)) { return false }
     alike(a, b) && a.sid == b.sid && a.flags & keep == b.flags & keep && a.extra == b.extra
 }
 
@@ -336,8 +345,16 @@ priv fn plural_first(s: str) -> str {
     out
 }
 
+/// Waiting on an object means nothing in a directory. Any other bit without a name is worth a word.
+priv const WAIT: u32 = 0x10_0000
+priv const NAMELESS: str = "Something else that this console cannot name"
+
 priv fn plain_rights(m: u32) -> Vec<str> {
-    if m & sec.FULL_CONTROL == sec.FULL_CONTROL { return ["Full control"] }
+    if m & sec.FULL_CONTROL == sec.FULL_CONTROL {
+        let whole: Vec<str> = ["Full control"]
+        if m & ~(sec.FULL_CONTROL | WAIT) != 0 { whole.push(NAMELESS.clone()) }
+        return whole
+    }
     let out: Vec<str> = []
     let left = m
     if m & MAY_READ == MAY_READ {
@@ -358,8 +375,7 @@ priv fn plain_rights(m: u32) -> Vec<str> {
     if left & sec.DELETE_TREE != 0 { out.push("Delete it with everything inside") }
     if left & sec.WRITE_DACL != 0 { out.push("Change permissions") }
     if left & sec.WRITE_OWNER != 0 { out.push("Take ownership") }
-    // Waiting on an object (0x100000) means nothing here. Any other bit is worth a word.
-    if m & ~(sec.FULL_CONTROL | 0x10_0000) != 0 { out.push("Something else that this console cannot name") }
+    if m & ~(sec.FULL_CONTROL | WAIT) != 0 { out.push(NAMELESS.clone()) }
     if out.is_empty() { out.push("Nothing") }
     out
 }
@@ -476,7 +492,7 @@ pub fn describe(kind: Kind, holders: Vec<Holder>, names: Names, defaults: Vec<se
             for p in rights_of(list[k], names) { if !parts.contains(p) { parts.push(p.clone()) } }
             if is_crowd(a.sid) && !is_deny(a) && sec.map_generic(list[k].mask) & STRONG != 0 && !is_ordinary(list[k]) { risky = true }
         }
-        if parts.len() > 1 && parts[0] == "Full control" { parts.truncate(1) }
+        if parts.contains("Full control") { parts.retain({ p => p == "Full control" || p == NAMELESS }) }
         out.push(Grant { sid: a.sid.clone(), who: names.who(a.sid), allow: !is_deny(a), what: parts, applies, inherited, standard, entries, from: from[i].clone(), risky })
     }
     out
@@ -608,7 +624,8 @@ priv fn questions(kind: Kind) -> Vec<Ask1> {
     let out: Vec<Ask1> = [ask1("See its details", sec.READ_PROPERTY, [ATTR_DESCRIPTION, SET_PUBLIC])]
     if kind == .User || kind == .Contact {
         out.push(ask1("Change contact details", sec.WRITE_PROPERTY, [ATTR_TELEPHONE, SET_PERSONAL]))
-        out.push(ask1("Change job title and department", sec.WRITE_PROPERTY, [ATTR_TITLE, SET_PUBLIC]))
+        out.push(ask1("Change the job title", sec.WRITE_PROPERTY, [ATTR_TITLE, SET_PUBLIC]))
+        out.push(ask1("Change the department", sec.WRITE_PROPERTY, [ATTR_DEPARTMENT, SET_PUBLIC]))
     }
     if kind == .User || kind == .Computer {
         out.push(ask1("Reset the password", sec.CONTROL_ACCESS, [RIGHT_RESET_PASSWORD]))
@@ -633,8 +650,10 @@ priv fn questions(kind: Kind) -> Vec<Ask1> {
 priv fn settled_by(d: sec.Descriptor, t: sec.Token, me: Option<sec.Sid>, want: u32, chain: Vec<sec.Guid>, names: Names) -> Option<(str, bool)> {
     let is_self = if me is .Some(s) { t.has(s) } else { false }
     let owns = if d.owner is .Some(o) { t.has(o) } else { false }
-    if owns && want & (sec.READ_CONTROL | sec.WRITE_DACL) == want { return .Some(("ownership", true)) }
     let .Some(list) = d.dacl else { return .None }
+    // An entry about the owner replaces what an owner has otherwise.
+    let ruled = list.any({ a => a.flags & sec.INHERIT_ONLY == 0 && a.sid == sec.owner_rights() })
+    if owns && !ruled && want & (sec.READ_CONTROL | sec.WRITE_DACL) == want { return .Some(("ownership", true)) }
     for a in list {
         if a.flags & sec.INHERIT_ONLY != 0 || !is_plain(a) || sec.map_generic(a.mask) & want == 0 { continue }
         if a.object is .Some(g) { if !chain.contains(g) { continue } }
@@ -659,7 +678,10 @@ pub fn answers(kind: Kind, holders: Vec<Holder>, t: sec.Token, names: Names) -> 
             if !up.known() {
                 a = Answer { question: q.question.clone(), yes: false, unsure: true, why: "you may not see the folder's permissions" }
             } else if !sec.allowed(up.descriptor, t, up.sid, sec.LIST_CONTENTS, []) {
-                a = Answer { question: q.question.clone(), yes: false, why: "the folder hides it from them" }
+                // With a setting of the forest (dSHeuristics), the right to list single objects is enough.
+                let single = sec.allowed(up.descriptor, t, up.sid, sec.LIST_OBJECT, []) && sec.allowed(h.descriptor, t, h.sid, sec.LIST_OBJECT, [])
+                a = if single { Answer { question: q.question.clone(), yes: false, unsure: true, why: "a setting of the forest decides" } }
+                    else { Answer { question: q.question.clone(), yes: false, why: "the folder hides it from them" } }
             }
         }
         out.push(a)

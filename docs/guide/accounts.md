@@ -3,7 +3,8 @@
 People, computers and services sign in with accounts. Groups give several of them the same access.
 Units (OUs) are folders that policies and [permissions](permissions.md) can be set on.
 
-[The console](../console.md) does all of this in a window. The commands below do it from a terminal.
+[The console](../console.md) does most of this in a window. Computers, service names, key files and turning
+the recycle bin on are for the commands below, which do the rest as well.
 
 **Who may:** the commands act as the administrator. In the console it depends on the account: by
 default Domain Admins, Administrators and Account Operators, and whoever a job was handed to.

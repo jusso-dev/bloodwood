@@ -76,7 +76,7 @@ On a single user, group or computer the smaller jobs of its kind are offered, wi
 | **… from the whole domain** | Passed down by the domain itself. Folded as well |
 | `NOT ALLOWED:` | The entry forbids something. A refusal set on the object beats what is allowed, and what is set on the object beats what comes from above |
 | "This gives a lot to a great many people" | An entry for everybody that changes, deletes or controls. Look at it twice |
-| "This is a powerful account" | The server resets its permissions every hour. See [powerful accounts](accounts.md#powerful-accounts) |
+| "This is marked as a powerful account" | The server resets its permissions every hour, while it is in one of the groups that give power. See [powerful accounts](accounts.md#powerful-accounts) |
 | "more entries are of a kind that this console cannot put in words" | Such as conditional ones. Changes made here leave them alone |
 | "Unknown account S-1-5-…" | Usually a deleted account. The line can be taken away |
 
@@ -93,6 +93,7 @@ In **Check someone** a question mark means that your own account may not read wh
 |---|---|
 | "it was changed by someone else at the same time" | Another administrator changed the list since you opened it. Nothing was overwritten. The page shows the new list: look, and do it again |
 | "They have that already, set right here." | Nothing to do |
+| "Your account cannot read this object's change number" | Without it the console could overwrite somebody else's change, so it offers none. Ask for the right to read the object's properties |
 | The desk cannot reset one person's password | That person is an administrator, or their object does not inherit. Its Access page says which |
 | It works in Check someone, and not for the person | They have to sign in again after joining a group |
 | The console says YOU LOSE THE RIGHT | After this change your own account could not undo it. Ask yourself who can |

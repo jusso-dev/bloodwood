@@ -51,8 +51,12 @@ the server writes both into its [DNS](dns.md) then:
 echo 'Red-Gum-Sap-2027' | bloodwood init --domain corp.example.test --address 10.1.0.10 --port-offset -10000 --home standard
 ```
 
-Ports below 1024 need permission from the system: `sudo`, or on Linux
-`setcap cap_net_bind_service=+ep build/bloodwood`.
+Then use `--home standard` instead of `lab` in everything below, starting with
+`bloodwood serve --home standard`.
+
+Ports below 1024 need permission from the system. On Linux `setcap cap_net_bind_service=+ep
+build/bloodwood` gives it to the program, and nothing else changes. With `sudo bloodwood serve` the
+server belongs to root, and every other command needs `sudo` too.
 
 ## Run it
 

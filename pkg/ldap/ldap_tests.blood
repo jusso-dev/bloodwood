@@ -40,3 +40,13 @@ test "random bytes never trap the request decoder" (seed: u64, mut t: std.Tape) 
     let _ = try decode_request(b)
     let _ = try decode_response(b)
 }
+
+test "a filter that holds more than its kind takes is refused" {
+    // NOT with two filters inside: reading only the first would turn its meaning round unseen.
+    let two: Vec<u8> = [0xa2, 0x08, 0x87, 0x02, 0x73, 0x6e, 0x87, 0x02, 0x63, 0x6e]
+    assert (try decode_filter_value(two)).is_err()
+    let three: Vec<u8> = [0xa3, 0x0c, 0x04, 0x02, 0x63, 0x6e, 0x04, 0x01, 0x61, 0x04, 0x03, 0x62, 0x62, 0x62]
+    assert (try decode_filter_value(three)).is_err()
+    let fine: Vec<u8> = [0xa2, 0x04, 0x87, 0x02, 0x73, 0x6e]
+    assert (try decode_filter_value(fine)).is_ok()
+}

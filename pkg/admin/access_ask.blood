@@ -70,6 +70,7 @@ pub fn Console.access_came(mut c: Console, d: Done, at: u64) {
             c.access.problem = "Your account may not see who has access to this."
         }
         c.access.holders[at].usn = e.text("uSNChanged")
+        if at == 0 && c.asserts && c.access.holders[at].usn.is_empty() { c.access.blind = true }
         c.access.holders[at].guarded = e.int("adminCount") == 1
         let sids = read_sids(e, "objectSid")
         if sids.len() > 0 { c.access.holders[at].sid = .Some(sids[0].clone()) }
@@ -166,8 +167,15 @@ pub fn Console.names_came(mut c: Console, d: Done) {
         }
     }
     if !d.complete { return }
+    // Without the names a line could say too little, and an answer could be wrong.
+    if d.code != 0 { c.access.problem = refusal("look up what the permissions mean", d.code, d.text) }
     c.access.waiting -= 1
     if c.access.waiting > 0 { return }
+    if c.access.problem.is_empty() && guid(c.access.holders[0].class) == guid("") { c.access.problem = "Your account may not read the schema, which says what the permissions mean." }
+    if !c.access.problem.is_empty() {
+        c.access.loaded = true
+        return
+    }
     let h = c.access.holders[0]
     c.access.owner = if h.descriptor.owner is .Some(o) { c.access.names.who(o) } else { "Nobody" }
     c.access.cut_off = h.descriptor.control & sec.DACL_PROTECTED != 0
@@ -181,6 +189,8 @@ pub fn Console.names_came(mut c: Console, d: Done) {
         }
     }
     c.access.loaded = true
+    // Somebody may be waiting for an answer that needed these.
+    c.work_out_answers()
 }
 
 /// The entries that the schema gives every new object of a class.
@@ -218,10 +228,12 @@ priv fn Console.locks_out(c: Console, next: sec.Descriptor) -> bool {
 
 pub const LOCKS_OUT: str = "YOU LOSE THE RIGHT to change permissions here, so you could not undo this."
 
-pub const REFUSAL_WINS: str = "SOMETHING FORBIDDEN further up is allowed nearer by. Once this is cut off the refusal wins, for whoever both are about."
+pub const BLIND: str = "Your account cannot read this object's change number. Changing its permissions could undo somebody else's change without a word, so it is not offered."
+
+pub const REFUSAL_WINS: str = "SOMETHING FORBIDDEN further up may be allowed nearer by. If so, the refusal wins once this is cut off, for whoever both are about."
 
 pub fn Console.may_change_access(c: Console) -> bool {
-    if !c.access.loaded || !c.access.problem.is_empty() || c.access.holders.is_empty() { return false }
+    if !c.access.loaded || c.access.blind || !c.access.problem.is_empty() || c.access.holders.is_empty() { return false }
     let h = c.access.holders[0]
     // Without a list of who we are, the server is left to say no.
     c.my_sids.is_empty() || sec.allowed(h.descriptor, c.my_token(), h.sid, sec.WRITE_DACL, [])
@@ -232,7 +244,7 @@ priv fn Console.access_ready(c: Console) -> bool {
 }
 
 pub fn Console.hand_over(mut c: Console) {
-    if !c.access_ready() { return }
+    if !c.access_ready() || c.access.blind { return }
     let s = Sheet.new(.Delegate, "Give access to ${shown(c.open.entry.name())}")
     s.targets = [row_of(c.open.entry)]
     c.show_sheet(move s)
@@ -248,6 +260,7 @@ pub fn Console.tick_job(mut c: Console, at: u64) {
 /// The step that gives the chosen people the ticked jobs, or why there is none.
 pub fn Console.hand_over_step(c: Console) -> Result<Step, str> {
     if !c.access_ready() { return .Err("The permissions are being read. Try again in a moment.") }
+    if c.access.blind { return .Err(BLIND.clone()) }
     let jobs = jobs_for(c.open.kind)
     let plus: Vec<sec.Ace> = []
     for who in c.sheet.chosen {
@@ -271,7 +284,7 @@ pub fn Console.hand_over_step(c: Console) -> Result<Step, str> {
 
 /// Ask before taking away what grant `at` gives.
 pub fn Console.take_back(mut c: Console, at: u64) {
-    if !c.access_ready() || at >= c.access.grants.len() { return }
+    if !c.access_ready() || c.access.blind || at >= c.access.grants.len() { return }
     let g = c.access.grants[at]
     if g.inherited { return }
     let name = shown(c.open.entry.name())
@@ -288,7 +301,11 @@ pub fn Console.take_back(mut c: Console, at: u64) {
 
 /// Cut the object off from the folders above, or join it to them again.
 pub fn Console.switch_inheritance(mut c: Console) {
-    if !c.access_ready() { return }
+    if !c.access_ready() || c.access.blind { return }
+    if !c.access.cut_off && c.access.holders.any({ h => h.usn.is_empty() }) {
+        c.complain("Your account cannot read everything about the folders above. Copying what they allow could bring back something that was just taken away.")
+        return
+    }
     let h = c.access.holders[0]
     let name = shown(c.open.entry.name())
     let next = if c.access.cut_off {
@@ -310,7 +327,6 @@ pub fn Console.switch_inheritance(mut c: Console) {
         // a folder above it. So each is checked right before.
         for i in 1u64..c.access.holders.len() {
             let up = c.access.holders[i]
-            if up.usn.is_empty() { continue }
             steps.push(Step { what: "change the permissions of $name", op: .Compare { dn: up.dn.clone(), attr: "uSNChanged", value: dir.text_bytes(up.usn) } })
         }
     }
@@ -369,7 +385,12 @@ pub fn Console.token_came(mut c: Console, d: Done) {
     }
     if !d.complete { return }
     c.sheet.waiting -= 1
-    if c.sheet.waiting > 0 || !c.access_ready() { return }
+    c.work_out_answers()
+}
+
+/// Answer for the chosen account, once both its groups and the permissions are here.
+priv fn Console.work_out_answers(mut c: Console) {
+    if !c.has_sheet || c.sheet.kind != .CheckAccess || c.sheet.chosen.is_empty() || c.sheet.waiting > 0 || c.sheet.sids.is_empty() || !c.access_ready() { return }
     // Every account is in a group. Without them a refusal could be missed.
     if !c.sheet.groups_read && !c.sheet.chosen.is_empty() && c.sheet.chosen[0].kind != .Group {
         c.sheet.problem = "Your account may not see which groups they are in, so this cannot be worked out."

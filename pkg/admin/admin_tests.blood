@@ -1369,6 +1369,93 @@ test "access is only offered to what it counts for" {
     }
 }
 
+/// Let the server answer what has been sent so far, and nothing that this leads to.
+priv fn one_round(mut d: Desk, mut core: dc.Core) needs { dc.Store, dc.Files, std.sys.Random } {
+    let sent = std.mem.take(mut d.console.link.out)
+    let out: Vec<u8> = []
+    let _ = d.session.feed(mut core, sent, mut out)
+    while d.session.paused { let _ = d.session.feed(mut core, [], mut out) }
+    d.console.receive(out)
+}
+
+test "answers about permissions that come too late do no harm" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        let ann = "CN=Ann Lee,OU=People,$DOMAIN"
+        // Closed while the names are being looked up.
+        does(mut d, mut core, .OpenDn(ann.clone()))
+        d.console.apply(.Turn(.Access))
+        one_round(mut d, mut core)
+        assert d.console.access.waiting > 0 && !d.console.access.loaded
+        does(mut d, mut core, .CloseObject)
+        assert !d.console.has_open && d.console.phase == .Ready
+        // A form that asks about somebody is cancelled and opened again before the answer.
+        does(mut d, mut core, .OpenDn(ann.clone()))
+        does(mut d, mut core, .Turn(.Access))
+        does(mut d, mut core, .CheckAccess)
+        does(mut d, mut core, .Type { which: .Picker, text: "Tom" })
+        later(mut d, mut core)
+        d.console.apply(.Choose("CN=Tom Okafor,CN=Users,$DOMAIN"))
+        d.console.apply(.Cancel)
+        does(mut d, mut core, .CheckAccess)
+        assert d.console.has_sheet && d.console.sheet.answers.is_empty()
+        // Read again while the answer is on its way: it still comes.
+        does(mut d, mut core, .Type { which: .Picker, text: "Tom" })
+        later(mut d, mut core)
+        d.console.apply(.Choose("CN=Tom Okafor,CN=Users,$DOMAIN"))
+        d.console.apply(.Refresh)
+        does(mut d, mut core, .Nothing)
+        assert answer_to(d, "See its details").starts_with("yes")
+    }
+}
+
+test "without the change number no permission is changed" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        assert d.console.may_change_access()
+        d.console.access.waiting = 2
+        d.console.access_came(Done { purpose: .Me, entries: [Entry { dn: "OU=People,$DOMAIN", attrs: [("objectClass", [dir.text_bytes("organizationalUnit")])] }] }, 0)
+        assert d.console.access.blind && !d.console.may_change_access()
+        does(mut d, mut core, .HandOver)
+        assert !d.console.has_sheet
+        does(mut d, mut core, .Inheritance)
+        assert !d.console.has_confirm
+    }
+}
+
+test "what stands behind an entry is neither mixed up nor left out" {
+    let desk = sec.builtin(551)
+    let other = sec.builtin(550)
+    // Conditional entries that allow and that refuse differ in their kind only.
+    let yes = entry_for(9, 0, sec.WRITE_PROPERTY, .None, .None, desk)
+    let no = entry_for(10, 0, sec.WRITE_PROPERTY, .None, .None, desk)
+    assert !same_entry(yes, no) && same_entry(yes, yes)
+    let both = holder("OU=a", CLASS_OU, [yes, no])
+    if cut_off_list(both).dacl is .Some(l) { assert l.len() == 2 } else { assert false }
+    // More than full control is said to be more.
+    let names = Names.new()
+    let more = [holder("CN=a", CLASS_USER, [entry_for(sec.ALLOW, 0, sec.FULL_CONTROL | 0x0100_0000, .None, .None, desk)])].to_vec()
+    assert said(.User, more, names)[0].starts_with("Full control, Something else")
+    // Two people of one name are told apart.
+    names.sids.insert(desk.text(), Row { dn: "CN=Ann Lee,OU=A", name: "Ann Lee", kind: .User, account: "ann" })
+    assert names.who(desk) == "Ann Lee"
+    names.sids.insert(other.text(), Row { dn: "CN=Ann Lee,OU=B", name: "Ann Lee", kind: .User, account: "ann2" })
+    assert names.who(desk) == "Ann Lee (ann)" && names.who(other) == "Ann Lee (ann2)"
+    // An entry about the owner replaces what the owner has otherwise.
+    let owned = holder("CN=a", CLASS_USER, [entry_for(sec.ALLOW, 0, sec.READ_CONTROL, .None, .None, sec.owner_rights()), entry_for(sec.ALLOW, 0, sec.WRITE_DACL, .None, .None, other)])
+    owned.descriptor.owner = .Some(desk.clone())
+    let t = sec.Token { sids: [desk.clone(), other.clone()] }
+    for a in answers(.User, [owned], t, names) { if a.question == "Change its permissions" { assert a.yes && a.why.contains("ann2") } }
+    // The right to list single objects may be enough, and only the forest's settings tell.
+    let mine = holder("CN=a", CLASS_USER, [entry_for(sec.ALLOW, 0, sec.READ_PROPERTY | sec.LIST_OBJECT, .None, .None, desk)])
+    let up = holder("OU=b", CLASS_OU, [entry_for(sec.ALLOW, 0, sec.LIST_OBJECT, .None, .None, desk)])
+    for a in answers(.User, [mine, up], t, names) { if a.question == "See its details" { assert a.unsure } }
+}
+
 test "the identifiers in the console are the schema's" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("share/schema/attributes.tsv")? 

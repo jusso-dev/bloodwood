@@ -45,7 +45,7 @@ Give them access by putting them in a **domain local** group, by their SID. The 
 `bloodwood search '(sAMAccountName=ann)' objectSid`. Then, signed in as an administrator:
 
 ```sh skip
-ldapmodify -H ldaps://dc1.wattle.example.test:10636 -D administrator@wattle.example.test -W <<LDIF
+LDAPTLS_CACERT=wattle/tls/ca.pem ldapmodify -H ldaps://dc1.wattle.example.test:10636 -D administrator@wattle.example.test -W <<LDIF
 dn: CN=Project files,OU=Groups,DC=wattle,DC=example,DC=test
 changetype: modify
 add: member

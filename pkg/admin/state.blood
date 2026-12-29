@@ -435,9 +435,15 @@ pub fn Console.close_object(mut c: Console) {
     c.has_open = false
     c.open = Inspector {}
     c.access = Access.new()
+    // Answers about it may still arrive. They are about nothing now.
+    c.gen += 1
+    c.access_gen = c.gen
 }
 
 pub fn Console.show_sheet(mut c: Console, move s: Sheet) {
+    // Nor does a new form take answers that an earlier one asked for.
+    c.gen += 1
+    c.token_gen = c.gen
     c.sheet = move s
     c.has_sheet = true
 }

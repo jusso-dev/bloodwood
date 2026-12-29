@@ -22,10 +22,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs" / "guide"
+LIMIT = 240
 # Every port stays under 32768, where Linux starts to take ports for outgoing connections. A server
 # whose port was taken that way would not start, now and then.
 BASE = int(os.environ.get("DOCS_OFFSET", "11000"))
-FENCE = re.compile(r"^( *)```(.*)$")
+FENCE = re.compile(r"^( *)(`{3,})(.*)$")
 
 # Adds the page's own offset to the ports of every server that it makes.
 WRAPPER = """#!/bin/bash
@@ -43,16 +44,18 @@ exec "$REAL" "${args[@]}"
 
 def blocks(text):
     """Each fenced block, as what follows the fence and the lines inside."""
-    kind, indent, lines = None, 0, []
+    kind, indent, ticks, lines = None, 0, 0, []
     for line in text.splitlines():
         m = FENCE.match(line)
         if m and kind is None:
-            kind, indent, lines = m[2].strip(), len(m[1]), []
-        elif m:
+            kind, indent, ticks, lines = m[3].strip(), len(m[1]), len(m[2]), []
+        elif m and len(m[2]) >= ticks and not m[3].strip():
             yield kind, "\n".join(lines)
             kind = None
         elif kind is not None:
             lines.append(line[indent:])
+    if kind is not None:
+        raise SystemExit(f"a block that starts with ```{kind} never ends")
 
 
 def script(page):
@@ -96,10 +99,14 @@ def run(job):
         env = dict(os.environ, PATH=f"{work}/bin:{os.environ['PATH']}", REAL=str(ROOT / "build" / "bloodwood"),
                    DOCS_OFFSET=str(BASE + 20 * number), BLOODWOOD_HOME="lab", BLOODWOOD_SCHEMA=str(ROOT / "share" / "schema"))
         with open(work / "out", "w") as out:
+            shell = subprocess.Popen(["bash", "-x", "-c", text], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
             try:
-                code = subprocess.run(["bash", "-x", "-c", text], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, timeout=240).returncode
+                code = shell.wait(LIMIT)
             except subprocess.TimeoutExpired:
-                code = "no end after 240 seconds"
+                code = f"no end after {LIMIT} seconds"
+                # The page has a process group of its own, so this reaches what hangs and nothing else.
+                os.killpg(shell.pid, signal.SIGTERM)
+                shell.wait()
         if code == 0:
             return f"ok    {name}: {steps} blocks", True
         # A server that could not start says so in its own log.
@@ -154,6 +161,10 @@ def missing_settings():
     for name, value in re.findall(r"(?m)^(\w+) = (.*)$", template):
         if table.get(name) != value:
             bad.append(f"docs/guide/setup.md: {name} is {value} in a new settings file, and the page says {table.get(name)}")
+    # Settings that the file only shows as a comment have no value until somebody gives one.
+    for name in re.findall(r"(?m)^# (\w+) = ", template):
+        if table.get(name) != "none":
+            bad.append(f"docs/guide/setup.md: {name} is not set in a new settings file, and the page says {table.get(name)}")
     return bad
 
 

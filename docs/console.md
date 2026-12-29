@@ -145,12 +145,15 @@ someone else changed it meanwhile, nothing is changed, the form shows their valu
 saving again is your choice. Adding values to an attribute that holds several keeps what others added.
 
 **Permissions** are always replaced as a whole list, so the console sends the condition that nobody
-has changed the object since it was read (RFC 4528), and the server refuses the change otherwise.
-Cutting a folder off from those above copies their entries, so those folders are checked as well,
-one by one, right before. That check is not in the same instant as the change: someone who edits a
-folder above within those few milliseconds is not noticed. The console warns before a change that
-would take away your own right to undo it, marks rights that give a lot to everyone, and says when
-an account is one of the powerful ones whose permissions the server resets by itself.
+has changed the object since it was read (RFC 4528), and the server refuses the change otherwise. An
+older server does not know that condition, and there the last one to save wins. It also holds on one
+server only: two people who change the same object on two servers before those have spoken follow
+the [rules for conflicts](guide/servers.md#what-travels-and-when). Cutting a folder off from those
+above copies their entries, so those folders are checked as well, one by one, right before. That
+check is not in the same instant as the change: someone who edits a folder above within those few
+milliseconds is not noticed. The console warns before a change that would take away your own right
+to undo it, marks rights that give a lot to everyone, and says when an account is one of the
+powerful ones whose permissions the server resets by itself.
 
 **A lost connection.** The window stays as it was and asks for the password again. Typed forms and
 edits are kept. A change that was on its way is reported as "may or may not have happened".

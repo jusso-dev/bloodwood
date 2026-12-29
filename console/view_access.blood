@@ -61,8 +61,12 @@ pub fn access_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     }
     let own = fit(mut v, "Owned by ${a.owner}. ${if a.cut_off { "Takes nothing from the folders above." } else if c.open.kind == .Domain { "" } else { "Takes on what the folders above allow." }}", INNER, 12.0)
     say(mut v, "owner", own, l.muted, 12.0)
+    if a.blind {
+        let parts = wrap_words(mut v, admin.BLIND, INNER, 12.0, 5)
+        v.col("blind", ui.Box { gap: 2.0 }) { mut v => for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "b", parts[i], l.warn, 12.0) } } }
+    }
     if a.holders[0].guarded {
-        let parts = wrap_words(mut v, "This is a powerful account. The server resets its permissions every hour, so what is given here does not last, and what is given on a folder does not reach it.", INNER, 12.0, 4)
+        let parts = wrap_words(mut v, "This is marked as a powerful account. While it is in such a group the server resets its permissions every hour, so what is given here does not last, and what is given on a folder does not reach it.", INNER, 12.0, 4)
         v.col("guarded", ui.Box { gap: 2.0 }) { mut v => for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "g", parts[i], l.warn, 12.0) } } }
     }
     strong(mut v, "here", "Set here", l.text, 13.0)

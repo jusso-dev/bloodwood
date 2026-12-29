@@ -66,7 +66,7 @@ priv fn decode_filter(mut r: asn1.Reader, depth: u64) -> dir.Filter fails { asn1
     if depth > MAX_DEPTH { fail asn1.Bad { at: depth } }
     let e = r.any()?
     let c = asn1.Reader.new(e.body)
-    match e.tag {
+    let f: dir.Filter = match e.tag {
         0xa0 | 0xa1 => {
             let list: Vec<dir.Filter> = []
             while !c.done() { list.push(decode_filter(mut c, depth + 1)?) }
@@ -113,6 +113,9 @@ priv fn decode_filter(mut r: asn1.Reader, depth: u64) -> dir.Filter fails { asn1
         }
         _ => fail asn1.Bad { at: 0 }
     }
+    // Something left over means that the filter says more than was read of it.
+    if e.tag != 0x87 && !c.done() { fail asn1.Bad { at: 0 } }
+    f
 }
 
 priv fn encode_filter(mut w: asn1.Writer, f: dir.Filter) {
