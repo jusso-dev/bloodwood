@@ -28,6 +28,10 @@ priv fn field_row(mut v: ui.View<admin.Msg>, at: u64, f: admin.Field, l: Look) {
                     if !f.now.is_empty() { button(mut v, "clear", "Clear", .Quiet, l, .ClearPerson(f.attr.clone())) }
                 }
             }
+        } else if f.editor == .Switch {
+            let on = f.now == "on"
+            if f.writable { tick(mut v, "tick", if f.changed() { "${f.label} · changed" } else { f.label.clone() }, on, l, .Field { attr: f.attr.clone(), text: if on { "off" } else { "on" } }) }
+            else { say(mut v, "tick", "${if on { "✓ " } else { "✗ " }}${f.label}", if on { l.text } else { l.faint }, 12.5) }
         } else if f.writable && admin.has_hidden(f.now) {
             // A box would draw this as something else, so it is written out, and only changed on request.
             say(mut v, "label", f.label, l.muted, 11.5)
@@ -42,11 +46,12 @@ priv fn field_row(mut v: ui.View<admin.Msg>, at: u64, f: admin.Field, l: Look) {
             let changed = f.changed()
             say(mut v, "label", if changed { "${f.label} · changed" } else { f.label.clone() }, if changed { l.accent } else { l.muted }, 11.5)
             let attr = f.attr.clone()
-            let hint: str = if f.editor == .Date { "Never (or a date like 2027-03-31)" } else { "" }
+            let hint: str = if f.editor == .Date { "Never (or a date like 2027-03-31)" } else { admin.empty_hint(f.attr) }
             field_input(mut v, f.label, f.now, hint, l, attr)
         } else {
             say(mut v, "label", f.label, l.muted, 11.5)
-            let t = fit(mut v, if f.now.is_empty() { "—" } else { admin.shown(f.now) }, INNER, 13.0)
+            let hint = admin.empty_hint(f.attr)
+            let t = fit(mut v, if !f.now.is_empty() { admin.shown(f.now) } else if hint.is_empty() { "—" } else { hint }, INNER, 13.0)
             say(mut v, "value", t, if f.now.is_empty() { l.faint } else { l.text }, 13.0)
         }
         if f.theirs is .Some(other) {
@@ -99,7 +104,71 @@ priv fn account_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
     }
     value_line(mut v, "lastset", "Password last set", time_of(o, "pwdLastSet"), l)
+    if o.kind == .User { value_line(mut v, "ends", "Password has to be changed by", expiry_of(o), l) }
+    which_policy(mut v, c, l)
     value_line(mut v, "lastlogon", "Last sign-in", time_of(o, "lastLogon"), l)
+}
+
+priv fn expiry_of(o: admin.Inspector) -> str {
+    let t = o.entry.int("msDS-UserPasswordExpiryTimeComputed")
+    if !o.entry.has("msDS-UserPasswordExpiryTimeComputed") { return "" }
+    if t == 0 { return "The next sign-in" }
+    if t == std.i64.MAX { return "Never" }
+    admin.filetime_text(t)
+}
+
+priv fn prose(mut v: ui.View<admin.Msg>, key: str, text: str, ink: ui.Color, width: f32) {
+    let parts = wrap_words(mut v, text, width, 12.0, 60)
+    v.col(key, ui.Box { gap: 2.0 }) { mut v => for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "t", parts[i], ink, 12.0) } } }
+}
+
+/// The password policy that counts for this account, and why.
+priv fn which_policy(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let card = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 8.0 })
+    v.col("policy", ui.Box { gap: 6.0, pad: ui.Insets.xy(12.0, 10.0), style: card }) { mut v =>
+        say(mut v, "label", "Password policy that counts", l.muted, 11.5)
+        let .Some(w) = c.verdict() else {
+            say(mut v, "wait", "Working it out…", l.muted, 12.0)
+            return
+        }
+        v.row("which", row_box()) { mut v =>
+            let t = fit(mut v, w.title, INNER - 120.0, 13.0, ui.FACE_SEMIBOLD)
+            strong(mut v, "name", t, l.text, 13.0)
+            gap(mut v, "far")
+            if !w.dn.is_empty() { button(mut v, "open", "Open it", .Quiet, l, .OpenPolicy(w.dn.clone())) }
+        }
+        v.col("why", ui.Box { gap: 4.0 }) { mut v => for i in 0u64..w.why.len() { v.col_ix(i, ui.Box {}) { mut v => prose(mut v, "p", w.why[i], l.text, INNER - 26.0) } } }
+        v.col("rules", ui.Box { gap: 4.0 }) { mut v => for i in 0u64..w.rules.len() { v.col_ix(i, ui.Box {}) { mut v => prose(mut v, "p", w.rules[i], l.muted, INNER - 26.0) } } }
+    }
+}
+
+/// The rules of a policy, and whom it is set on.
+priv fn passwords_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    if o.kind == .Policy {
+        let who = o.entry.texts(admin.APPLIES)
+        let may = c.may_edit(admin.APPLIES)
+        v.row("who", row_box()) { mut v =>
+            strong(mut v, "h", "Set on", l.text, 13.0)
+            gap(mut v, "far")
+            if may { button(mut v, "add", "Add people or groups…", .Soft, l, .ApplyPolicy) }
+        }
+        if who.is_empty() { say(mut v, "none", "Nobody yet, so it does nothing.", l.warn, 12.0) }
+        v.col("list", ui.Box { gap: 1.0 }) { mut v =>
+            for i in 0u64..who.len() {
+                v.row_ix(i, row_box()) { mut v =>
+                    let t = fit(mut v, admin.shown(admin.rdn_value(who[i])), INNER - 110.0, 13.0)
+                    say(mut v, "n", t, l.text, 13.0)
+                    gap(mut v, "far")
+                    if may { button(mut v, "off", "Take off", .Quiet, l, .LeavePolicy(who[i].clone())) }
+                }
+            }
+        }
+        rule(mut v, "under-who", l)
+    } else {
+        prose(mut v, "about", "These count for every computer, and for everybody whom no other policy reaches.", l.muted, INNER)
+    }
+    fields_of(mut v, o, .Passwords, l)
 }
 
 /// One object in a tree of groups or members.
@@ -286,7 +355,7 @@ priv fn actions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
         if o.kind != .Domain {
             v.row("second", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-                button(mut v, "move", "Move", .Soft, l, .Move)
+                if o.kind != .Policy { button(mut v, "move", "Move", .Soft, l, .Move) }
                 button(mut v, "rename", "Rename", .Soft, l, .Rename)
                 // Apart from the rest, so that it is not hit by mistake.
                 gap(mut v, "far")
@@ -331,6 +400,7 @@ pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     v.scroll("page", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
         match o.page {
             .General => general_page(mut v, c, l)
+            .Passwords => passwords_page(mut v, c, l)
             .Account => account_page(mut v, c, l)
             .Organisation => fields_of(mut v, o, .Organisation, l)
             .MemberOf => member_of_page(mut v, c, l)
@@ -347,7 +417,7 @@ priv fn save_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let changes = o.draft.changes()
     let writes_nothing = !o.draft.uac_writable && !o.draft.fields.any({ f => f.writable })
     if changes == 0 && o.clash.is_empty() {
-        if writes_nothing && (o.page == .General || o.page == .Account || o.page == .Organisation) {
+        if writes_nothing && (o.page == .General || o.page == .Passwords || o.page == .Account || o.page == .Organisation) {
             v.row("readonly", ui.Box { h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v => say(mut v, "t", "Your account can read this object but not change it.", l.muted, 11.5) }
         }
         return

@@ -7,7 +7,47 @@ account. There are two kinds:
 - **A fine-grained policy** (a password settings object, PSO) covers the users and groups that you name,
   and replaces the domain's policy for them **as a whole**. Nothing is mixed.
 
-**Who may:** Domain Admins and Administrators. The commands act as the administrator.
+**Who may:** Domain Admins and Administrators change them. Only they can see the fine-grained ones, unless
+somebody gives others the right to. The domain's own can be read by everybody who has signed in. The
+commands act as the administrator.
+
+## In the console
+
+**Password policies**, at the foot of the tree, lists every policy in the order in which they win. The
+domain's own is the last.
+
+![The list of password policies with the one for Finance open: whom it is set on, and its rules in days and characters](../assets/console/password-policies.png)
+
+1. Press **New policy**. Give it a name and an order, and choose the groups or people to set it on.
+   A new policy starts with the domain's rules. For people who follow the domain's policy nothing changes
+   yet. Somebody who follows a stricter one may move to this one at once, and so to weaker rules, if this
+   one is set on them in person or has a lower order.
+2. It opens beside the list. Change its rules. Ages are in days and minutes, and an empty box says what
+   it means, such as "Never has to be changed".
+3. Press **Save**.
+4. Open somebody whom it should reach, and look at **Password policy that counts** at the end of their
+   Account page.
+
+![The end of Tom Okafor's Account page: the policy Administrators counts, because it is set on a group that Tom is in, and the policy for the service desk comes later](../assets/console/which-policy.png)
+
+That box names the policy, says why it is this one and why not another that reaches them too, and what it
+asks for. The form that resets a password names the policy that counts for that person too, and says so if
+your account may not see it.
+
+To change the rules for everybody else, open **The domain's own** in the same list.
+
+| In Microsoft's tools | Here |
+|---|---|
+| Administrative Center, the domain, **System**, **Password Settings Container** | **Password policies**, at the foot of the tree |
+| **New**, **Password Settings** | **New policy** |
+| "Precedence" | "Order" |
+| "Directly Applies To" | "Set on" |
+| Right-click a user, **View resultant password settings** | The end of the user's Account page, with the reasons |
+| "Store password using reversible encryption" | Not offered. The server never does that |
+| "Protect from accidental deletion" | Not offered |
+| The domain's rules in the Default Domain Policy | **The domain's own** in the list |
+
+The rest of this page does the same with commands.
 
 ## The domain's policy
 
@@ -48,6 +88,7 @@ echo 'Broad-River-Stone-27' | bloodwood user add ann --name 'Ann Lee'
 bloodwood group add-member Payroll ann
 bloodwood pso add Strict --precedence 5 --min-length 20 --max-age 90
 bloodwood pso apply Strict Payroll
+bloodwood pso set Strict lockout-threshold=5 lockout-duration=none
 bloodwood pso list
 bloodwood user show ann
 ```
@@ -62,10 +103,9 @@ It says `domain` when no fine-grained policy reaches the account.
 
 `pso add` takes the domain settings above as options, without `machine-quota`, and these defaults:
 `precedence` 10, `min-length` 14, `history` 24, `complexity` on, `max-age` none, `min-age` 1 day, and
-lockout after 10 for 15 minutes. `pso unapply NAME WHO` and `pso delete NAME` take it back. To change
-one that exists, make the new one first, apply it to everybody whom `pso list` shows for the old one, and
-delete the old one last. Nobody is left without it that way. Do not type an age into the attribute by hand: it is a
-negative count of 100-nanosecond units, and a plain `90` there means "never".
+lockout after 10 for 15 minutes. `pso unapply NAME WHO` and `pso delete NAME` take it back. `pso set
+NAME name=value` changes one that exists, with the same names. Do not type an age into the attribute by
+hand: it is a negative count of 100-nanosecond units, and a plain `90` there means "never".
 
 ## Which policy applies, and why
 
@@ -80,7 +120,8 @@ number, the one with the lower GUID wins, which is as good as chance, so give ea
 
 What does not count:
 
-- A policy on a **domain local or universal** group. Only global groups count, as in Active Directory.
+- A policy on a **domain local or universal** group. Only global groups count, as in
+  Active Directory. The server refuses to set one on another kind, but a group can be changed into one later.
 - A policy on a **unit**. Make a group with the same people in it.
 - A policy for a **computer**. Computers always follow the domain.
 
@@ -107,9 +148,16 @@ bloodwood user show ann | grep 'password policy  CN=Relaxed'
 | `it was used before` | `history` |
 | `it needs three kinds of character and must not contain the account name` | `complexity` |
 | An account locks again and again | Something still uses the old password: a phone, a service, a mapped drive. `user show` counts the wrong ones |
+| "Strict has the order 20 already" | Two policies with one order would leave the winner to chance. Choose another number |
+| "People have to be able to change a password before it runs out" | The wait has to be shorter than the age |
+| "The lock has to last at least as long as wrong passwords are remembered" | Make the lock longer, or the memory shorter |
+| The Account page says "Not known" | Your account may not see the fine-grained policies. Ask an administrator |
 
-**Limits:** there is no list of banned words, and no check against leaked passwords. The console shows
-the domain's rules under its password boxes, and does not edit policies yet.
+**What changes on upgrade:** nothing in the directory. Policies made with commands or with Microsoft's
+tools appear in the console as they are.
+
+**Limits:** there is no list of banned words, and no check against leaked passwords. The console does not
+offer `machine-quota`.
 
 **Roadmap:** [authorization and policy](../roadmap/authorization-policy.md), and
 [what is planned beyond Active Directory](../roadmap/modern.md).

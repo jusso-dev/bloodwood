@@ -23,7 +23,7 @@ in](docs/direction.md).
 
 A desktop program that does the job of Active Directory Users and Computers: search first, the
 directory as a tree and a list, properties beside the list instead of in a stack of windows, nested
-membership at a glance, who may do what in plain words, every job from the keyboard, light and dark.
+membership at a glance, who may do what and which password policy counts for whom in plain words, every job from the keyboard, light and dark.
 
 ![The Bloodwood Console: a tree of folders, the people in Engineering, and one person's properties open beside the list](docs/assets/console/user-properties.png)
 
@@ -87,7 +87,7 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, a recycle bin that restores group membership, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,380 items, about 940 work and
+with sources and an honest status for each. Of 6,380 items, about 950 work and
 have tests, about 620 are partial, 315 are legacy and left out on purpose, and
 **the rest are not started**. The large missing pieces are trusts with Windows domains, replication with Windows servers,
 issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.

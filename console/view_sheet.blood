@@ -7,6 +7,7 @@ priv fn last_typed(move s: str) -> admin.Msg { .Type { which: .Last, text: s.clo
 priv fn account_typed(move s: str) -> admin.Msg { .Type { which: .Account, text: s.clone() } }
 priv fn upn_typed(move s: str) -> admin.Msg { .Type { which: .Upn, text: s.clone() } }
 priv fn description_typed(move s: str) -> admin.Msg { .Type { which: .Description, text: s.clone() } }
+priv fn order_typed(move s: str) -> admin.Msg { .Type { which: .Order, text: s.clone() } }
 priv fn picker_typed(move s: str) -> admin.Msg { .Type { which: .Picker, text: s.clone() } }
 
 priv fn entry_box(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, hint: str, l: Look, send: |move str| -> admin.Msg) {
@@ -57,8 +58,9 @@ priv fn who_line(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
 }
 
 priv fn password_rules(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
-    if c.rules.is_empty() { return }
-    let parts = wrap_words(mut v, c.rules, INNER, 11.5, 4)
+    let rules = c.rules_here()
+    if rules.is_empty() { return }
+    let parts = wrap_words(mut v, rules, INNER, 11.5, 6)
     v.col("rules", ui.Box { gap: 2.0 }) { mut v =>
         for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "t", parts[i], l.muted, 11.5) } }
     }
@@ -207,7 +209,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 who_line(mut v, s, l)
                 entry_box(mut v, "name", "New name", s.name, "", l, name_typed)
                 if s.targets.len() > 0 && s.targets[0].kind == .User { tick(mut v, "display", "Change the display name too", s.also_display, l, .Toggle(.AlsoDisplay)) }
-                say(mut v, "note", "The account name people sign in with does not change.", l.faint, 11.5)
+                if s.targets.len() > 0 && (s.targets[0].kind == .User || s.targets[0].kind == .Group || s.targets[0].kind == .Computer) { say(mut v, "note", "The account name people sign in with does not change.", l.faint, 11.5) }
             }
             .Move => {
                 who_line(mut v, s, l)
@@ -223,6 +225,18 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             .Delegate => {
                 delegate_form(mut v, c, s, l)
                 picker(mut v, s, "Search groups, users and computers", l)
+            }
+            .NewPolicy => {
+                prose(mut v, "about", "It starts with the domain's rules. Change them once it is made. It replaces the domain's policy as a whole, for the people it is set on. Somebody who follows another policy today may move to this one at once.", l.muted, INNER)
+                entry_box(mut v, "name", "Name", s.name, "", l, name_typed)
+                entry_box(mut v, "order", "Order. The lowest number wins", s.order, "", l, order_typed)
+                strong(mut v, "who", "Whom to set it on", l.text, 13.0)
+                say(mut v, "tip", "Only people and global groups count.", l.muted, 11.5)
+                picker(mut v, s, "Search groups and people", l)
+            }
+            .ApplyPolicy => {
+                say(mut v, "tip", "Only people and global groups count.", l.muted, 11.5)
+                picker(mut v, s, "Search groups and people", l)
             }
             .CheckAccess => {
                 answers_list(mut v, s, l)
@@ -243,7 +257,8 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 let verb: str = match s.kind {
                     .NewUser => "Create user"
                     .NewGroup => "Create group"
-                    .NewOu => "Create"
+                    .NewOu | .NewPolicy => "Create"
+                    .ApplyPolicy => "Set it on them"
                     .Reset => "Reset password"
                     .Rename => "Rename"
                     .Move => "Move"

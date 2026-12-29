@@ -464,6 +464,24 @@ priv fn Client.password_objects(mut c: Client, p: Place, verb: str, a: Args) nee
             c.call(.Add { dn: "CN=${dir.escape_rdn(name)},$home", attrs }, [])?
             say("Created $name")
         }
+        "set" => {
+            let name = a.word(2, "a policy name")?
+            let mods: Vec<dir.Mod> = []
+            for i in 3..a.words.len() {
+                let eq = a.words[i].find("=") catch { _ => fail failure("Use name=value") }
+                let want = a.words[i][..eq].clone()
+                let known = false
+                for row in PSO {
+                    if row.0 != want { continue }
+                    known = true
+                    mods.push(replace(row.1, setting_value(row, a.words[i][eq + 1..].clone())?))
+                }
+                if !known { fail failure("Unknown setting '$want'") }
+            }
+            if mods.len() == 0 { fail failure("Give at least one name=value") }
+            c.modify("CN=${dir.escape_rdn(name)},$home", mods)?
+            say("Changed $name")
+        }
         "apply" | "unapply" => {
             let who = c.account(p, a.word(3, "a user or group")?, ["sAMAccountName"])?
             let kind: dir.ModKind = if verb == "apply" { .Add } else { .Delete }

@@ -715,6 +715,8 @@ priv fn fill_every_field(mut d: Desk, mut core: dc.Core, chosen: str) -> u64 nee
             .Person => chosen.clone()
             .Date => "2027-06-30"
             .Line => if attr == "initials" { "QZ" } else { "new $attr" }
+            // These have tests of their own.
+            .Count | .Days | .Minutes | .Switch => continue
         }
         if editor == .Person {
             does(mut d, mut core, .PickPerson(attr.clone()))
@@ -1454,6 +1456,292 @@ test "what stands behind an entry is neither mixed up nor left out" {
     let mine = holder("CN=a", CLASS_USER, [entry_for(sec.ALLOW, 0, sec.READ_PROPERTY | sec.LIST_OBJECT, .None, .None, desk)])
     let up = holder("OU=b", CLASS_OU, [entry_for(sec.ALLOW, 0, sec.LIST_OBJECT, .None, .None, desk)])
     for a in answers(.User, [mine, up], t, names) { if a.question == "See its details" { assert a.unsure } }
+}
+
+/// Make a policy with this order, set on the account or group called `who`.
+priv fn new_policy(mut d: Desk, mut core: dc.Core, name: str, order: str, who: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .ShowPolicies)
+    does(mut d, mut core, .NewPolicy)
+    does(mut d, mut core, .Type { which: .Name, text: name.clone() })
+    does(mut d, mut core, .Type { which: .Order, text: order.clone() })
+    if !who.is_empty() { choose_one(mut d, mut core, who) }
+    does(mut d, mut core, .Submit)
+}
+
+priv fn choose_one(mut d: Desk, mut core: dc.Core, who: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .Type { which: .Picker, text: who.clone() })
+    later(mut d, mut core)
+    let found: str = ""
+    for r in d.console.sheet.results { if r.name == who { found = r.dn.clone() } }
+    assert !found.is_empty()
+    does(mut d, mut core, .Choose(found))
+}
+
+/// The policy that the console says counts for somebody, and every reason in one line.
+priv fn counts_for(mut d: Desk, mut core: dc.Core, dn: str) -> (str, str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .OpenDn(dn.clone()))
+    does(mut d, mut core, .Turn(.Account))
+    let .Some(v) = d.console.verdict() else { return ("nothing", "") }
+    (v.title.clone(), std.text.join(v.why, " "))
+}
+
+const ZOE: str = "CN=Zoe Other,CN=Users,DC=corp,DC=example,DC=test"
+const TOM: str = "CN=Tom Okafor,CN=Users,DC=corp,DC=example,DC=test"
+
+test "the policy that counts is the server's, with the reasons" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        let none = counts_for(mut d, mut core, TOM)
+        assert none.0 == "The domain's own" && none.1.contains("No other policy")
+        // One that nobody has changed yet has the domain's rules.
+        new_policy(mut d, mut core, "Strict", "20", "Service desk")
+        expect_quiet(d)
+        assert d.console.open.kind == .Policy && d.console.open.page == .Passwords
+        let texts: Vec<str> = []
+        for f in d.console.open.draft.fields { texts.push(f.now.clone()) }
+        assert texts == ["20", "14", "on", "24", "365", "1", "10", "15", "15"]
+        let one = counts_for(mut d, mut core, TOM)
+        assert one.0 == "Strict" && one.1.contains("set on Service desk, which they are in")
+        assert counts_for(mut d, mut core, ZOE).0 == "The domain's own"
+        // A lower number wins among groups.
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_group(mut d, mut core, "Staff")
+        does(mut d, mut core, .Turn(.Members))
+        add_to_open_group(mut d, mut core, "Service desk")
+        new_policy(mut d, mut core, "Staff rules", "5", "Staff")
+        let two = counts_for(mut d, mut core, TOM)
+        assert two.0 == "Staff rules" && two.1.contains("Strict is set on Service desk, and comes later: order 20 after 5.")
+        // Set on the person it wins whatever its number.
+        new_policy(mut d, mut core, "Personal", "90", "Tom Okafor")
+        let three = counts_for(mut d, mut core, TOM)
+        assert three.0 == "Personal" && three.1.contains("beats what is set on a group")
+        // A number that is taken is refused, with the name that has it.
+        new_policy(mut d, mut core, "Twin", "20", "")
+        assert d.console.has_sheet && d.console.sheet.problem.contains("Strict has the order 20 already")
+        does(mut d, mut core, .Cancel)
+        // The list has them in the order in which they win.
+        let order: Vec<str> = []
+        for i in 0u64..d.console.pols.len() { if d.console.pols.row(i) is .Some(r) { order.push(r.name.clone()) } }
+        assert order == ["Staff rules", "Strict", "Personal", "The domain's own"]
+        // Taken off the person, the next one counts.
+        does(mut d, mut core, .OpenPolicy("CN=Personal,${d.console.policy_folder()}"))
+        does(mut d, mut core, .LeavePolicy(TOM.clone()))
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert counts_for(mut d, mut core, TOM).0 == "Staff rules"
+        // Computers follow the domain.
+        assert !d.console.policies.is_empty()
+    }
+}
+
+test "a policy set on a group that is no longer global says that it does nothing" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_group(mut d, mut core, "Crew")
+        does(mut d, mut core, .Turn(.Members))
+        add_to_open_group(mut d, mut core, "Tom Okafor")
+        new_policy(mut d, mut core, "Idle", "10", "Crew")
+        assert counts_for(mut d, mut core, TOM).0 == "Idle"
+        core.dit.begin()
+        let id = core.dit.resolve("CN=Crew,CN=Users,$DOMAIN")?
+        core.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "groupType", values: [dir.text_bytes("${GROUP_UNIVERSAL | GROUP_SECURITY}")] }], dir.How { is_private: true })?
+        let _ = core.dit.commit()
+        does(mut d, mut core, .Refresh)
+        let v = counts_for(mut d, mut core, TOM)
+        assert v.0 == "The domain's own" && v.1.contains("Idle is set on Crew, which does not count: it is not a global group.")
+        // Nor is such a group offered.
+        does(mut d, mut core, .OpenPolicy("CN=Idle,${d.console.policy_folder()}"))
+        does(mut d, mut core, .ApplyPolicy)
+        does(mut d, mut core, .Type { which: .Picker, text: "Crew" })
+        later(mut d, mut core)
+        assert d.console.sheet.results.is_empty()
+    }
+}
+
+test "rules are typed in days and minutes, and count at once" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        new_policy(mut d, mut core, "Strict", "10", "Service desk")
+        let at = "CN=Strict,${d.console.policy_folder()}"
+        does(mut d, mut core, .Field { attr: "msDS-MinimumPasswordLength", text: "30" })
+        does(mut d, mut core, .Field { attr: "msDS-MaximumPasswordAge", text: "90" })
+        does(mut d, mut core, .Field { attr: "msDS-LockoutDuration", text: "" })
+        does(mut d, mut core, .Field { attr: "msDS-PasswordComplexityEnabled", text: "off" })
+        does(mut d, mut core, .Save)
+        expect_quiet(d)
+        assert !d.console.dirty()
+        assert d.console.open.entry.text("msDS-MaximumPasswordAge") == "-77760000000000"
+        assert d.console.open.entry.text("msDS-LockoutDuration") == "${std.i64.MIN}"
+        assert d.console.open.entry.text("msDS-PasswordComplexityEnabled") == "FALSE"
+        // Where a new password is typed for Tom, the rules are the ones that count for Tom.
+        does(mut d, mut core, .OpenDn(TOM.clone()))
+        does(mut d, mut core, .ResetPassword)
+        assert d.console.rules_here().contains("Strict") && d.console.rules_here().contains("30 characters")
+        does(mut d, mut core, .SecretType { which: .New, text: "Ironbark-Ridge-Lamp-5" })
+        does(mut d, mut core, .SecretType { which: .Again, text: "Ironbark-Ridge-Lamp-5" })
+        does(mut d, mut core, .Submit)
+        assert d.console.sheet.problem.contains("too short")
+        does(mut d, mut core, .Cancel)
+        // What makes no sense is not sent.
+        does(mut d, mut core, .OpenPolicy(at.clone()))
+        for bad in [("msDS-MaximumPasswordAge", "soon", "whole number"), ("msDS-MaximumPasswordAge", "0", "whole number"), ("msDS-MaximumPasswordAge", "-5", "whole number"),
+            ("msDS-MinimumPasswordAge", "90", "before it runs out"), ("msDS-MinimumPasswordLength", "256", "255"), ("msDS-MinimumPasswordLength", "", "whole number"),
+            ("msDS-LockoutDuration", "5", "at least as long"), ("msDS-LockoutObservationWindow", "", "how many minutes"), (ORDER, "0", "starts at 1")] {
+            does(mut d, mut core, .Field { attr: bad.0.clone(), text: bad.1.clone() })
+            does(mut d, mut core, .Save)
+            let .Some(n) = d.console.notice else { assert false; return }
+            if !n.text.contains(bad.2) { dbg("${bad.0}=${bad.1}: ${n.text}") }
+            assert n.bad && n.text.contains(bad.2)
+            does(mut d, mut core, .Discard)
+        }
+        for huge in ["20000000", "100000"] {
+            does(mut d, mut core, .Field { attr: "msDS-MaximumPasswordAge", text: huge.clone() })
+            does(mut d, mut core, .Save)
+            if d.console.notice is .Some(n) { assert n.bad && n.text.contains("99999") }
+            does(mut d, mut core, .Discard)
+        }
+        // What another program stored finer than the form shows does not stand in the way.
+        core.dit.begin()
+        let id = core.dit.resolve(at)?
+        core.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "msDS-LockoutObservationWindow", values: [dir.text_bytes("-300000000")] },
+            dir.Mod { kind: .Replace, attr: "msDS-LockoutDuration", values: [dir.text_bytes("-900000000")] }], dir.How { is_private: true })?
+        let _ = core.dit.commit()
+        does(mut d, mut core, .Refresh)
+        does(mut d, mut core, .Field { attr: "msDS-MinimumPasswordLength", text: "22" })
+        does(mut d, mut core, .Save)
+        expect_quiet(d)
+        assert d.console.open.entry.int("msDS-MinimumPasswordLength") == 22 && d.console.open.entry.text("msDS-LockoutObservationWindow") == "-300000000"
+        assert span_text(-36 * 36_000_000_000, DAY) == "1.50" && span_text(0, DAY) == "" && span_text(std.i64.MIN, MINUTE) == ""
+    }
+}
+
+test "the domain's rules are changed without touching what else is in them" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = helpdesk(mut core)
+        does(mut one, mut core, .OpenPolicy(DOMAIN))
+        assert one.console.open.page == .Passwords
+        let two = admin_desk(mut core)
+        does(mut two, mut core, .OpenPolicy(DOMAIN))
+        does(mut one, mut core, .Field { attr: "maxPwdAge", text: "" })
+        does(mut one, mut core, .Field { attr: "pwdProperties", text: "off" })
+        does(mut one, mut core, .Save)
+        expect_quiet(one)
+        assert core.dit.domain_policy().max_age == 0 && !core.dit.domain_policy().complex
+        // Somebody who had the old numbers on screen is told, and overwrites nothing.
+        does(mut two, mut core, .Field { attr: "maxPwdAge", text: "30" })
+        does(mut two, mut core, .Save)
+        assert !two.console.open.clash.is_empty() && core.dit.domain_policy().max_age == 0
+        does(mut two, mut core, .Discard)
+        does(mut two, mut core, .NewUser)
+        assert two.console.rules_here().contains("At least 14 characters.") && two.console.rules_here().contains("policy of their own")
+        does(mut two, mut core, .Cancel)
+        does(mut two, mut core, .OpenPolicy(DOMAIN))
+        assert !two.console.can().delete
+        let raw = Field { page: .Passwords, attr: "pwdProperties", label: "x", editor: .Switch, raw: "16", now: "on" }
+        assert rule_value(raw) == .Some("17")
+    }
+}
+
+test "an account with few rights sees the domain's policy, and is told what it cannot see" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        new_policy(mut d, mut core, "Strict", "10", "Service desk")
+        let tom = open_desk(mut core, "tom.okafor@corp.example.test", OTHER_PW)
+        does(mut tom, mut core, .ShowPolicies)
+        assert !tom.console.policies_seen && tom.console.policies.len() == 1 && tom.console.pols.len() == 1
+        let v = counts_for(mut tom, mut core, ZOE)
+        assert v.0 == "Not known" || v.0 == "The domain's own"
+        let mine = counts_for(mut tom, mut core, TOM)
+        // Never the domain's as if that were certain.
+        assert mine.0 == "Not known" || mine.0 == "Strict"
+        does(mut tom, mut core, .OpenPolicy(DOMAIN))
+        for f in tom.console.open.draft.fields { assert !f.writable }
+    }
+}
+
+test "two policies never share an order, and rules that go together are saved together" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = helpdesk(mut core)
+        new_policy(mut one, mut core, "Strict", "10", "Service desk")
+        new_policy(mut one, mut core, "Loose", "20", "")
+        does(mut one, mut core, .Field { attr: ORDER.clone(), text: "10" })
+        does(mut one, mut core, .Save)
+        if one.console.notice is .Some(n) { assert n.bad && n.text.contains("Strict has the order 10 already") }
+        does(mut one, mut core, .Discard)
+        // A shorter age here and a longer wait there would each be fine without the other.
+        let two = admin_desk(mut core)
+        does(mut two, mut core, .OpenPolicy("CN=Loose,${two.console.policy_folder()}"))
+        does(mut one, mut core, .Field { attr: "msDS-MaximumPasswordAge", text: "30" })
+        does(mut one, mut core, .Save)
+        expect_quiet(one)
+        does(mut two, mut core, .Field { attr: "msDS-MinimumPasswordAge", text: "60" })
+        does(mut two, mut core, .Save)
+        assert !two.console.open.clash.is_empty()
+        assert two.console.open.entry.text("msDS-MinimumPasswordAge") == "${-DAY}"
+        does(mut two, mut core, .Discard)
+        // A new name keeps the list on screen, and the renamed policy open.
+        does(mut two, mut core, .ShowPolicies)
+        does(mut two, mut core, .OpenPolicy("CN=Loose,${two.console.policy_folder()}"))
+        does(mut two, mut core, .Rename)
+        does(mut two, mut core, .Type { which: .Name, text: "Relaxed" })
+        does(mut two, mut core, .Submit)
+        expect_quiet(two)
+        assert two.console.place == .Policies && two.console.open.dn.starts_with("CN=Relaxed,") && two.console.open.kind == .Policy
+        // The keyboard stays on its row when the list is read again.
+        does(mut two, mut core, .Cursor(1))
+        let at = two.console.pols.cursor
+        assert at > 0
+        does(mut two, mut core, .Refresh)
+        assert two.console.pols.cursor == at && two.console.policies_seen
+    }
+}
+
+test "the form that resets a password says whose rules count, or that it cannot tell" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        new_policy(mut d, mut core, "Strict", "10", "Service desk")
+        // From the list, without opening anybody first.
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        does(mut d, mut core, .CloseObject)
+        for who in [("Tom Okafor", "The policy Strict counts here"), ("Zoe Other", "The domain's rules count here")] {
+            for i in 0u64..d.console.list.len() { if d.console.list.row(i) is .Some(r) { if r.name == who.0 { does(mut d, mut core, .Mark(i)) } } }
+            does(mut d, mut core, .ResetPassword)
+            assert d.console.has_sheet && d.console.rules_here().starts_with(who.1)
+            does(mut d, mut core, .Cancel)
+            does(mut d, mut core, .Unmark)
+        }
+        let tom = open_desk(mut core, "tom.okafor@corp.example.test", OTHER_PW)
+        does(mut tom, mut core, .OpenDn(ZOE.clone()))
+        does(mut tom, mut core, .ResetPassword)
+        assert tom.console.rules_here().contains("may not see")
+        // The built-in administrator is an exception to locking.
+        assert counts_for(mut d, mut core, "CN=Administrator,CN=Users,$DOMAIN").1.contains("never locked out")
+    }
+}
+
+test "a policy is deleted with a word about whom it covered" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        new_policy(mut d, mut core, "Strict", "10", "Service desk")
+        assert !d.console.can().move_them && d.console.can().delete
+        does(mut d, mut core, .Move)
+        assert !d.console.has_sheet
+        does(mut d, mut core, .Delete)
+        assert d.console.confirm.lines.any({ x => x.contains("follows the next one") })
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert d.console.place == .Policies && d.console.pols.len() == 1
+        assert counts_for(mut d, mut core, TOM).0 == "The domain's own"
+    }
 }
 
 test "the identifiers in the console are the schema's" {

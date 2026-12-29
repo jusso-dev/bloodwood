@@ -23,7 +23,8 @@ Administer a running server:
   computer  list | add NAME | delete NAME
   ou        list | add NAME [--in DN] | delete DN
   policy    show | set name=value...
-  pso       list | add NAME [--precedence N] [--min-length N]... | apply NAME WHO | unapply NAME WHO | delete NAME
+  pso       list | add NAME [--precedence N] [--min-length N]... | set NAME name=value...
+            apply NAME WHO | unapply NAME WHO | delete NAME
   dns       zones | list [ZONE] | add-zone ZONE | add ZONE NAME TYPE DATA | remove ZONE NAME TYPE DATA
             forward DOMAIN ADDRESS[:PORT]... | unforward DOMAIN
   site      list | add NAME

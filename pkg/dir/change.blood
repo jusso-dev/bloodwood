@@ -547,14 +547,10 @@ priv fn Dit.check_special(d: Dit, o: Obj) fails { Fault } {
     }
     if (o.int(A_MSDS_BEHAVIOR_VERSION) ?? 7) != 7 { fail fault(UNWILLING, 0x2163, "This server works at functional level 7 only, which is Windows Server 2016") }
     if o.id == d.heads.domain {
-        let length = o.int(A_MIN_PWD_LENGTH) ?? 0
-        let history = o.int(A_PWD_HISTORY_LENGTH) ?? 0
-        if length < 0 || length > 255 || history < 0 || history > 1024 { fail fault(CONSTRAINT, 0x57, "The password policy is out of range") }
-        let window = age(o, A_LOCK_OUT_OBSERVATION_WINDOW)
-        let lasts = age(o, A_LOCKOUT_DURATION)
-        if lasts != 0 && lasts < window { fail fault(CONSTRAINT, 0x57, "The lockout duration cannot be shorter than its observation window") }
+        d.check_rules(o, false)?
     }
     if d.is_a(o, "msDS-PasswordSettings") {
+        d.check_rules(o, true)?
         for v in o.values(A_MSDS_PSO_APPLIES_TO) {
             let .Some(t) = d.get(value_id(v)) else { continue }
             let global = (t.int(A_GROUP_TYPE) ?? 0) & GROUP_GLOBAL != 0 && is_security_group(t)

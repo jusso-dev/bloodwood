@@ -24,7 +24,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 |---|---|
 | Server Manager, "Promote this server" | `bloodwood init`, or `bloodwood join` for another server |
 | Active Directory Users and Computers | [The console](../console.md), or `bloodwood user`, `group`, `computer`, `ou` |
-| Active Directory Administrative Center, password settings | `bloodwood pso` |
+| Active Directory Administrative Center, password settings | The console's [Password policies](passwords.md#in-the-console), or `bloodwood pso` |
 | Active Directory Sites and Services | `bloodwood site`, `subnet` and `repl` |
 | Active Directory Domains and Trusts | `bloodwood trust` |
 | Group Policy Management | `bloodwood gpo` for links. Microsoft's console or `samba-tool gpo` for what is in a policy |

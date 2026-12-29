@@ -35,7 +35,10 @@ pub enum Purpose {
     Deleted { gen: u64 }
     Children { gen: u64 }
     Features
-    Policy
+    /// The password policies.
+    Policies { gen: u64 }
+    /// Which policy counts for somebody whose password is being reset.
+    ResetRules { gen: u64 }
     /// The permissions of the open object (`at` 0) and of the folders above it.
     Access { gen: u64, at: u64 }
     AccessNames { gen: u64 }

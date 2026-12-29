@@ -28,9 +28,8 @@ priv fn Console.take(mut c: Console, d: Done) {
                 for f in e.texts("msDS-EnabledFeature") { if std.text.lower(f).contains("recycle bin") { c.recycle_bin = true } }
             }
         }
-        .Policy => {
-            for e in d.entries { c.rules = password_rules(e.int("minPwdLength"), e.int("pwdProperties")) }
-        }
+        .Policies { gen } => if gen == c.policies_gen { c.policies_came(d) }
+        .ResetRules { gen } => if gen == c.rules_gen { c.rules_came(d) }
         .Access { gen, at } => if gen == c.access_gen { c.access_came(d, at) }
         .AccessNames { gen } => if gen == c.access_gen { c.names_came(d) }
         .Token { gen } => if gen == c.token_gen { c.token_came(d) }
@@ -78,6 +77,8 @@ priv fn Console.arrived(mut c: Console, d: Done) {
         c.list.clear()
         c.found.clear()
         c.bin.clear()
+        c.pols.clear()
+        c.policies.clear()
         c.close_object()
         c.drop_sheet()
         c.close_question()
@@ -89,7 +90,6 @@ priv fn Console.arrived(mut c: Console, d: Done) {
     }
     // Asked again of whichever server answered.
     c.recycle_bin = false
-    c.rules = ""
     c.who = e.text("msDS-PrincipalName")
     if c.who.is_empty() { c.who = c.user.clone() }
     c.domain_dn = domain.clone()
@@ -107,22 +107,13 @@ priv fn Console.arrived(mut c: Console, d: Done) {
     c.link.search(.Features, Search {
         base: "CN=Partitions,${c.config_dn}", scope: BASE, filter: everything(), attrs: ["msDS-EnabledFeature"],
     })
-    c.link.search(.Policy, Search { base: domain.clone(), scope: BASE, filter: everything(), attrs: ["minPwdLength", "pwdProperties"] })
+    c.load_policies()
     if c.folder.is_empty() {
         c.folder = domain.clone()
         let _ = c.opened.insert(std.text.lower(domain))
     }
     c.load_tree()
     if again { c.refresh() } else { c.load_folder(false) }
-}
-
-/// The domain's rules for passwords, said once where passwords are typed. A policy of its own for
-/// some accounts can ask for more.
-pub fn password_rules(length: i64, properties: i64) -> str {
-    let out = "The domain asks for at least $length ${if length == 1 { "character" } else { "characters" }}"
-    if properties & 1 != 0 { out.push(", from three of: capitals, small letters, digits and symbols, without the person's names") }
-    out.push(". Some accounts have stricter rules.")
-    out
 }
 
 priv fn Console.grew(mut c: Console, d: Done) {
@@ -189,10 +180,10 @@ priv fn Console.opened_object(mut c: Console, d: Done) {
             c.open.gone = false
             c.open.saving = false
             c.open.clash = clash.clone()
-            if !pages_for(c.open.kind).contains(c.open.page) { c.open.page = .General }
+            if !pages_for(c.open.kind).contains(c.open.page) { c.open.page = pages_for(c.open.kind)[0] }
             c.open.groups_loaded = false
             c.open.members_loaded = false
-            reload_groups = c.open.page == .MemberOf
+            reload_groups = c.open.page == .MemberOf || (c.open.page == .Account && c.open.kind == .User)
             reload_members = c.open.page == .Members
         } else {
             if c.open.loaded && c.open.draft.dirty() {
@@ -382,6 +373,8 @@ priv fn Console.finish(mut c: Console) {
     }
     c.drop_new_password()
     if job.after == .Saved {
+        // Other pages quote these rules, and a refusal means that they are out of date.
+        if c.has_open && (c.open.kind == .Policy || c.open.kind == .Domain) { c.load_policies() }
         if c.has_open {
             c.open.saving = false
             if bad {
@@ -408,6 +401,12 @@ priv fn Console.finish(mut c: Console) {
     if job.after == .Restored {
         c.load_bin()
         c.load_folder(true)
+        return
+    }
+    if (job.after == .Created || (!job.show.is_empty() && !bad)) && c.place == .Policies {
+        c.close_object()
+        c.load_policies()
+        c.open_policy(job.show)
         return
     }
     if job.after == .Created || (!job.show.is_empty() && !bad) {

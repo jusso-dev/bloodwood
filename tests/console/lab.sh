@@ -123,6 +123,14 @@ group "Finance share editors" local "Change files on the finance share" "Finance
 group "Service desk" global "Resets passwords and unlocks accounts" asha.menon tom.okafor
 $bin group add-member "Domain Admins" morgan.reid > /dev/null
 
+# Stricter passwords for some. The domain's own count for everybody else.
+$bin pso add "Administrators" --precedence 10 --min-length 20 --max-age none --lockout-threshold 5 > /dev/null
+$bin pso apply "Administrators" "People team" > /dev/null
+$bin pso add "Finance" --precedence 20 --min-length 16 --max-age 180 > /dev/null
+$bin pso apply "Finance" "Finance" > /dev/null
+$bin pso add "Service desk" --precedence 30 --min-length 16 --max-age 90 > /dev/null
+$bin pso apply "Service desk" "Service desk" > /dev/null
+
 # Groups and the rest go to their own folders.
 ldapi="ldapi://$(python3 -I -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$home/ldapi")"
 OL=${OPENLDAP_BIN:-/opt/homebrew/opt/openldap/bin}; [ -d "$OL" ] || OL=/usr/bin

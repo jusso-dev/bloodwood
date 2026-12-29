@@ -13,6 +13,7 @@ pub struct Row {
     pub uac: i64 = 0
     pub advanced: bool = false
     pub sid: str = ""
+    pub group_type: i64 = 0
     /// For a deleted object: where it was, and what its name was.
     pub was_in: str = ""
     pub was_rdn: str = ""
@@ -61,6 +62,7 @@ pub fn row_of(e: Entry) -> Row {
         status: e.status()
         uac: e.int("userAccountControl")
         advanced: e.advanced()
+        group_type: e.int("groupType")
         sid: if e.has("objectSid") { sid_text(e.values("objectSid")[0]) } else { "" }
     }
 }
@@ -174,7 +176,8 @@ priv fn rank(k: Kind) -> u64 {
         .User => 4
         .Computer => 5
         .Contact => 6
-        .Other => 7
+        .Policy => 7
+        .Other => 8
     }
 }
 

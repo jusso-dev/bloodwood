@@ -4,8 +4,8 @@ namespace admin
 /// Messages that would take the open object off the screen, and with it what was typed.
 priv fn leaves(m: Msg) -> bool {
     match m {
-        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .SignOut | .CloseWindow => true
-        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess => true
+        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .OpenPolicy(_) | .SignOut | .CloseWindow => true
+        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy => true
         _ => false
     }
 }
@@ -65,6 +65,11 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
             c.place = .Bin
             c.load_bin()
         }
+        .ShowPolicies => c.show_policies()
+        .OpenPolicy(dn) => c.open_policy(dn)
+        .NewPolicy => c.new_policy()
+        .ApplyPolicy => c.ask_apply_policy()
+        .LeavePolicy(dn) => c.leave_policy(dn)
         .Search => c.run_search()
         .ClearSearch => {
             c.query = ""
@@ -192,6 +197,10 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .EditAttribute(name) => .EditAttribute(name.clone())
         .HandOver => .HandOver
         .CheckAccess => .CheckAccess
+        .ShowPolicies => .ShowPolicies
+        .OpenPolicy(dn) => .OpenPolicy(dn.clone())
+        .NewPolicy => .NewPolicy
+        .ApplyPolicy => .ApplyPolicy
         _ => .Dismiss
     }
 }
@@ -217,6 +226,10 @@ priv fn Console.type_in(mut c: Console, which: Box1, text: str) {
                 c.found.quick = typed(text)
                 c.found.arrange()
                 c.found.top = 0
+            } else if c.place == .Policies {
+                c.pols.quick = typed(text)
+                c.pols.arrange()
+                c.pols.top = 0
             } else {
                 c.bin.quick = typed(text)
                 c.bin.arrange()
@@ -256,6 +269,7 @@ priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
                 c.sheet.name_typed = true
                 if c.sheet.kind == .NewGroup && !c.sheet.account_typed { c.sheet.account = c.sheet.name.clone() }
             }
+            .Order => c.sheet.order = typed(text)
             .First => c.sheet.first = typed(text)
             .Last => c.sheet.last = typed(text)
             .Account => {
@@ -312,7 +326,7 @@ pub fn Console.open_folder(mut c: Console, dn: str) {
 
 priv fn Console.sort_by(mut c: Console, col: Column) {
     let place = c.place
-    let l = if place == .Folder { c.list.sort } else if place == .Search { c.found.sort } else { c.bin.sort }
+    let l = if place == .Folder { c.list.sort } else if place == .Search { c.found.sort } else if place == .Policies { c.pols.sort } else { c.bin.sort }
     let same = l == col
     if place == .Folder {
         c.list.ascending = if same { !c.list.ascending } else { true }
@@ -322,6 +336,10 @@ priv fn Console.sort_by(mut c: Console, col: Column) {
         c.found.ascending = if same { !c.found.ascending } else { true }
         c.found.sort = col
         c.found.arrange()
+    } else if place == .Policies {
+        c.pols.ascending = if same { !c.pols.ascending } else { true }
+        c.pols.sort = col
+        c.pols.arrange()
     } else {
         c.bin.ascending = if same { !c.bin.ascending } else { true }
         c.bin.sort = col
@@ -346,6 +364,7 @@ priv fn Console.show_only(mut c: Console, only: Only) {
             c.bin.arrange()
             c.bin.top = 0
         }
+        .Policies => {}
     }
 }
 
@@ -355,6 +374,7 @@ priv fn Console.step_cursor(mut c: Console, by: i64) {
         .Folder => c.list.go(c.list.cursor.to_i64() + by, h)
         .Search => c.found.go(c.found.cursor.to_i64() + by, h)
         .Bin => c.bin.go(c.bin.cursor.to_i64() + by, h)
+        .Policies => c.pols.go(c.pols.cursor.to_i64() + by, h)
     }
 }
 
@@ -364,6 +384,7 @@ priv fn Console.wheel(mut c: Console, rows: i64) {
         .Folder => c.list.scroll(rows, h)
         .Search => c.found.scroll(rows, h)
         .Bin => c.bin.scroll(rows, h)
+        .Policies => c.pols.scroll(rows, h)
     }
 }
 
@@ -372,6 +393,7 @@ priv fn Console.marking(mut c: Console, at: u64, range: bool) {
         .Folder => if range { c.list.mark_to(at) } else { c.list.mark(at) }
         .Search => if range { c.found.mark_to(at) } else { c.found.mark(at) }
         .Bin => if range { c.bin.mark_to(at) } else { c.bin.mark(at) }
+        .Policies => if range { c.pols.mark_to(at) } else { c.pols.mark(at) }
     }
 }
 
@@ -380,6 +402,7 @@ priv fn Console.mark_all(mut c: Console) {
         .Folder => c.list.mark_all()
         .Search => c.found.mark_all()
         .Bin => c.bin.mark_all()
+        .Policies => c.pols.mark_all()
     }
 }
 
@@ -387,6 +410,7 @@ pub fn Console.unmark(mut c: Console) {
     c.list.marked = Set.new()
     c.found.marked = Set.new()
     c.bin.marked = Set.new()
+    c.pols.marked = Set.new()
 }
 
 /// A click on a row, or Enter: folders open in the list, everything else opens at the side.
@@ -400,6 +424,11 @@ priv fn Console.open_at(mut c: Console, at: u64) {
         .Bin => {
             c.bin.go(at.to_i64(), h)
             // A deleted object has nothing to edit.
+            return
+        }
+        .Policies => {
+            c.pols.go(at.to_i64(), h)
+            c.open_policy(r.dn)
             return
         }
     }
@@ -429,7 +458,7 @@ priv fn Console.turn(mut c: Console, page: Page) {
     if c.has_open {
         if !c.open.loaded || !pages_for(c.open.kind).contains(page) { return }
         c.open.page = page
-        want_groups = page == .MemberOf && !c.open.groups_loaded
+        want_groups = (page == .MemberOf || (page == .Account && c.open.kind == .User)) && !c.open.groups_loaded
         want_members = page == .Members && !c.open.members_loaded
         if page == .Access && !(c.access.loaded && same_dn(c.access.dn, c.open.dn)) { c.load_access() }
     }
@@ -503,6 +532,7 @@ pub fn Console.save(mut c: Console) {
         if !c.open.draft.dirty() { return }
         name = c.open.entry.name()
         if c.open.draft.problem() is .Some(p) { problem = p }
+        else if c.order_taken() is .Some(p) { problem = p }
         else { step = .Some(Step { what: "save ${shown(name)}", op: .Modify { dn: c.open.dn.clone(), mods: c.open.draft.mods() } }) }
     }
     if !problem.is_empty() {

@@ -12,14 +12,22 @@ pub enum Editor {
     Date
     /// Held in the directory as the name of another object.
     Person
+    /// A whole number.
+    Count
+    /// Ages, which the directory keeps in another form (`passwords.blood`).
+    Days
+    Minutes
+    /// `on` or `off`.
+    Switch
 }
 
 @derive(Copy, Eq, Show)
-pub enum Page { General, Account, Organisation, MemberOf, Members, Access, Attributes }
+pub enum Page { General, Passwords, Account, Organisation, MemberOf, Members, Access, Attributes }
 
 pub fn Page.label(p: Page) -> str {
     match p {
         .General => "General"
+        .Passwords => "Passwords"
         .Account => "Account"
         .Organisation => "Organisation"
         .MemberOf => "Member of"
@@ -36,7 +44,7 @@ pub struct Field {
     pub editor: Editor = .Line
     /// What the directory holds, as last read.
     pub was: str = ""
-    /// For a date: the value itself, which says more than the day.
+    /// The value itself, where the form shows it in another way.
     pub raw: str = ""
     /// What the form shows.
     pub now: str = ""
@@ -86,7 +94,7 @@ pub fn Draft.problem(d: Draft) -> Option<str> {
             return .Some("${f.label} takes a date like 2027-03-31, or nothing for never.")
         }
     }
-    .None
+    d.rules_problem()
 }
 
 priv fn replace(attr: str, value: str) -> dir.Mod {
@@ -107,6 +115,11 @@ pub fn Draft.mods(d: Draft) -> Vec<dir.Mod> {
             // The count of time has one value for "never" and another for "not set", so it is replaced.
             // What was read is removed, so that a date set meanwhile is not overwritten.
             .Date => if date_to_filetime(f.now) is .Some(t) { swap(mut mods, f.attr, f.raw, "$t") }
+            .Count | .Days | .Minutes | .Switch => if rule_value(f) is .Some(t) {
+                swap(mut mods, f.attr, f.raw, t)
+                // Somebody else may have changed the rule that this one was checked against.
+                for k in kept_with(d, f.attr) { if !mods.any({ m => m.attr == k.0 }) { swap(mut mods, k.0, k.1, k.1) } }
+            }
             _ => swap(mut mods, f.attr, f.was, typed(f.now))
         }
     }
@@ -210,6 +223,12 @@ priv fn layout(kind: Kind) -> Vec<(Page, str, str, Editor)> {
             spec(.General, "postalCode", "Postcode"),
             person(.General, "managedBy", "Managed by"),
         ]
+        .Domain => {
+            let out = [spec(.General, "description", "Description")].to_vec()
+            out.append_move(rule_fields(true))
+            out
+        }
+        .Policy => rule_fields(false)
         _ => [spec(.General, "description", "Description")]
     }
 }
@@ -240,6 +259,8 @@ pub fn pages_for(kind: Kind) -> Vec<Page> {
         .Computer => [.General, .Account, .Organisation, .MemberOf, .Access, .Attributes]
         .Group => [.General, .Members, .MemberOf, .Access, .Attributes]
         .Contact => [.General, .Organisation, .MemberOf, .Access, .Attributes]
+        .Domain => [.General, .Passwords, .Access, .Attributes]
+        .Policy => [.Passwords, .Access, .Attributes]
         _ => [.General, .Access, .Attributes]
     }
 }
@@ -253,7 +274,11 @@ pub fn form_for(e: Entry) -> Draft {
     let fields: Vec<Field> = []
     for s in layout(kind) {
         let was = e.text(s.1)
-        if s.3 == .Date { was = filetime_to_date(e.int(s.1)) }
+        match s.3 {
+            .Date => was = filetime_to_date(e.int(s.1))
+            .Count | .Days | .Minutes | .Switch => was = rule_text(e, s.1, s.3)
+            _ => {}
+        }
         fields.push(Field { page: s.0, attr: s.1.clone(), label: s.2.clone(), editor: s.3, was: was.clone(), raw: e.text(s.1), now: was, writable: allowed.contains(std.text.lower(s.1)) })
     }
     let uac = e.int("userAccountControl")

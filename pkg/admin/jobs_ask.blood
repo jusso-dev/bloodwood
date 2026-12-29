@@ -46,6 +46,7 @@ pub fn Console.can(c: Console) -> Can {
         }
         if r.kind == .User || r.kind == .Group || r.kind == .Computer || r.kind == .Contact { can.group = true }
         if r.kind == .Domain { can.delete = false }
+        if r.kind == .Domain || r.kind == .Policy { can.move_them = false }
     }
     can
 }
@@ -65,6 +66,7 @@ priv fn kinds(rows: Vec<Row>) -> str {
         .Computer => "computers"
         .Contact => "contacts"
         .Ou => "organisational units"
+        .Policy => "password policies"
         _ => "objects"
     }
 }
@@ -129,8 +131,10 @@ pub fn Console.ask_password(mut c: Console) {
     let s = Sheet.new(.Reset, "Reset password")
     s.unlock = t[0].status == .Locked
     s.must_change = t[0].kind == .User
+    let who = t[0].dn.clone()
     s.targets = move t
     c.show_sheet(move s)
+    c.ask_rules(who)
 }
 
 pub fn Console.unlock_now(mut c: Console) {
@@ -170,6 +174,7 @@ pub fn Console.ask_delete(mut c: Console) {
         steps.push(delete(r.dn, r.name, false))
     }
     let lines = named(rows)
+    if rows.any({ r => r.kind == .Policy }) { lines.push("Whoever a policy is set on follows the next one that reaches them, or else the domain's.") }
     lines.push(if c.recycle_bin { "They can be restored from the recycle bin." } else { "The recycle bin is off, so a restored object comes back without its groups or most of its details." })
     c.question(Confirm { title: "Delete ${several(rows, kinds(rows))}?", lines, verb: if rows.len() == 1 { "Delete" } else { "Delete ${several(rows, kinds(rows))}" }, steps, done_text: "Deleted ${several(rows, "objects")}", after: if folders > 0 { .ReloadTree } else { .Reload }, counting: folders > 0, folders })
     // A folder takes what is inside it, so say how much that is before asking.
@@ -190,7 +195,7 @@ pub fn Console.ask_rename(mut c: Console) {
 
 pub fn Console.ask_move(mut c: Console) {
     let t = c.targets()
-    if t.is_empty() || c.place == .Bin { return }
+    if t.is_empty() || c.place == .Bin || t.any({ r => r.kind == .Policy || r.kind == .Domain }) { return }
     let s = Sheet.new(.Move, "Move ${several(t, "objects")}")
     s.targets = move t
     c.show_sheet(move s)
@@ -376,6 +381,8 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .Move => if s.parent.is_empty() { "Choose where to move to." } else { "" }
         .AddMembers | .AddToGroup => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .PickPerson | .CheckAccess => ""
+        .NewPolicy => if s.name.trim().is_empty() { "Type the policy's name." } else { "" }
+        .ApplyPolicy => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .Delegate => if s.chosen.is_empty() { "Choose who gets it." } else if s.jobs.is_empty() { "Tick at least one job." } else { "" }
         .EditAttribute => if kept(s.values) == s.held { "Nothing is different." } else { "" }
     }
@@ -465,6 +472,23 @@ pub fn Console.submit(mut c: Console) {
                     done = "Added ${several(c.sheet.targets, "objects")} to ${several(c.sheet.chosen, "groups")}"
                 }
                 .PickPerson | .CheckAccess => ok = false
+                .NewPolicy => match c.new_policy_step() {
+                    .Ok(step) => {
+                        steps.push(step.clone())
+                        done = "Created the policy ${shown(name)}. It has the domain's rules until you change them"
+                        after = .Created
+                        show = child_dn("CN", name, c.policy_folder())
+                    }
+                    .Err(why) => {
+                        c.sheet.problem = why.clone()
+                        ok = false
+                    }
+                }
+                .ApplyPolicy => {
+                    let p = c.sheet.targets[0].clone()
+                    for r in c.sheet.chosen { steps.push(apply_policy(p.dn, p.name, r.dn, r.name)) }
+                    done = "Set ${shown(p.name)} on ${several(c.sheet.chosen, "accounts and groups")}"
+                }
                 .Delegate => {
                     match c.hand_over_step() {
                         .Ok(step) => {
@@ -498,7 +522,8 @@ pub fn Console.submit(mut c: Console) {
 pub fn holds_typing(s: Sheet) -> bool {
     match s.kind {
         .NewUser | .NewGroup | .NewOu => !s.name.is_empty() || !s.first.is_empty() || !s.last.is_empty() || !s.description.is_empty()
-        .AddMembers | .AddToGroup => !s.chosen.is_empty()
+        .AddMembers | .AddToGroup | .ApplyPolicy => !s.chosen.is_empty()
+        .NewPolicy => !s.name.is_empty() || !s.chosen.is_empty()
         .Delegate => !s.chosen.is_empty() || !s.jobs.is_empty()
         _ => false
     }

@@ -13,7 +13,7 @@ pub enum Phase {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Where { Folder, Search, Bin }
+pub enum Where { Folder, Search, Bin, Policies }
 
 pub struct Server {
     /// The server's name, which its certificate must carry.
@@ -67,7 +67,7 @@ pub struct Membership {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess }
+pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy }
 
 /// A form at the side of the window. One of these is open at a time.
 pub struct Sheet {
@@ -91,6 +91,8 @@ pub struct Sheet {
     pub security: bool = true
     /// Where a new object goes, or where to move to.
     pub parent: str = ""
+    /// The order of a new password policy.
+    pub order: str = ""
     pub query: str = ""
     pub results: Vec<Row> = []
     pub searching: bool = false
@@ -108,6 +110,8 @@ pub struct Sheet {
     /// Whether the server said which groups the chosen account is in.
     pub groups_read: bool = false
     pub waiting: u64 = 0
+    /// The password policy that counts for whoever gets a new password: empty for the domain's own.
+    pub policy: Option<str> = .None
     pub problem: str = ""
     pub busy: bool = false
 }
@@ -177,8 +181,10 @@ pub struct Console {
     pub asserts: bool = false
     /// What was being sent when the connection went.
     pub lost_while: str = ""
-    /// What the domain asks of a new password, in words.
-    pub rules: str = ""
+    /// The password policies in the order in which they win. The domain's own is the last.
+    pub policies: Vec<Rules> = []
+    /// This account may see the fine-grained ones, or see that there are none.
+    pub policies_seen: bool = false
     /// Filters the list of all attributes.
     pub attr_filter: str = ""
 
@@ -192,6 +198,7 @@ pub struct Console {
     pub asked: str = ""
     pub found: Listing
     pub bin: Listing
+    pub pols: Listing
     pub has_open: bool = false
     pub open: Inspector = .{}
     pub access: Access
@@ -225,6 +232,11 @@ pub struct Console {
     priv picker_gen: u64 = 0
     priv bin_gen: u64 = 0
     priv access_gen: u64 = 0
+    priv policies_gen: u64 = 0
+    priv policies_waiting: u64 = 0
+    priv policies_seen_next: bool = false
+    priv rules_gen: u64 = 0
+    priv policies_next: Vec<Rules> = []
     priv token_gen: u64 = 0
     priv count_gen: u64 = 0
     priv next_job: u64 = 0
@@ -238,7 +250,9 @@ pub struct Console {
 }
 
 pub fn Console.new() -> Console {
-    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing.new(), access: Access.new() }
+    let pols = Listing.new()
+    pols.sort = .Account
+    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing.new(), pols, access: Access.new() }
 }
 
 pub fn Console.found_capped(c: Console) -> bool { c.found_capped }
@@ -261,6 +275,7 @@ pub fn Console.shown(c: Console) -> view Listing from { c } {
         .Folder => c.list
         .Search => c.found
         .Bin => c.bin
+        .Policies => c.pols
     }
 }
 

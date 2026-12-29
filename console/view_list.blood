@@ -42,16 +42,18 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         .Folder => admin.shown(folder_name(c))
         .Search => "Results for “${admin.shown_up_to(c.asked, 40)}”"
         .Bin => "Recycle bin"
+        .Policies => "Password policies"
     }
     let under: str = match c.place {
         .Folder => admin.path_of(c.folder)
         .Search => if c.found_capped() { "The first ${admin.SEARCH_LIMIT} matches in ${c.domain_dns}. Type more to narrow them." } else { "Everywhere in ${c.domain_dns}" }
         .Bin => if c.recycle_bin { "Deleted objects can be restored with their groups." } else { "The recycle bin is off: restored objects come back without their groups or most details." }
+        .Policies => if c.policies_seen || c.pols.loading { "What is set on a person wins, then the lowest order." } else { "Your account may only see the domain's own." }
     }
     v.row("head", ui.Box { h: .Fixed { pt: 66.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         // With little room the rarer buttons go; their keys still work.
         let roomy = width >= 580.0
-        let room = std.num.max(width - (if c.place == .Folder { if roomy { 460.0 } else { 260.0 } } else if c.place == .Bin { 260.0 } else { 160.0 }), 160.0)
+        let room = std.num.max(width - (if c.place == .Folder { if roomy { 460.0 } else { 260.0 } } else if c.place == .Bin || c.place == .Policies { 280.0 } else { 160.0 }), 160.0)
         v.col("titles", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
             let t = fit(mut v, title, room, 18.0)
             strong(mut v, "title", t, l.text, 18.0)
@@ -68,6 +70,10 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
                 button(mut v, "user", "New user", .Main, l, .NewUser)
             }
             .Search => button(mut v, "back", "Close search", .Soft, l, .ClearSearch)
+            .Policies => {
+                button(mut v, "back", "Back to folders", .Soft, l, .ShowFolder)
+                if c.policies_seen { button(mut v, "newpolicy", "New policy", .Main, l, .NewPolicy) }
+            }
             .Bin => {
                 button(mut v, "back", "Back to folders", .Soft, l, .ShowFolder)
                 // The rows that are ticked, or else the one that the keyboard is on.
@@ -91,7 +97,7 @@ priv fn filters(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
                 button(mut v, "restore", "Restore", .Soft, l, .Restore)
             } else {
                 if can.group { button(mut v, "togroup", "Add to group", .Soft, l, .AddToGroup) }
-                button(mut v, "move", "Move", .Soft, l, .Move)
+                if can.move_them { button(mut v, "move", "Move", .Soft, l, .Move) }
                 if can.enable { button(mut v, "enable", "Enable", .Soft, l, .Enable) }
                 if can.disable { button(mut v, "disable", "Disable", .Soft, l, .Disable) }
                 if can.unlock { button(mut v, "unlock", "Unlock", .Soft, l, .Unlock) }
@@ -102,7 +108,8 @@ priv fn filters(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         } else {
             let only = c.shown().only
             let all: Vec<admin.Only> = [.All, .Users, .Groups, .Computers, .Folders]
-            for i in 0u64..all.len() {
+            // Policies are all of one kind.
+            for i in 0u64..(if c.place == .Policies { 0 } else { all.len() }) {
                 let o = all[i]
                 chip(mut v, o.label(), o.label(), only == o, l, .Show1(o))
             }
@@ -125,8 +132,8 @@ priv fn column_heads(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Co
     v.row("columns", ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         v.spacer("check", .Fixed { pt: CHECK_W + 26.0 }, .Fixed { pt: 1.0 })
         header_cell(mut v, "name", "NAME", .Name, w.name, c, l)
-        header_cell(mut v, "account", "ACCOUNT", .Account, w.account, c, l)
-        let third: str = match c.place { .Folder => "DETAILS", .Search => "LOCATION", .Bin => "WAS IN" }
+        header_cell(mut v, "account", if c.place == .Policies { "ORDER" } else { "ACCOUNT" }, .Account, w.account, c, l)
+        let third: str = match c.place { .Folder => "DETAILS", .Search => "LOCATION", .Bin => "WAS IN", .Policies => "SET ON" }
         header_cell(mut v, "detail", third, .Detail, w.detail, c, l)
         if w.status { header_cell(mut v, "status", "STATUS", .Status, STATUS_W, c, l) }
     }
@@ -192,6 +199,7 @@ priv fn empty_words(c: admin.Console) -> str {
         .Folder => "This folder is empty."
         .Search => "Nothing matches “${admin.shown_up_to(c.asked, 40)}”."
         .Bin => "Nothing has been deleted."
+        .Policies => "There are no password policies."
     }
 }
 

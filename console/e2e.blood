@@ -387,6 +387,40 @@ priv fn permissions(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, 
     sign_in(mut d, "morgan.reid@corp.example.test")
 }
 
+/// A stricter policy for one team, from making it to a password that it refuses.
+priv fn policies(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    click(mut d, body().child("side").child("below").child("policies"))
+    expect(mut d, "the policies are listed, the domain's own last", d.c.pols.len() == 4 && lists(d, "Finance") && line_of(d, "The domain's own") == 3)
+    click(mut d, body().child("center").child("head").child("newpolicy"))
+    type_text(mut d, "Drivers")
+    d.c.apply(.Type { which: .Picker, text: "Operations" })
+    settle(mut d)
+    d.c.apply(.Choose("CN=Operations,OU=Groups,$DOMAIN"))
+    settle(mut d)
+    click(mut d, submit_button())
+    expect(mut d, "a policy is made and opened with the domain's rules", !d.c.has_sheet && d.c.open.kind == .Policy && d.c.open.loaded && d.c.open.entry.int("msDS-MinimumPasswordLength") == 14)
+    field(mut d, "msDS-MinimumPasswordLength")
+    retype(mut d, "30")
+    field(mut d, "msDS-MaximumPasswordAge")
+    retype(mut d, "90")
+    command(mut d, 's')
+    expect(mut d, "its rules are changed in days and characters", !d.c.dirty() && d.c.open.entry.text("msDS-MaximumPasswordAge") == "-77760000000000")
+
+    find(mut d, "zara", "Zara Ahmed")
+    click(mut d, pane().child("pages").child("Account"))
+    let why: str = if d.c.verdict() is .Some(v) { "${v.title}: ${std.text.join(v.why, " ")}" } else { "nothing" }
+    expect(mut d, "somebody in that team is said to follow it, and why", why.starts_with("Drivers: It is set on Operations"))
+    click(mut d, action("first", "reset"))
+    type_text(mut d, "Correa-Harbour-Lamp-61")
+    press(mut d, .Tab)
+    type_text(mut d, "Correa-Harbour-Lamp-61")
+    press(mut d, .Enter)
+    expect(mut d, "the server refuses a password that it finds too short", d.c.has_sheet && d.c.sheet.problem.contains("too short"))
+    click(mut d, pane().child("foot").child("buttons").child("cancel"))
+}
+
 priv fn few_rights(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     sign_out(mut d)
     expect(mut d, "signing out forgets the directory", d.c.phase == .SignedOut && d.c.tree.len() == 0 && !d.c.has_open)
@@ -459,6 +493,7 @@ pub fn main() -> u8 {
             cut_lines(mut d)
             hostile(mut d)
             permissions(mut d)
+            policies(mut d)
             few_rights(mut d)
         }
         std.sys.Stdio.eprintln("${d.passed} passed, ${d.failed} failed")

@@ -490,3 +490,21 @@ test "the PDC emulator role is not seized without the files" {
         d.abort()
     }
 }
+
+test "rules for passwords that contradict each other are refused, on the domain and on a policy" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        let day: i64 = -864_000_000_000
+        let base = "DC=corp,DC=example,DC=test"
+        d.begin()
+        let id = d.add(Viewer.system(), "CN=P,CN=Password Settings Container,CN=System,$base", [put("objectClass", "msDS-PasswordSettings"), put("msDS-PasswordSettingsPrecedence", "1"),
+            put("msDS-PasswordReversibleEncryptionEnabled", "FALSE"), put("msDS-PasswordHistoryLength", "24"), put("msDS-PasswordComplexityEnabled", "TRUE"), put("msDS-MinimumPasswordLength", "14"),
+            put("msDS-MinimumPasswordAge", "$day"), put("msDS-MaximumPasswordAge", "${day * 30}"), put("msDS-LockoutThreshold", "10"), put("msDS-LockoutObservationWindow", "-9000000000"), put("msDS-LockoutDuration", "-9000000000")], How {})?
+        let head = d.heads.domain
+        for bad in [(id, "msDS-MinimumPasswordAge", "${day * 30}"), (id, "msDS-MinimumPasswordLength", "256"), (id, "msDS-LockoutDuration", "-600000000"), (head, "minPwdAge", "${day * 400}"), (head, "minPwdLength", "256")] {
+            assert code_of(try d.modify(Viewer.system(), bad.0, [Mod { kind: .Replace, attr: bad.1.clone(), values: [text_bytes(bad.2)] }], How {})) == CONSTRAINT
+        }
+        d.modify(Viewer.system(), id, [Mod { kind: .Replace, attr: "msDS-MaximumPasswordAge", values: [text_bytes("${std.i64.MIN}")] }, Mod { kind: .Replace, attr: "msDS-MinimumPasswordAge", values: [text_bytes("${day * 400}")] }], How {})?
+        let _ = d.commit()
+    }
+}

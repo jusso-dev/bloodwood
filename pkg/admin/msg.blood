@@ -3,7 +3,7 @@ namespace admin
 
 /// The text boxes, other than the password boxes and the fields of an object.
 @derive(Copy, Eq, Show)
-pub enum Box1 { Host, Port, Address, CaPath, User, Query, Quick, Name, First, Last, Account, Upn, Description, Picker, Attribute }
+pub enum Box1 { Host, Port, Address, CaPath, User, Query, Quick, Name, First, Last, Account, Upn, Description, Picker, Attribute, Order }
 
 @derive(Copy, Eq, Show)
 pub enum Tick1 { Enabled, MustChange, Unlock, AlsoDisplay, Security }
@@ -30,6 +30,8 @@ pub enum Msg {
     Branch(str)
     ShowFolder
     ShowBin
+    ShowPolicies
+    OpenPolicy(str)
     Search
     ClearSearch
     SortBy(Column)
@@ -63,6 +65,10 @@ pub enum Msg {
     CheckAccess
     FoldStandard
     FoldDomain
+    // Password policies.
+    NewPolicy
+    ApplyPolicy
+    LeavePolicy(str)
     // Editing any attribute of the open object.
     EditAttribute(str)
     Value { at: u64, text: str }

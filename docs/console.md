@@ -124,7 +124,8 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Another domain controller | **Change Domain Controller** | Sign out, and sign in to that server | |
 | Move roles | Right-click the domain, **Operations Masters** | Not here: [`bloodwood roles`](guide/servers.md) | The functional level is fixed at 2016 |
 | Group Policy links | Group Policy Management | Not here yet: [`bloodwood gpo`](guide/group-policy.md) | |
-| Password policies | Administrative Center | Not here yet: [`bloodwood policy` and `pso`](guide/passwords.md) | |
+| Password policies, the domain's and fine-grained | Administrative Center, and the Default Domain Policy | [**Password policies**](guide/passwords.md#in-the-console), at the foot of the tree | |
+| Which policy counts for somebody | Administrative Center, **View resultant password settings** | The end of the **Account** page, with the reasons | |
 
 **Several at once.** Tick rows with Space, ⌘-click, ⇧-click or ⌘A, then use the buttons above the
 list. While anything is ticked, only ticked rows are acted on.

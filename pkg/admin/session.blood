@@ -154,7 +154,6 @@ pub fn Console.sign_out(mut c: Console) {
     c.recycle_bin = false
     c.my_sids = []
     c.asserts = false
-    c.rules = ""
     c.attr_filter = ""
 }
 
@@ -246,6 +245,8 @@ pub fn Console.run_picker(mut c: Console) {
         .AddToGroup => class("group")
         .PickPerson => .Or([class("user"), class("contact")])
         // Permissions only count for accounts and security groups.
+        // A policy counts for people, and through global groups.
+        .NewPolicy | .ApplyPolicy => .Or([.And([class("user"), .Not(Box.new(class("computer")))]), .And([security_group(), .Extended { rule: dir.RULE_BIT_AND, attr: "groupType", value: dir.text_bytes("$GROUP_GLOBAL"), dn_attrs: false }])])
         .Delegate | .CheckAccess => .Or([class("user"), class("computer"), security_group()])
         _ => .Or([class("user"), class("group"), class("computer"), class("contact")])
     }
@@ -273,6 +274,7 @@ pub fn Console.refresh(mut c: Console) {
         c.query = kept
     }
     if c.place == .Bin { c.load_bin() }
+    c.load_policies()
     let again: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }
     if again is .Some(dn) { c.load_object(dn) }
 }
