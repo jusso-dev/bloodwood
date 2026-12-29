@@ -176,12 +176,21 @@ priv fn Console.change_links(mut c: Console, next: Vec<dir.GpoLink>, done: str) 
     c.start(done, [move step], .Reload, "")
 }
 
-/// Whether the link at this place is still the one that somebody pointed at.
-pub fn Console.link_is(mut c: Console, at: u64, policy: str) -> bool {
+/// Whether the link at this place is still the one that somebody pointed at, with the options that
+/// they saw. A button that said "Enforce" must not end what somebody else has enforced meanwhile.
+pub fn Console.link_is(mut c: Console, at: u64, link: dir.GpoLink) -> bool {
     if !c.may_link() { return false }
     let list = c.linked.levels[0].links()
-    if at < list.len() { if same_dn(list[at].dn, policy) { return true } }
+    if at < list.len() { if same_dn(list[at].dn, link.dn) && list[at].options == link.options { return true } }
     c.complain("The links here have changed meanwhile, so nothing was done. Look at them again.")
+    false
+}
+
+/// The same for what this folder takes from above.
+pub fn Console.block_is(mut c: Console, on: bool) -> bool {
+    if !c.may_block() { return false }
+    if c.linked.levels[0].blocks() == on { return true }
+    c.complain("Somebody else has changed this meanwhile, so nothing was done. Look at it again.")
     false
 }
 

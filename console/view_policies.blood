@@ -13,12 +13,12 @@ priv fn link_card(mut v: ui.View<admin.Msg>, at: u64, place: u64, of: u64, link:
         if !notes.is_empty() { prose(mut v, "note", "${std.text.join(notes, ". ")}.", if link.disabled() { l.warn } else { l.muted }, INNER - 26.0) }
         if editable {
             v.row("do", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
-                if place > 1 { button(mut v, "up", "Up", .Quiet, l, .MoveLink { at, policy: link.dn.clone(), up: true }) }
-                if place < of { button(mut v, "down", "Down", .Quiet, l, .MoveLink { at, policy: link.dn.clone(), up: false }) }
-                button(mut v, "enforce", if link.enforced() { "Stop enforcing" } else { "Enforce" }, .Quiet, l, .EnforceLink { at, policy: link.dn.clone() })
-                button(mut v, "switch", if link.disabled() { "Switch on" } else { "Switch off" }, .Quiet, l, .SwitchLink { at, policy: link.dn.clone() })
+                if place > 1 { button(mut v, "up", "Up", .Quiet, l, .MoveLink { at, link: link.clone(), up: true }) }
+                if place < of { button(mut v, "down", "Down", .Quiet, l, .MoveLink { at, link: link.clone(), up: false }) }
+                button(mut v, "enforce", if link.enforced() { "Stop enforcing" } else { "Enforce" }, .Quiet, l, .EnforceLink { at, link: link.clone() })
+                button(mut v, "switch", if link.disabled() { "Switch on" } else { "Switch off" }, .Quiet, l, .SwitchLink { at, link: link.clone() })
                 gap(mut v, "far")
-                button(mut v, "unlink", "Unlink", .Quiet, l, .Unlink { at, policy: link.dn.clone() })
+                button(mut v, "unlink", "Unlink", .Quiet, l, .Unlink { at, link: link.clone() })
             }
         }
     }
@@ -68,7 +68,7 @@ pub fn policies_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
     }
     if c.open.kind != .Domain {
-        if c.may_block() { tick(mut v, "block", "Keep out policies from the folders above", own.blocks(), l, .BlockAbove) }
+        if c.may_block() { tick(mut v, "block", "Keep out policies from the folders above", own.blocks(), l, .BlockAbove(!own.blocks())) }
         else if own.blocks() { say(mut v, "blocked", "Policies from the folders above are kept out.", l.muted, 12.0) }
     }
     rule(mut v, "between", l)

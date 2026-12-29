@@ -69,14 +69,15 @@ pub enum Msg {
     NewPolicy
     ApplyPolicy
     LeavePolicy(str)
-    // Group Policy links. `at` counts them as they are stored, and `policy` is the one that was on
+    // Group Policy links. `at` counts them as they are stored, and `link` is the one that was on
     // screen there: such a message can wait for an answer while the list is read again.
     LinkPolicy
-    Unlink { at: u64, policy: str }
-    MoveLink { at: u64, policy: str, up: bool }
-    EnforceLink { at: u64, policy: str }
-    SwitchLink { at: u64, policy: str }
-    BlockAbove
+    Unlink { at: u64, link: dir.GpoLink }
+    MoveLink { at: u64, link: dir.GpoLink, up: bool }
+    EnforceLink { at: u64, link: dir.GpoLink }
+    SwitchLink { at: u64, link: dir.GpoLink }
+    /// Keep out what is linked above, or let it in.
+    BlockAbove(bool)
     // Editing any attribute of the open object.
     EditAttribute(str)
     Value { at: u64, text: str }

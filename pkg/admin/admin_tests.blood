@@ -1770,13 +1770,13 @@ priv fn policies_of(mut d: Desk, mut core: dc.Core, dn: str) needs { dc.Store, d
 /// Press a button of the link that is stored at this place.
 priv fn on_link(mut d: Desk, mut core: dc.Core, what: str, at: u64) needs { dc.Store, dc.Files, std.sys.Random } {
     let list = d.console.linked.levels[0].links()
-    let policy: str = if at < list.len() { list[at].dn.clone() } else { "" }
+    let link = if at < list.len() { list[at].clone() } else { dir.GpoLink { dn: "", options: 0 } }
     let m: Msg = match what {
-        "Unlink" => .Unlink { at, policy }
-        "EnforceLink" => .EnforceLink { at, policy }
-        "SwitchLink" => .SwitchLink { at, policy }
-        "Up" => .MoveLink { at, policy, up: true }
-        _ => .MoveLink { at, policy, up: false }
+        "Unlink" => .Unlink { at, link }
+        "EnforceLink" => .EnforceLink { at, link }
+        "SwitchLink" => .SwitchLink { at, link }
+        "Up" => .MoveLink { at, link, up: true }
+        _ => .MoveLink { at, link, up: false }
     }
     does(mut d, mut core, move m)
 }
@@ -1813,7 +1813,7 @@ test "policies are linked, ordered, enforced, kept out and unlinked" {
         assert reach(d) == "Screen lock, Desk rules, Default Domain Policy"
 
         // Keeping out says what goes, and enforcing beats it.
-        does(mut d, mut core, .BlockAbove)
+        does(mut d, mut core, .BlockAbove(true))
         assert d.console.confirm.lines[0].contains("Default Domain Policy")
         does(mut d, mut core, .Yes)
         expect_quiet(d)
@@ -1822,7 +1822,7 @@ test "policies are linked, ordered, enforced, kept out and unlinked" {
         on_link(mut d, mut core, "EnforceLink", 0)
         policies_of(mut d, mut core, people)
         assert reach(d) == "Default Domain Policy*, Screen lock, Desk rules"
-        does(mut d, mut core, .BlockAbove)
+        does(mut d, mut core, .BlockAbove(false))
         assert !d.console.has_confirm && !d.console.linked.levels[0].blocks()
 
         // Off, on, and gone. Only what takes something away asks.
@@ -1921,7 +1921,7 @@ test "a link form keeps up with what others do" {
         does(mut two, mut core, .Submit)
         policies_of(mut one, mut core, people)
         does(mut one, mut core, .Refresh)
-        does(mut one, mut core, .BlockAbove)
+        does(mut one, mut core, .BlockAbove(true))
         assert one.console.confirm.lines[0].contains("Default Domain Policy") && !one.console.confirm.lines[0].contains("Alpha")
         does(mut one, mut core, .No)
         // The unit goes while somebody chooses a policy for it.
@@ -1966,6 +1966,32 @@ test "a click on a link that waited does not land on another one" {
         does(mut one, mut core, .DropEdits)
         if one.console.notice is .Some(n) { assert n.bad && n.text.contains("changed meanwhile") } else { assert false }
         for l in one.console.linked.levels[0].links() { assert !l.enforced() }
+
+        // Nor does it undo what somebody else did meanwhile, when both wanted the same.
+        policies_of(mut two, mut core, people)
+        does(mut one, mut core, .Field { attr: "description", text: "Everybody" })
+        on_link(mut one, mut core, "EnforceLink", 0)
+        assert one.console.held.is_some()
+        on_link(mut two, mut core, "EnforceLink", 0)
+        expect_quiet(two)
+        one.console.load_links()
+        does(mut one, mut core, .Nothing)
+        does(mut one, mut core, .DropEdits)
+        if one.console.notice is .Some(n) { assert n.bad && n.text.contains("changed meanwhile") } else { assert false }
+        does(mut one, mut core, .Refresh)
+        assert one.console.linked.levels[0].links()[0].enforced()
+        does(mut one, mut core, .Field { attr: "description", text: "Everybody" })
+        does(mut one, mut core, .BlockAbove(true))
+        assert one.console.held.is_some()
+        does(mut two, mut core, .BlockAbove(true))
+        does(mut two, mut core, .Yes)
+        expect_quiet(two)
+        one.console.load_links()
+        does(mut one, mut core, .Nothing)
+        does(mut one, mut core, .DropEdits)
+        if one.console.notice is .Some(n) { assert n.bad && n.text.contains("changed this meanwhile") } else { assert false }
+        does(mut one, mut core, .Refresh)
+        assert one.console.linked.levels[0].blocks()
 
         // An answer for another form's search does not fill the one that offers policies.
         does(mut one, mut core, .Turn(.Access))
