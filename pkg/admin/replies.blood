@@ -50,17 +50,23 @@ priv fn Console.take(mut c: Console, d: Done) {
 
 priv fn Console.signed_in(mut c: Console, d: Done) {
     if c.phase != .SigningIn { return }
-    if d.code != 0 {
-        let why = sign_in_failure(d.code, d.text)
-        c.link = Link.new()
-        c.wants.hang_up = true
-        c.unreachable(why)
+    if c.proving.is_some() { if !c.prove(d) { return } }
+    else if d.code != 0 {
+        c.not_signed_in(sign_in_failure(d.code, d.text))
         return
     }
     c.link.search(.RootDse, Search {
         base: "", scope: BASE, filter: everything(),
         attrs: ["defaultNamingContext", "configurationNamingContext", "msDS-PrincipalName", "supportedControl", "tokenGroups"],
     })
+}
+
+/// Give up on a sign-in and say why.
+pub fn Console.not_signed_in(mut c: Console, why: str) {
+    c.proving = .None
+    c.link = Link.new()
+    c.wants.hang_up = true
+    c.unreachable(why)
 }
 
 priv fn Console.arrived(mut c: Console, d: Done) {

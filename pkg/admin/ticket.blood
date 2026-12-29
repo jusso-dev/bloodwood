@@ -1,0 +1,111 @@
+/// Signing in with a Kerberos ticket instead of a typed password: SASL GSSAPI (RFC 4752) over the TLS
+/// connection that is already there. The server proves itself twice, with its certificate and with the
+/// ticket.
+///
+/// The two proofs are not tied together: Blood's TLS does not tell which certificate it checked, so there
+/// is nothing to put in the channel bindings (RFC 5929). Whoever holds a certificate for the server's name
+/// from the named authority could pass this proof on to the real server and use it once. The same
+/// impostor would be handed the password itself by the other way of signing in.
+namespace admin
+
+/// Where such a sign-in stands.
+pub enum Proving {
+    /// The ticket went out. The server's own proof is awaited.
+    Asked(krb.Proof)
+    /// The server proved itself, and now says which protection it takes for the messages after this.
+    Known(gss.Context)
+    /// It was told that TLS is enough.
+    Chosen
+}
+
+/// The service whose ticket is needed.
+pub fn ldap_service(host: str) -> krb.Name { krb.Name { kind: krb.NT_SRV_INST, parts: ["ldap", std.text.lower(host.trim())] } }
+
+/// The server has been reached, and there is a ticket for it.
+pub fn Console.connected_with(mut c: Console, held: krb.Held, f: krb.Fresh) {
+    if c.phase != .Connecting { return }
+    let made = gss.initiate(held, f) catch { _ => {
+        c.unreachable("The ticket uses a kind of encryption that this console does not know. AES is needed.")
+        return
+    } }
+    c.link = Link.new()
+    c.phase = .SigningIn
+    c.heard_ms = c.now_ms
+    c.user = "${held.client.text()}@${held.crealm}"
+    c.proving = .Some(.Asked(made.1.clone()))
+    c.link.send(.Bind, sasl(made.0), [])
+}
+
+priv fn sasl(token: Vec<u8>) -> ldap.Op { .Bind { version: 3, name: "", auth: .Sasl { mechanism: "GSSAPI", credentials: token.clone() } } }
+
+/// Take the next step of the sign-in. True once the server is satisfied and has proved itself.
+pub fn Console.prove(mut c: Console, d: Done) -> bool {
+    let now: Option<Proving> = std.mem.replace(mut c.proving, .None)
+    let .Some(stage) = now else { return true }
+    if d.code != 0 && d.code != SASL_IN_PROGRESS {
+        c.not_signed_in(ticket_failure(d.code, d.text))
+        return false
+    }
+    match stage {
+        .Asked(p) => {
+            // Being let in without the server's proof would mean that somebody else answered.
+            if d.code == 0 {
+                c.not_signed_in(UNPROVEN)
+                return false
+            }
+            let ctx = gss.complete(p, d.token) catch { _ => {
+                c.not_signed_in(UNPROVEN)
+                return false
+            } }
+            c.proving = .Some(.Known(ctx))
+            c.link.send(.Bind, sasl([]), [])
+        }
+        .Known(ctx0) => {
+            let ctx = ctx0.clone()
+            let offer: Vec<u8> = []
+            if d.code != 0 { let opened: Option<(Vec<u8>, bool)> = try ctx.unwrap(d.token)
+                if opened is .Some(o) { offer = o.0.clone() } }
+            // The first byte lists what the server takes. 1 is no protection beyond TLS.
+            if offer.len() < 4 || offer[0] & 1 == 0 {
+                c.not_signed_in(if offer.len() < 4 { UNPROVEN } else { "The server wants its own encryption on top of TLS, which this console does not have." })
+                return false
+            }
+            let choice = ctx.wrap([1, 0, 0, 0], false, []) catch { _ => {
+                c.not_signed_in(UNPROVEN)
+                return false
+            } }
+            c.proving = .Some(.Chosen)
+            c.link.send(.Bind, sasl(choice), [])
+        }
+        .Chosen => {
+            if d.code == 0 { return true }
+            c.not_signed_in(UNPROVEN)
+        }
+    }
+    false
+}
+
+const SASL_IN_PROGRESS: u32 = 14
+
+const UNPROVEN: str = "The server did not prove with Kerberos that it is the one the ticket is for, so the sign-in was stopped."
+
+/// Why the KDC gave no ticket. Its answer is not protected, so its own words are not repeated: anybody on
+/// the way could have written them.
+pub fn kdc_failure(code: i64) -> str {
+    match code {
+        7 => "The KDC knows no such server. Type the server's name as it is in the domain."
+        18 => "The account is disabled, locked or expired."
+        32 => "The ticket has ended. Get a new one with kinit."
+        37 => "The clocks of this computer and the server differ too much."
+        31 | 41 => "The KDC does not accept the ticket. Get a new one with kinit."
+        12 => "The KDC's rules do not allow this."
+        _ => "The KDC gave no ticket for the server (code $code)."
+    }
+}
+
+/// Why the server refused the ticket. It puts the Kerberos code at the end of its words.
+priv fn ticket_failure(code: u32, text: str) -> str {
+    for k in [(37i64, "error 37"), (32, "error 32"), (18, "error 18")] { if text.ends_with(k.1) { return kdc_failure(k.0) } }
+    if code == dir.INVALID_CREDENTIALS { return "The server did not accept the ticket. Get a new one with kinit, and check that the server's name is right." }
+    "The server refused the sign-in: ${server_words(text)}"
+}

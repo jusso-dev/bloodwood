@@ -3,10 +3,10 @@ namespace admin
 
 /// The text boxes, other than the password boxes and the fields of an object.
 @derive(Copy, Eq, Show)
-pub enum Box1 { Host, Port, Address, CaPath, User, Query, Quick, Name, First, Last, Account, Upn, Description, Picker, Attribute, Order }
+pub enum Box1 { Host, Port, Address, CaPath, User, Query, Quick, Name, First, Last, Account, Upn, Description, Picker, Attribute, Order, TicketFile, KdcPort }
 
 @derive(Copy, Eq, Show)
-pub enum Tick1 { Enabled, MustChange, Unlock, AlsoDisplay, Security }
+pub enum Tick1 { Enabled, MustChange, Unlock, AlsoDisplay, Security, ByTicket }
 
 @derive(Eq)
 pub enum Msg {

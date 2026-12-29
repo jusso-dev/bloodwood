@@ -8,8 +8,10 @@ Package {
     deps: [
         Dep { name: "asn1", caps: [] }
         Dep { name: "dir", caps: [] }
+        Dep { name: "gss", caps: [] }
+        Dep { name: "krb", caps: [] }
         Dep { name: "ldap", caps: [] }
         Dep { name: "sec", caps: [] }
     ]
-    test_deps: [Dep { name: "dc", caps: [] }]
+    test_deps: [Dep { name: "crypt", caps: [] }, Dep { name: "dc", caps: [] }]
 }

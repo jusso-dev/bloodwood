@@ -1,0 +1,144 @@
+/// Reading a ticket cache file, as `kinit` of MIT Kerberos and Heimdal writes it (format 4, and 3).
+/// The file holds session keys, so whoever can read it can act as its owner until the tickets end.
+namespace krb
+
+/// A ticket with the key that proves it is ours.
+pub struct Held {
+    pub client: Name
+    pub crealm: str
+    pub service: Name
+    pub srealm: str
+    pub key: crypt.Key
+    pub start: i64
+    pub end: i64
+    /// The ticket as it came, which only the service can read.
+    pub ticket: Ticket
+}
+
+priv struct Cursor {
+    d: Vec<u8>
+    at: u64 = 0
+}
+
+priv fn Cursor.take(mut c: Cursor, n: u64) -> Vec<u8> fails { Bad } {
+    if n > c.d.len() || c.at > c.d.len() - n { fail Bad { at: c.at } }
+    let out = c.d.slice(c.at, c.at + n)
+    c.at += n
+    out
+}
+
+priv fn Cursor.u16(mut c: Cursor) -> u64 fails { Bad } {
+    let b = c.take(2)?
+    (b[0].to_u64() << 8) | b[1].to_u64()
+}
+
+priv fn Cursor.u32(mut c: Cursor) -> u64 fails { Bad } {
+    let hi = c.u16()?
+    (hi << 16) | c.u16()?
+}
+
+priv fn Cursor.data(mut c: Cursor) -> Vec<u8> fails { Bad } {
+    let n = c.u32()?
+    c.take(n)?
+}
+
+priv fn Cursor.text(mut c: Cursor) -> str fails { Bad } {
+    let at = c.at
+    let raw = c.data()?
+    std.text.from_utf8_slice(raw.view_of()) catch { _ => fail Bad { at } }
+}
+
+priv fn Cursor.principal(mut c: Cursor) -> (Name, str) fails { Bad } {
+    let kind = c.u32()?
+    let count = c.u32()?
+    let realm = c.text()?
+    if count > 32 { fail Bad { at: c.at } }
+    let parts: Vec<str> = []
+    for _i in 0..count { parts.push(c.text()?) }
+    (Name { kind: kind.to_i32(), parts }, realm)
+}
+
+/// The most tickets that are read from one file.
+priv const MOST: u64 = 1000
+
+/// Every ticket in a cache file. Notes that the library keeps for itself, and tickets that this code
+/// cannot use, are left out.
+pub fn read_ccache(d: [u8]) -> Vec<Held> fails { Bad } {
+    let c = Cursor { d: d.to_vec() }
+    let got = try read_tickets(mut c)
+    // The copy held every key in the file.
+    for i in 0u64..c.d.len() { c.d[i] = 0 }
+    match move got {
+        .Ok(list) => list
+        .Err(e) => fail e
+    }
+}
+
+priv fn read_tickets(mut c: Cursor) -> Vec<Held> fails { Bad } {
+    let version = c.u16()?
+    if version != 0x0504 && version != 0x0503 { fail Bad { at: 0 } }
+    if version == 0x0504 {
+        // Notes about the clock of the KDC, which are not needed here.
+        let n = c.u16()?
+        let _ = c.take(n)?
+    }
+    let _ = c.principal()?
+    let out: Vec<Held> = []
+    let seen: u64 = 0
+    while c.at < c.d.len() && seen < MOST {
+        seen += 1
+        let who = c.principal()?
+        let service = c.principal()?
+        let etype = c.u16()?
+        // Format 3 writes the type twice.
+        if version == 0x0503 { let _ = c.u16()? }
+        let key = c.data()?
+        let _ = c.u32()?
+        let start = c.u32()?
+        let end = c.u32()?
+        let _ = c.u32()?
+        // Whether another user's key seals it, and its flags.
+        let between_users = c.take(5)?[0] != 0
+        for _list in 0..2 {
+            let n = c.u32()?
+            if n > 1000 { fail Bad { at: c.at } }
+            for _i in 0..n {
+                let _ = c.u16()?
+                let _ = c.data()?
+            }
+        }
+        let raw = c.data()?
+        let _ = c.data()?
+        if service.1 == "X-CACHECONF:" || between_users { continue }
+        let reader = asn1.Reader.new(raw)
+        let got = try get_ticket(mut reader)
+        let .Ok(ticket) = got else { continue }
+        out.push(Held { client: who.0.clone(), crealm: who.1.clone(), service: service.0.clone(), srealm: service.1.clone(), key: crypt.Key { etype: etype.to_i32(), bytes: key },
+            start: start.to_i64(), end: end.to_i64(), ticket: ticket.clone() })
+    }
+    out
+}
+
+/// The ticket that gets other tickets in its owner's own realm, if one is there and not over.
+pub fn ticket_getter(list: Vec<Held>, now: i64) -> Option<Held> {
+    for h in list {
+        if h.service.parts.len() == 2 && h.service.parts[0] == "krbtgt" && h.service.parts[1] == h.crealm && h.srealm == h.crealm && h.end > now { return .Some(h.clone()) }
+    }
+    .None
+}
+
+/// A ticket for a service that is there already, whatever case its host is written in. It has to be for
+/// the same person as the ticket that gets others, because a file can also hold tickets that a service
+/// got in somebody else's name.
+pub fn ticket_for(list: Vec<Held>, tgt: Held, service: Name, now: i64) -> Option<Held> {
+    let want = std.text.lower(service.text())
+    for h in list {
+        let same = h.crealm == tgt.crealm && h.client.parts == tgt.client.parts
+        let known = (try crypt.key_len(h.key.etype)).is_ok()
+        if same && known && h.srealm == tgt.srealm && h.start <= now && h.end > now && std.text.lower(h.service.text()) == want { return .Some(h.clone()) }
+    }
+    .None
+}
+
+/// Forget the key. The ticket alone is of no use to anybody.
+pub fn Held.wipe(mut h: Held) { for i in 0u64..h.key.bytes.len() { h.key.bytes[i] = 0 } }

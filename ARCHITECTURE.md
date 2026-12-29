@@ -33,7 +33,13 @@ The console is a second program, a client of the first:
    forms, jobs. Bytes in, bytes out
                     |
           ldap   dir   sec   asn1
+                  gss   krb
 ```
+
+It signs in with a password over TLS, or with a Kerberos ticket. For the second, `pkg/krb` reads the cache
+file that `kinit` wrote and makes and checks the messages, `pkg/gss` frames them, and the program only opens
+the file and the connection to the KDC. The server has to prove itself with its certificate and with the
+ticket. The two are not bound together, since the TLS package does not give out the certificate it checked.
 
 `pkg/admin` has no host access either, so its tests run it against the server's own session code with
 no sockets. It asks for nothing that another LDAP client could not: the server checks every request.

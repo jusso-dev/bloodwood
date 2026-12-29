@@ -68,3 +68,75 @@ test "a second factor has to be none" {
     assert is_no_factor([0x30, 5, 0xa0, 3, 2, 1, 1])
     for bad in [[0x30u8, 5, 0xa0, 3, 2, 1, 2].to_vec(), [0x30u8, 5, 0xa0, 3, 2, 1, 1, 0].to_vec(), [0x30u8, 9, 0xa0, 3, 2, 1, 1, 0xa1, 2, 4, 0].to_vec(), []] { assert !is_no_factor(bad) }
 }
+
+priv fn put_data(mut b: Vec<u8>, d: [u8]) {
+    b.push_u32_be(d.len.to_u32())
+    b.push_bytes(d)
+}
+
+priv fn put_principal(mut b: Vec<u8>, realm: str, parts: Vec<str>) {
+    b.push_u32_be(1)
+    b.push_u32_be(parts.len().to_u32())
+    put_data(mut b, std.bytes.of_str(realm))
+    for p in parts { put_data(mut b, std.bytes.of_str(p)) }
+}
+
+/// A cache file with one ticket for each service, as MIT Kerberos writes it.
+priv fn cache_file(version: u16, services: Vec<(str, Vec<str>, u32)>) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u16_be(version)
+    if version == 0x0504 { b.push_bytes([0u8, 12, 0, 1, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]) }
+    put_principal(mut b, "R", ["ann"])
+    for s in services {
+        put_principal(mut b, "R", ["ann"])
+        put_principal(mut b, s.0, s.1)
+        b.push_u16_be(18)
+        if version == 0x0503 { b.push_u16_be(18) }
+        put_data(mut b, [7u8; 32])
+        for t in [100u32, 100, s.2, 0] { b.push_u32_be(t) }
+        b.push_bytes([0u8, 0, 0, 0, 0])
+        b.push_u32_be(0)
+        b.push_u32_be(1)
+        b.push_u16_be(1)
+        put_data(mut b, [1u8, 2, 3])
+        put_data(mut b, encode_ticket(Ticket { realm: s.0.clone(), sname: Name { kind: 2, parts: s.1.clone() }, sealed: Sealed { etype: 18, cipher: [9, 9] } }))
+        put_data(mut b, [])
+    }
+    b
+}
+
+test "ticket caches are read, and the right ticket is found in them" {
+    for version in [0x0503u16, 0x0504] {
+        let file = cache_file(version, [("X-CACHECONF:", ["krb5_ccache_conf_data"], 0), ("R", ["krbtgt", "R"], 900), ("R", ["ldap", "DC1.corp.test"], 500), ("OTHER", ["krbtgt", "OTHER"], 900)])
+        let all = read_ccache(file)?
+        assert all.len() == 3
+        let want = Name { kind: 2, parts: ["ldap", "dc1.corp.test"] }
+        assert ticket_getter(all, 200).is_some() && ticket_getter(all, 901).is_none()
+        if ticket_getter(all, 200) is .Some(h) { assert h.key.etype == 18 && h.key.bytes.len() == 32 && h.client.text() == "ann" && h.end == 900 }
+        let .Some(tgt) = ticket_getter(all, 200) else { assert false; return }
+        assert ticket_for(all, tgt, want, 200).is_some() && ticket_for(all, tgt, want, 600).is_none() && ticket_for(all, tgt, want, 50).is_none()
+        // Not one in another person's name, nor one with a key that is not understood.
+        let bob = tgt.clone()
+        bob.client = Name.new(1, "bob")
+        assert ticket_for(all, bob, want, 200).is_none()
+        let old = all.clone()
+        for h in mut old { h.key.etype = 23 }
+        assert ticket_for(old, tgt, want, 200).is_none()
+        tgt.wipe()
+        assert tgt.key.bytes == [0u8; 32].to_vec()
+        // Cut short anywhere it is refused or has fewer tickets, and never stops the reader.
+        for n in 0u64..file.len() { if (try read_ccache(file.view_of()[0u64..n])) is .Ok(x) { assert x.len() < 3 } }
+    }
+    assert (try read_ccache(b"not a cache")).is_err() && (try read_ccache([5, 1])).is_err()
+}
+
+test "random bytes never trap the ticket cache reader or the client" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n = t.pick(300)
+    let d: Vec<u8> = [5, 4]
+    for _i in 0..n { d.push(t.pick(256).to_u8()) }
+    let _ = try read_ccache(d)
+    let held = Held { client: Name.new(1, "a"), crealm: "R", service: Name.new(2, "krbtgt/R"), srealm: "R", key: crypt.Key { etype: 18, bytes: [7u8; 32].to_vec() }, start: 0, end: 9, ticket: Ticket { realm: "R", sname: Name.new(2, "x"), sealed: Sealed { etype: 18, cipher: [] } } }
+    let _ = try read_ticket_reply(d, held, Name.new(2, "x"), Fresh { now: 1, usec: 1, random: [1u8; 64].to_vec() })
+    let _ = try check_answer(Proof { session: held.key.clone(), subkey: held.key.clone(), now: 1, usec: 1, seq: 1 }, d)
+}

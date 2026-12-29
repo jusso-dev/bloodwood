@@ -68,6 +68,9 @@ pub fn Console.sign_in(mut c: Console) {
     let problem: str = if c.server.host.trim().is_empty() { "Type the server's name." }
         else if !is_port(c.server.port.trim()) { "The port is a number, usually 636." }
         else if c.server.ca_path.trim().is_empty() { "Choose the certificate authority's file, usually tls/ca.pem in the server's folder." }
+        else if c.by_ticket && c.server.ticket_path.trim().is_empty() { "Say which file kinit keeps the ticket in." }
+        else if c.by_ticket && !is_port(c.server.kdc_port.trim()) { "The Kerberos port is a number, usually 88." }
+        else if c.by_ticket { "" }
         else if c.user.trim().is_empty() { "Type your account, such as ann@corp.example.test." }
         else if c.password.is_empty() { "Type your password." }
         else { "" }
@@ -79,7 +82,8 @@ pub fn Console.sign_in(mut c: Console) {
 
 /// The program that owns the socket has reached the server, and the server proved who it is.
 pub fn Console.connected(mut c: Console) {
-    if c.phase != .Connecting { return }
+    if c.phase != .Connecting || c.by_ticket { return }
+    c.proving = .None
     c.link = Link.new()
     c.phase = .SigningIn
     c.heard_ms = c.now_ms
@@ -101,6 +105,7 @@ pub fn Console.disconnected(mut c: Console, why: str) {
     let working = c.phase != .Ready
     let lost: Option<str> = if c.has_job { c.job.current() } else { .None }
     c.link = Link.new()
+    c.proving = .None
     c.drop_job()
     c.held = .None
     c.wants.hang_up = true
@@ -127,6 +132,10 @@ pub fn Console.disconnected(mut c: Console, why: str) {
 }
 
 pub fn Console.sign_out(mut c: Console) {
+    c.proving = .None
+    c.pols.clear()
+    c.policies.clear()
+    c.policies_seen = false
     wipe(mut c.password)
     wipe(mut c.fresh)
     wipe(mut c.again)

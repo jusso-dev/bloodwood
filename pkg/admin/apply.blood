@@ -174,6 +174,7 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
 
 priv fn works_signed_out(m: Msg) -> bool {
     match m {
+        .Toggle(which) => which == .ByTicket
         .Type { .. } | .SecretType { .. } | .SecretErase(_) | .SecretClear(_) | .Paste(_) => true
         .SignIn | .SignOut | .ToggleDark | .Dismiss | .CloseWindow | .Help | .Escape | .Nothing | .SecretFocus { .. } => true
         _ => false
@@ -224,6 +225,8 @@ priv fn Console.type_in(mut c: Console, which: Box1, text: str) {
         .Address => c.server.address = typed(text)
         .CaPath => c.server.ca_path = typed(text)
         .User => c.user = typed(text)
+        .TicketFile => c.server.ticket_path = typed(text)
+        .KdcPort => c.server.kdc_port = typed(text)
         .Attribute => c.attr_filter = typed(text)
         .Query => {
             c.query = typed(text)
@@ -312,6 +315,14 @@ priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
 }
 
 priv fn Console.toggle(mut c: Console, which: Tick1) {
+    if which == .ByTicket {
+        if c.phase != .SignedOut && c.phase != .Lost { return }
+        c.by_ticket = !c.by_ticket
+        // What was typed for the other way is not kept.
+        c.secret_clear(.SignIn)
+        c.refused = ""
+        return
+    }
     if c.has_sheet {
         match which {
             .Enabled => c.sheet.enabled = !c.sheet.enabled
@@ -319,6 +330,7 @@ priv fn Console.toggle(mut c: Console, which: Tick1) {
             .Unlock => c.sheet.unlock = !c.sheet.unlock
             .AlsoDisplay => c.sheet.also_display = !c.sheet.also_display
             .Security => c.sheet.security = !c.sheet.security
+            .ByTicket => {}
         }
     }
 }

@@ -57,6 +57,8 @@ pub struct Done {
     pub entries: Vec<Entry> = []
     /// False while further pages are on the way.
     pub complete: bool = true
+    /// What the server adds to its answer to a sign-in.
+    pub token: Vec<u8> = []
 }
 
 pub enum LinkError {
@@ -177,7 +179,7 @@ priv fn take_reply(mut l: Link, move reply: ldap.Response, mut done: Vec<Done>) 
             l.flights[i].entries.push(Entry { dn: dn.clone(), attrs: attrs.clone() })
         }
         .Reference(_) => {}
-        .Result { outcome, .. } => {
+        .Result { outcome, value, .. } => {
             let cookie: Vec<u8> = []
             for c in reply.controls {
                 if c.oid == PAGED {
@@ -203,7 +205,7 @@ priv fn take_reply(mut l: Link, move reply: ldap.Response, mut done: Vec<Done>) 
                 done.push(Done { purpose, entries, complete: false })
             } else {
                 let _ = try l.flights.swap_remove(i)
-                done.push(Done { purpose, code: outcome.code, text: outcome.text.clone(), entries })
+                done.push(Done { purpose, code: outcome.code, text: outcome.text.clone(), entries, token: value.clone() })
             }
         }
     }

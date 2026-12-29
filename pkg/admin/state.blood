@@ -23,6 +23,10 @@ pub struct Server {
     pub address: str = ""
     /// The certificate of the authority that signed the server's certificate.
     pub ca_path: str = ""
+    /// The file that `kinit` keeps tickets in, for signing in with one of them.
+    pub ticket_path: str = ""
+    /// Where the server's KDC listens. It is asked for a ticket to the directory.
+    pub kdc_port: str = "88"
 }
 
 pub struct Node {
@@ -163,6 +167,9 @@ pub struct Console {
     pub phase: Phase = .SignedOut
     pub server: Server = .{}
     pub user: str = ""
+    /// Sign in with a Kerberos ticket, and not with a typed password.
+    pub by_ticket: bool = false
+    priv proving: Option<Proving> = .None
     priv password: Vec<u8> = []
     priv fresh: Vec<u8> = []
     priv again: Vec<u8> = []

@@ -81,6 +81,14 @@ priv fn tour(mut s: Studio, password: str)
     typed(mut s, .User, "morgan.reid@corp.example.test")
     s.c.secret_type(.SignIn, password)
     take(mut s, "sign-in")
+    // The same form for a ticket, with the lab's own Kerberos port.
+    let ldaps = std.num.parse_i64(s.c.server.port) catch { _ => 636 }
+    s.c.server.kdc_port = "${ldaps - 636 + 88}"
+    s.c.server.ticket_path = "/tmp/krb5cc_501"
+    does(mut s, .Toggle(.ByTicket))
+    take(mut s, "sign-in-ticket")
+    does(mut s, .Toggle(.ByTicket))
+    s.c.secret_type(.SignIn, password)
     does(mut s, .SignIn)
     if s.c.phase != .Ready {
         std.sys.Stdio.eprintln("sign-in failed: ${s.c.refused}")

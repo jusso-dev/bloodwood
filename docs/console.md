@@ -67,6 +67,45 @@ It prints the command that opens the console against it, and the lab password.
 The options `--host`, `--port`, `--address`, `--ca`, `--user` and `--dark` fill in the form. There is
 no option for a password.
 
+### With a Kerberos ticket
+
+If you have a ticket already, you need not type your password into the console at all.
+
+![The sign-in form for a ticket: a ticket file and the Kerberos port stand in place of the account and the password](assets/console/sign-in-ticket.png)
+
+1. Get a ticket into a file, with MIT Kerberos:
+
+   ```sh
+   kinit -c FILE:$HOME/tickets morgan.reid
+   ```
+
+2. Tick **Use a Kerberos ticket and no password**, and type the full path of that file. The box knows
+   neither `$HOME` nor `~`.
+3. Press **Sign in**.
+
+| Box or option | Default | What goes in it |
+|---|---|---|
+| Ticket file, `--ticket FILE` | What `KRB5CCNAME` names, if that is a file | The file that `kinit -c FILE:…` wrote |
+| Kerberos port, `--kdc-port` | 88 | The server's `kerberos_port`. A lab on high ports has 10088, plus its offset |
+
+The console asks the KDC for a ticket to the directory, unless the file holds one. It keeps that ticket
+for this sign-in only and writes nothing back. Checking the certificate stays, so the authority's file is
+still needed. On top of it the server has to prove with Kerberos that the ticket is for it.
+
+The two proofs are not tied to each other, because Blood's TLS does not tell a program which certificate it
+checked. Somebody who holds a certificate for the server's name from the authority that you named could pass
+the ticket's proof on to the real server and use it once. With a password the same person would get the
+password itself.
+ The session has
+the rights of the ticket's owner, and it stays open when the ticket ends.
+
+Whoever can read a ticket file can act as its owner until the tickets end, so keep it to yourself, and
+remove it with `kdestroy -c FILE:$HOME/tickets`.
+
+**On macOS** the `kinit` that comes with the system keeps tickets in memory, where this console cannot read
+them. Use the one from MIT Kerberos with `-c FILE:…`. Other kinds of cache (`API:`, `KCM:`, `KEYRING:`, `DIR:`)
+cannot be read either.
+
 Nothing is sent until the server has shown a certificate that the authority you named signed, for the
 name you typed. The top bar always says which domain, server and account you are using.
 
@@ -122,6 +161,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Effective access | **Advanced**, **Effective Access** | **Check someone…** | |
 | Any attribute | **Attribute Editor** tab | Attributes page, **Edit** beside it. For one with no value, type its name in the filter | Binary ones are shown and not edited |
 | Another domain controller | **Change Domain Controller** | Sign out, and sign in to that server | |
+| Sign in as the user of this computer | Always | [With a Kerberos ticket](#with-a-kerberos-ticket) from a file | Not by itself: the ticket has to be in a file |
 | Move roles | Right-click the domain, **Operations Masters** | Not here: [`bloodwood roles`](guide/servers.md) | The functional level is fixed at 2016 |
 | Group Policy links | Group Policy Management | [**Group Policy** page](guide/group-policy.md#links-in-the-console) of the domain or a unit | Links only: no making or editing of policies, no sites, no filters |
 | Password policies, the domain's and fine-grained | Administrative Center, and the Default Domain Policy | [**Password policies**](guide/passwords.md#in-the-console), at the foot of the tree | |
@@ -156,7 +196,8 @@ milliseconds is not noticed. The console warns before a change that would take a
 to undo it, marks rights that give a lot to everyone, and says when an account is one of the
 powerful ones whose permissions the server resets by itself.
 
-**A lost connection.** The window stays as it was and asks for the password again. Typed forms and
+**A lost connection.** The window stays as it was and asks you to sign in again, with the password or the
+ticket. Typed forms and
 edits are kept. A change that was on its way is reported as "may or may not have happened".
 
 **Unsaved edits.** Anything that would take them off the screen asks first. A form with typing in it
@@ -192,6 +233,12 @@ out, such as `⟨U+202E⟩`, and a box whose value holds one does not show it ra
 | "The server did not prove that it is …, so nothing was sent." | Either the name is not the one in the certificate, such as `dc1.corp.example.test`, or the file is not the `tls/ca.pem` of this very server. Correct it. There is no button to go on without. If only DNS is the trouble, put the address in **IP address** |
 | "There is no address for …" | Type the address in **IP address** |
 | "The name or password is wrong." | Also said for an account that does not exist. Too many tries lock the account, ten unless the [policy](guide/passwords.md) says otherwise |
+| "Cannot read the ticket file …" or "… is not a ticket file." | Get one with `kinit -c FILE:…` and name that file |
+| "There is no ticket in … that is still good." | It has ended. Run `kinit` again |
+| "Cannot reach Kerberos at …" | The Kerberos port is wrong. It is `kerberos_port` in the server's settings |
+| "The KDC knows no such server." | Type the server's name as it is in the domain, such as `dc1.corp.example.test` |
+| "The clocks of this computer and the server differ too much." | Set them right. Five minutes are allowed |
+| "The server did not prove with Kerberos that it is the one the ticket is for …" | It could not open the ticket. Something else answers there with a certificate that you trust, or the server's own password in the domain is not the one it has. Find out which before you try again |
 | "This account is locked out." or "… disabled." | Another administrator can change that |
 | "The password must be changed before this account can sign in." | Change it with `kpasswd` or on a member first. The console cannot do it at sign-in |
 | "your account does not have the right to do this" | Ask for the job on the [Access page](guide/permissions.md) |
@@ -222,10 +269,11 @@ it drew, without opening a window.
 ## Known limits
 
 - Not yet used in a real window (see above).
-- It signs in over LDAPS with a name and password only: no Kerberos, no StartTLS, no certificates.
-- Connecting holds the window for as long as it takes, at most about 15 seconds.
-- A password cannot be shown or generated. The console wipes what it holds, but copies made while a
-  request is encoded are not all wiped.
+- It signs in over LDAPS only, with a password or a ticket from a file: no StartTLS, no smart cards, no
+  tickets kept in memory, and no tickets of another domain.
+- Connecting holds the window for as long as it takes: at most about 15 seconds, and about 30 with a ticket.
+- A password cannot be shown or generated. The console wipes the passwords and ticket keys that it holds,
+  but copies made while a request is encoded, or while a ticket is in use, are not all wiped.
 - A folder is read in full and sorted in the program, up to 100,000 objects. A search shows the first
   500 matches.
 - The columns are fixed, and there is no drag and drop.

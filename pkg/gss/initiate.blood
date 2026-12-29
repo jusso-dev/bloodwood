@@ -1,0 +1,27 @@
+/// The client's side of a Kerberos sign-in over GSS-API (RFC 4121 section 4.1): one token there, one
+/// back, and both sides know each other.
+namespace gss
+
+/// The checksum that carries the flags, with no channel bindings.
+priv fn flags_checksum(flags: u32) -> krb.Typed {
+    let data: Vec<u8> = [16, 0, 0, 0]
+    for _i in 0..16 { data.push(0) }
+    data.push_u32_le(flags)
+    krb.Typed { kind: 0x8003, data }
+}
+
+/// The first token, and what the answer is checked against. The server has to prove itself too.
+pub fn initiate(held: krb.Held, f: krb.Fresh) -> (Vec<u8>, krb.Proof) fails { crypt.CryptError } {
+    let made = krb.encode_proof(held, flags_checksum(C_MUTUAL | C_INTEG | C_CONF), f)?
+    (frame(KRB5, .Some(TOK_AP_REQ), made.0), made.1.clone())
+}
+
+/// Check the server's token. What comes back protects the messages after it.
+pub fn complete(p: krb.Proof, token: [u8]) -> Context fails { Bad } {
+    let framed = unframe(token)?
+    let inner = framed.1
+    if framed.0 != KRB5.to_vec() || inner.len() < 3 || inner[0] != (TOK_AP_REP >> 8).to_u8() || inner[1] != (TOK_AP_REP & 0xff).to_u8() { fail Bad { at: 0 } }
+    let got = krb.check_answer(p, inner.view_of()[2u64..]) catch { _ => fail Bad { at: 0 } }
+    let theirs = got.0.is_some()
+    Context { key: got.0 ?? p.subkey.clone(), acceptor_key: theirs, is_acceptor: false, send_seq: p.seq.to_u64(), recv_seq: got.1.to_u64() }
+}

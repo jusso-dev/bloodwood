@@ -1,0 +1,97 @@
+/// Getting the ticket that a sign-in needs: from the cache file that `kinit` wrote, or from the KDC with
+/// the ticket in it.
+namespace console
+
+/// The file that `KRB5CCNAME` names, or nothing when it names another kind of cache.
+pub fn cache_from_env(value: str) -> str {
+    let v = value.trim()
+    if std.text.lower(v).starts_with("file:") { return v[5..].clone() }
+    if v.starts_with("/") { v.clone() } else { "" }
+}
+
+priv fn fresh() -> krb.Fresh needs { std.sys.Random, std.sys.Clock } fails { Trouble } {
+    let ns = std.sys.Clock.wall().ns
+    let random = std.sys.Random.bytes(64) catch { _ => fail trouble("The system has no random bytes.") }
+    krb.Fresh { now: ns / 1_000_000_000, usec: ns / 1000 % 1_000_000, random }
+}
+
+/// A ticket for the server in the form, and what a proof with it needs.
+pub fn ticket_for(server: admin.Server) -> (krb.Held, krb.Fresh)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock }
+    fails { Trouble }
+{
+    let path = server.ticket_path.trim()
+    let name = admin.shown(path.clone())
+    let unread = trouble("Cannot read the ticket file $name. Get a ticket with: kinit -c FILE:$name")
+    // Anything but an ordinary file could keep the window waiting or have no end.
+    let about = std.sys.Fs.stat(path) catch { _ => fail unread.clone() }
+    if !(about.kind is .File) || about.len > LARGEST { fail trouble("$name is not a ticket file. A link to one is not followed.") }
+    let raw = std.sys.Fs.read(path) catch { _ => fail unread.clone() }
+    let read = try krb.read_ccache(raw)
+    // The keys in it are good until the tickets end. This wipes what was read. Copies that were made while
+    // working with it are not all wiped.
+    for i in 0u64..raw.len() { raw[i] = 0 }
+    let .Ok(all) = move read else { fail trouble("$name is not a ticket file.") }
+    let service = admin.ldap_service(server.host)
+    let f = fresh()?
+    let .Some(tgt) = krb.ticket_getter(all, f.now) else { fail trouble("There is no ticket in $name that is still good. Get one with: kinit -c FILE:$name") }
+    let ready = krb.ticket_for(all, tgt, service, f.now)
+    for h in mut all { h.wipe() }
+    defer tgt.wipe()
+    if ready is .Some(r) { return (r.clone(), fresh()?) }
+    let ask = krb.encode_ticket_request(tgt, service, f) catch { _ => fail trouble("The ticket uses a kind of encryption that this console does not know. AES is needed.") }
+    let answer = ask_kdc(server, ask)?
+    let held = krb.read_ticket_reply(answer, tgt, service, f) catch {
+        krb.NoTicket.Refused { code } => fail trouble(admin.kdc_failure(code))
+        krb.NoTicket.Damaged => fail trouble("The KDC's answer could not be read.")
+    }
+    (held, fresh()?)
+}
+
+priv const LARGEST: u64 = 1_048_576
+
+/// One request to the KDC over TCP, with its length in front (RFC 4120 section 7.2.2). It waits at most
+/// about 10 seconds. The connection needs no protection: only who holds the keys can make or read this.
+priv fn ask_kdc(server: admin.Server, message: Vec<u8>) -> Vec<u8> needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Trouble } {
+    let addr = address_of(admin.Server { host: server.host.clone(), address: server.address.clone(), port: server.kdc_port.clone() })?
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 })) catch { _ => fail trouble("Cannot reach Kerberos at ${addr.text()}. Is the port right?") }
+    defer std.sys.Net.close_quiet(move fd)
+    let silent = trouble("Kerberos at ${addr.text()} did not answer.")
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => {} }
+    let head: Vec<u8> = []
+    head.push_u32_be(message.len().to_u32())
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(head)
+    out.push_bytes(message)
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    // A ticket can be larger than what the socket takes at once.
+    let sent: u64 = 0
+    while sent < out.len() {
+        match (try std.sys.Net.send_from(fd, out, sent)) {
+            .Ok(n) => sent += n
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) || std.sys.Clock.now() > deadline { fail silent.clone() }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+        }
+    }
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        if got.len() >= 4 {
+            let b = got.view_of()
+            let want = (b[0].to_u64() << 24) | (b[1].to_u64() << 16) | (b[2].to_u64() << 8) | b[3].to_u64()
+            if want > LARGEST { fail trouble("The KDC's answer could not be read.") }
+            if b.len >= want + 4 { return b[4u64..want + 4].to_vec() }
+        }
+        if std.sys.Clock.now() > deadline { fail silent.clone() }
+        let n: u64 = match (try std.sys.Net.recv_upto(fd, mut got, 65536)) {
+            .Ok(k) => k
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail silent.clone() }
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+        }
+        if n == 0 { fail silent.clone() }
+    }
+}

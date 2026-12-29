@@ -1,0 +1,188 @@
+/// Signing in with a ticket, against the server's own KDC and LDAP code.
+namespace admin
+
+const REALM: str = "CORP.EXAMPLE.TEST"
+
+/// What `kinit` does: prove a password and keep the ticket.
+priv fn kinit(mut core: dc.Core, account: str, password: str) -> krb.Held needs { dc.Store, dc.PublicKeys, std.sys.Random } fails { crypt.CryptError, krb.Bad } {
+    let key = crypt.string_to_key(crypt.AES256_SHA1, password, dir.text_bytes("$REALM$account"), 0)?
+    let proof = krb.encode_sealed(krb.Sealed { etype: key.etype, cipher: crypt.encrypt(key, krb.U_PA_TIMESTAMP, [3u8; 16], krb.encode_timestamp(core.dit.now))? })
+    let w = asn1.Writer.new()
+    let a = w.open(asn1.app(10))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(1, 5)
+    w.ctx_int(2, 10)
+    let m = w.open(asn1.ctx(3))
+    w.raw(krb.encode_padata([krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: proof }]))
+    w.close(m)
+    let b = w.open(asn1.ctx(4))
+    let q = w.open(asn1.SEQ)
+    krb.put_flags(mut w, 0, 0)
+    krb.put_name(mut w, 1, krb.Name.new(krb.NT_PRINCIPAL, account))
+    krb.put_text(mut w, 2, REALM)
+    krb.put_name(mut w, 3, krb.Name.new(krb.NT_SRV_INST, "krbtgt/$REALM"))
+    krb.put_time(mut w, 5, core.dit.now + 36000)
+    w.ctx_int(7, 77)
+    let l = w.open(asn1.ctx(8))
+    let e = w.open(asn1.SEQ)
+    w.int(asn1.INT, 18)
+    w.close(e)
+    w.close(l)
+    w.close(q)
+    w.close(b)
+    w.close(s)
+    w.close(a)
+    let reply = core.kdc(w.finish())
+    ticket_in(reply, key, account, core.dit.now) catch {
+        asn1.Bad { at } => fail krb.Bad { at }
+        _ => ?
+    }
+}
+
+priv fn ticket_in(reply: Vec<u8>, key: crypt.Key, account: str, now: i64) -> krb.Held fails { asn1.Bad, crypt.CryptError } {
+    let top = asn1.Reader.new(reply)
+    let a = top.open(asn1.app(11))?
+    let s = a.open(asn1.SEQ)?
+    while s.peek() != asn1.ctx(5) { let _ = s.any()? }
+    let t = s.open(asn1.ctx(5))?
+    let ticket = krb.get_ticket(mut t)?
+    let e = s.open(asn1.ctx(6))?
+    let sealed = krb.get_sealed(mut e)?
+    let plain = crypt.decrypt(key, krb.U_AS_REP, sealed.cipher)?
+    let body = asn1.Reader.new(plain)
+    let p = body.open(body.peek())?
+    let q = p.open(asn1.SEQ)?
+    let session = krb.get_key(mut q, 0)?
+    krb.Held { client: krb.Name.new(krb.NT_PRINCIPAL, account), crealm: REALM.clone(), service: ticket.sname.clone(), srealm: REALM.clone(), key: session, start: now, end: now + 36000, ticket: ticket.clone() }
+}
+
+priv fn some_random(seed: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u8..64 { out.push(seed ^ (i * 3)) }
+    out
+}
+
+priv fn fresh_at(core: dc.Core, seed: u8) -> krb.Fresh { krb.Fresh { now: core.dit.now, usec: 1234, random: some_random(seed) } }
+
+/// A ticket for the server's directory, got with the one from `kinit`.
+priv fn directory_ticket(mut core: dc.Core, tgt: krb.Held) -> krb.Held needs { dc.Store, dc.PublicKeys, std.sys.Random } fails { crypt.CryptError, krb.NoTicket } {
+    let f = fresh_at(core, 9)
+    let service = ldap_service("DC1.corp.example.test")
+    let reply = core.kdc(krb.encode_ticket_request(tgt, service, f)?)
+    krb.read_ticket_reply(reply, tgt, service, f)?
+}
+
+/// A window that waits for the socket, set to sign in with a ticket.
+priv fn waiting_desk(core: dc.Core) -> Desk {
+    let d = Desk { console: Console.new(), session: dc.Session.new(core, .Tls, false) }
+    d.console.server = Server { host: "dc1.corp.example.test", port: "636", ca_path: "/lab/ca.pem", ticket_path: "/tmp/krb5cc_1" }
+    d.console.apply(.Toggle(.ByTicket))
+    d.console.apply(.SignIn)
+    d
+}
+
+test "a ticket signs in, without a password anywhere" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles, dc.NoPublicKeys } {
+        let core = lab()?
+        let tgt = kinit(mut core, "Administrator", PW)?
+        let held = directory_ticket(mut core, tgt)?
+        assert held.service.text() == "ldap/dc1.corp.example.test" && held.end > core.dit.now
+        let d = waiting_desk(core)
+        assert d.console.by_ticket && d.console.phase == .Connecting && d.console.wants.connect
+        // A password has no place in this.
+        d.console.connected()
+        assert d.console.phase == .Connecting
+        let f = fresh_at(core, 40)
+        d.console.connected_with(held, f)
+        pump(mut d, mut core)
+        if d.console.phase != .Ready { dbg(d.console.refused.clone()) }
+        assert d.console.phase == .Ready && d.console.who == "CORP\\Administrator" && d.console.user == "Administrator@$REALM"
+        // It is a full session: the account's rights count.
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        expect_quiet(d)
+        // The same proof again is refused, as a recorded one would be.
+        let again = waiting_desk(core)
+        again.console.connected_with(held, f)
+        pump(mut again, mut core)
+        assert again.console.phase == .SignedOut && !again.console.refused.is_empty()
+    }
+}
+
+test "a server that cannot open the ticket is not believed" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles, dc.NoPublicKeys } {
+        let core = lab()?
+        let tgt = kinit(mut core, "Administrator", PW)?
+        let held = directory_ticket(mut core, tgt)?
+        // One that just lets everybody in, to collect what an administrator does next.
+        let answers: Vec<(ldap.Outcome, Option<Vec<u8>>)> = [
+            (ldap.Outcome {}, .None)
+            (ldap.Outcome { code: 14 }, .Some([]))
+            (ldap.Outcome { code: 14 }, .Some([1, 2, 3, 4]))
+            (ldap.Outcome { code: 14 }, .Some(gss.frame(gss.KRB5, .Some(gss.TOK_AP_REP), [0x6f, 0x00])))
+        ]
+        for a in answers {
+            let d = waiting_desk(core)
+            d.console.connected_with(held, fresh_at(core, 50))
+            d.console.link.out.clear()
+            d.console.receive(ldap.encode_bind(1, a.0, a.1))
+            assert d.console.phase == .SignedOut && d.console.wants.hang_up
+            assert d.console.refused.contains("did not prove")
+            // Nothing more was said to it.
+            assert d.console.link.out.is_empty()
+        }
+        // One that proves itself and then ends the talk early, without the last step.
+        let d = waiting_desk(core)
+        d.console.connected_with(held, fresh_at(core, 60))
+        one_round(mut d, mut core)
+        assert d.console.phase == .SigningIn
+        d.console.receive(ldap.encode_bind(2, ldap.Outcome {}, .None))
+        assert d.console.phase == .SignedOut && d.console.refused.contains("did not prove")
+    }
+}
+
+test "answers of a KDC are only taken for the question they belong to" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles, dc.NoPublicKeys } {
+        let core = lab()?
+        let tgt = kinit(mut core, "Administrator", PW)?
+        let service = ldap_service("dc1.corp.example.test")
+        let f = fresh_at(core, 9)
+        let reply = core.kdc(krb.encode_ticket_request(tgt, service, f)?)
+        assert (try krb.read_ticket_reply(reply, tgt, service, f)).is_ok()
+        // Another question's answer, another service's, a damaged one and an old one.
+        assert (try krb.read_ticket_reply(reply, tgt, service, fresh_at(core, 10))).is_err()
+        assert (try krb.read_ticket_reply(reply, tgt, ldap_service("dc2.corp.example.test"), f)).is_err()
+        // The end of it is the part for the client. The ticket in the middle is only for the service.
+        for at in [5u64, reply.len() - 60, reply.len() - 3] {
+            let bent = reply.clone()
+            bent[at] = bent[at] ^ 0x20
+            assert (try krb.read_ticket_reply(bent, tgt, service, f)).is_err()
+        }
+        let late = krb.Fresh { now: core.dit.now + 100_000, usec: 1, random: some_random(9) }
+        assert (try krb.read_ticket_reply(reply, tgt, service, late)).is_err()
+        // A name that does not exist is said in words.
+        let nowhere = ldap_service("dc9.corp.example.test")
+        let no = core.kdc(krb.encode_ticket_request(tgt, nowhere, f)?)
+        match (try krb.read_ticket_reply(no, tgt, nowhere, f)) {
+            .Err(.Refused { code }) => assert code == 7 && kdc_failure(code).contains("no such server")
+            _ => assert false
+        }
+    }
+}
+
+test "the form asks for what each way of signing in needs" {
+    let c = Console.new()
+    c.server = Server { host: "dc1.corp.example.test", port: "636", ca_path: "/lab/ca.pem" }
+    c.apply(.SecretType { which: .SignIn, text: "half typed" })
+    c.apply(.Toggle(.ByTicket))
+    assert c.secret_len(.SignIn) == 0
+    c.apply(.SignIn)
+    assert c.refused.contains("kinit") && c.phase == .SignedOut
+    c.apply(.Type { which: .TicketFile, text: "/tmp/krb5cc_1" })
+    c.apply(.Type { which: .KdcPort, text: "zero" })
+    c.apply(.SignIn)
+    assert c.refused.contains("Kerberos port")
+    c.apply(.Type { which: .KdcPort, text: "10088" })
+    c.apply(.SignIn)
+    assert c.phase == .Connecting && c.wants.connect
+}

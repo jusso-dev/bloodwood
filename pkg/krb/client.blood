@@ -1,0 +1,209 @@
+/// The client's side: ask for a ticket to a service, prove who we are with it, and check that the
+/// service proves itself in return (RFC 4120 sections 3.2 and 3.3).
+namespace krb
+
+/// The time and the random bytes that a message needs. Each is for one message only.
+pub struct Fresh {
+    pub now: i64
+    pub usec: i64
+    /// At least 64 bytes.
+    pub random: Vec<u8>
+}
+
+/// Why there is no ticket.
+pub enum NoTicket {
+    /// The KDC said no, with this code. Nothing protects such an answer, so it is a hint and no more.
+    Refused { code: i64 }
+    /// What came back is not an answer to this request.
+    Damaged
+}
+
+/// The body of a request, in the order that the standard gives.
+priv fn encode_request_body(realm: str, service: Name, till: i64, nonce: i64) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let q = w.open(asn1.SEQ)
+    put_flags(mut w, 0, 0)
+    put_text(mut w, 2, realm)
+    put_name(mut w, 3, service)
+    put_time(mut w, 5, till)
+    w.ctx_int(7, nonce)
+    let l = w.open(asn1.ctx(8))
+    let s = w.open(asn1.SEQ)
+    for e in [crypt.AES256_SHA1, crypt.AES128_SHA1, crypt.AES256_SHA2, crypt.AES128_SHA2] { w.int(asn1.INT, e.to_i64()) }
+    w.close(s)
+    w.close(l)
+    w.close(q)
+    w.finish()
+}
+
+pub fn encode_authenticator(a: Authenticator) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.app(2))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, 5)
+    put_text(mut w, 1, a.crealm)
+    put_name(mut w, 2, a.cname)
+    if a.checksum is .Some(c) {
+        let m = w.open(asn1.ctx(3))
+        w.raw(encode_checksum(c))
+        w.close(m)
+    }
+    w.ctx_int(4, a.usec)
+    put_time(mut w, 5, a.time)
+    if a.subkey is .Some(k) { put_key(mut w, 6, k) }
+    if a.seq is .Some(n) { w.ctx_int(7, n.to_i64()) }
+    w.close(s)
+    w.close(top)
+    w.finish()
+}
+
+pub fn encode_ap_request(r: ApRequest) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.app(14))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, 5)
+    w.ctx_int(1, 14)
+    put_flags(mut w, 2, r.options)
+    let t = w.open(asn1.ctx(3))
+    put_ticket(mut w, r.ticket)
+    w.close(t)
+    let e = w.open(asn1.ctx(4))
+    put_sealed(mut w, r.authenticator)
+    w.close(e)
+    w.close(s)
+    w.close(top)
+    w.finish()
+}
+
+priv fn seal(k: crypt.Key, usage: u32, confounder: [u8], plain: [u8]) -> Sealed fails { crypt.CryptError } {
+    Sealed { etype: k.etype, cipher: crypt.encrypt(k, usage, confounder, plain)? }
+}
+
+/// The number that ties an answer to its question.
+priv fn nonce_of(f: Fresh) -> i64 { ((f.random[0].to_i64() & 0x3f) << 24) | (f.random[1].to_i64() << 16) | (f.random[2].to_i64() << 8) | f.random[3].to_i64() }
+
+/// Ask for a ticket to a service of the same realm. `tgt` comes from the cache.
+pub fn encode_ticket_request(tgt: Held, service: Name, f: Fresh) -> Vec<u8> fails { crypt.CryptError } {
+    let body = encode_request_body(tgt.srealm, service, tgt.end, nonce_of(f))
+    let sum = Typed { kind: crypt.checksum_type(tgt.key.etype)?, data: crypt.checksum(tgt.key, U_TGS_REQ_CHECKSUM, body)? }
+    let auth = encode_authenticator(Authenticator { crealm: tgt.crealm.clone(), cname: tgt.client.clone(), checksum: .Some(sum), usec: f.usec, time: f.now, subkey: .None, seq: .None })
+    let proof = encode_ap_request(ApRequest { options: 0, ticket: tgt.ticket.clone(), authenticator: seal(tgt.key, U_TGS_REQ_AUTH, f.random.view_of()[4u64..20], auth)? })
+    let w = asn1.Writer.new()
+    let top = w.open(asn1.app(12))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(1, 5)
+    w.ctx_int(2, TGS_REQ)
+    let m = w.open(asn1.ctx(3))
+    w.raw(encode_padata([Typed { kind: PA_TGS_REQ, data: proof }]))
+    w.close(m)
+    let b = w.open(asn1.ctx(4))
+    w.raw(body)
+    w.close(b)
+    w.close(s)
+    w.close(top)
+    w.finish()
+}
+
+/// Read the answer to [[encode_ticket_request]], made with the same arguments.
+pub fn read_ticket_reply(d: [u8], tgt: Held, service: Name, f: Fresh) -> Held fails { NoTicket } {
+    if d.len > 0 && d[0] == asn1.app(30) {
+        let e = kdc_error(d) catch { _ => fail .Damaged }
+        fail .Refused { code: e }
+    }
+    let got = kdc_reply(d) catch { _ => fail .Damaged }
+    let plain = crypt.decrypt(tgt.key, U_TGS_REP_SESSION, got.1.cipher) catch { _ => fail .Damaged }
+    let body = reply_body(plain) catch { _ => fail .Damaged }
+    // An old answer, or one about another service, is no answer.
+    if body.nonce != nonce_of(f) || body.srealm != tgt.srealm || std.text.lower(body.sname.text()) != std.text.lower(service.text()) { fail .Damaged }
+    if body.end <= f.now { fail .Damaged }
+    Held { client: tgt.client.clone(), crealm: tgt.crealm.clone(), service: body.sname.clone(), srealm: body.srealm.clone(), key: body.key.clone(), start: body.start, end: body.end, ticket: got.0.clone() }
+}
+
+priv fn kdc_reply(d: [u8]) -> (Ticket, Sealed) fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let a = top.open(asn1.app(13))?
+    let s = a.open(asn1.SEQ)?
+    if get_int(mut s, 0)? != 5 || get_int(mut s, 1)? != TGS_REP { fail asn1.Bad { at: 0 } }
+    if s.peek() == asn1.ctx(2) { let _ = s.any()? }
+    let _ = get_text(mut s, 3)?
+    let _ = get_name(mut s, 4)?
+    let t = s.open(asn1.ctx(5))?
+    let ticket = get_ticket(mut t)?
+    let e = s.open(asn1.ctx(6))?
+    (ticket, get_sealed(mut e)?)
+}
+
+/// The part of a KDC's answer that only the client can read. Some KDCs use the other reply's tag.
+priv fn reply_body(d: [u8]) -> ReplyBody fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let tag = top.peek()
+    if tag != asn1.app(25) && tag != asn1.app(26) { fail asn1.Bad { at: 0 } }
+    let a = top.open(tag)?
+    let s = a.open(asn1.SEQ)?
+    let key = get_key(mut s, 0)?
+    let _ = s.open(asn1.ctx(1))?
+    let nonce = get_int(mut s, 2)?
+    if s.peek() == asn1.ctx(3) { let _ = s.any()? }
+    let flags = get_flags(mut s, 4)?
+    let auth_time = get_time(mut s, 5)?
+    let start = if s.peek() == asn1.ctx(6) { get_time(mut s, 6)? } else { auth_time }
+    let end = get_time(mut s, 7)?
+    if s.peek() == asn1.ctx(8) { let _ = s.any()? }
+    let srealm = get_text(mut s, 9)?
+    let sname = get_name(mut s, 10)?
+    ReplyBody { kind: TGS_REP, key, nonce, flags, auth_time, start, end, srealm, sname }
+}
+
+/// The code of a KRB-ERROR.
+priv fn kdc_error(d: [u8]) -> i64 fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let a = top.open(asn1.app(30))?
+    let s = a.open(asn1.SEQ)?
+    while s.peek() != asn1.ctx(6) { let _ = s.any()? }
+    get_int(mut s, 6)?
+}
+
+/// What the server's proof is checked against.
+pub struct Proof {
+    /// The key that both sides know from the ticket.
+    pub session: crypt.Key
+    /// The key that this side made up for the messages after it.
+    pub subkey: crypt.Key
+    pub now: i64
+    pub usec: i64
+    pub seq: u32
+}
+
+/// Prove to a service who we are, and ask it to prove itself. `checksum` carries what the protocol
+/// around it needs, such as the flags of GSS-API.
+pub fn encode_proof(held: Held, move checksum: Typed, f: Fresh) -> (Vec<u8>, Proof) fails { crypt.CryptError } {
+    let size = crypt.key_len(held.key.etype)?
+    let subkey = crypt.Key { etype: held.key.etype, bytes: f.random.slice(20, 20 + size) }
+    let seq = nonce_of(f).to_u32()
+    let auth = encode_authenticator(Authenticator { crealm: held.crealm.clone(), cname: held.client.clone(), checksum: .Some(checksum), usec: f.usec, time: f.now, subkey: .Some(subkey.clone()), seq: .Some(seq) })
+    let request = encode_ap_request(ApRequest { options: AP_MUTUAL, ticket: held.ticket.clone(), authenticator: seal(held.key, U_AP_REQ_AUTH, f.random.view_of()[4u64..20], auth)? })
+    (request, Proof { session: held.key.clone(), subkey, now: f.now, usec: f.usec, seq })
+}
+
+/// Check the server's answer to [[encode_proof]]: only who could open the ticket can send back our
+/// own time. Gives the key that the server added, if it did, and the number it counts from.
+pub fn check_answer(p: Proof, d: [u8]) -> (Option<crypt.Key>, u32) fails { Bad } {
+    let sealed = decode_ap_reply(d)?
+    let plain = crypt.decrypt(p.session, U_AP_REP, sealed.cipher) catch { _ => fail Bad { at: 0 } }
+    let got = ap_answer(plain) catch { asn1.Bad { at } => fail Bad { at } }
+    if got.0 != p.now || got.1 != p.usec { fail Bad { at: 0 } }
+    (got.2.clone(), got.3)
+}
+
+priv fn ap_answer(d: [u8]) -> (i64, i64, Option<crypt.Key>, u32) fails { asn1.Bad } {
+    let top = asn1.Reader.new(d)
+    let a = top.open(asn1.app(27))?
+    let s = a.open(asn1.SEQ)?
+    let time = get_time(mut s, 0)?
+    let usec = get_int(mut s, 1)?
+    let key: Option<crypt.Key> = .None
+    if s.peek() == asn1.ctx(2) { key = .Some(get_key(mut s, 2)?) }
+    let seq = if s.peek() == asn1.ctx(3) { get_int(mut s, 3)? } else { 0 }
+    if seq < 0 || seq > 0xffff_ffff { fail asn1.Bad { at: 0 } }
+    (time, usec, key, seq.to_u32())
+}

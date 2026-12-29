@@ -193,6 +193,35 @@ priv fn impostors(mut d: Day, other_ca: str) needs { ui.WindowHost, std.sys.Fs, 
     d.c.server.host = host
 }
 
+/// Sign in with tickets that MIT Kerberos got, and with files that will not do.
+priv fn tickets(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    sign_out(mut d)
+    let page = ui.key("app").child("root").child("signin").child("card").child("form")
+    click(mut d, page.child("byticket").child("b"))
+    expect(mut d, "the form asks for a ticket file in place of a password", d.c.by_ticket && d.r.w.rect_of(page.child("password")).is_none())
+    // The lab's KDC. The LDAPS port here is the one of the forwarder, a thousand up.
+    let ldaps = std.num.parse_i64(d.c.server.port) catch { _ => 0 }
+    d.c.server.kdc_port = "${ldaps - 1000 - 636 + 88}"
+    for wrong in [("nothing", "Cannot read"), ("junk", "is not a ticket file"), ("pipe", "is not a ticket file")] {
+        d.c.server.ticket_path = "${d.folder}/${wrong.0}"
+        click(mut d, page.child("go").child("signin"))
+        expect(mut d, "${wrong.0} for a ticket is refused in words", d.c.phase == .SignedOut && d.c.refused.contains(wrong.1))
+    }
+    for name in ["ticket", "ready"] {
+        d.c.server.ticket_path = "${d.folder}/$name"
+        click(mut d, page.child("go").child("signin"))
+        expect(mut d, "signing in with ${if name == "ready" { "a ticket that is there already" } else { "a ticket from kinit" }}", d.c.phase == .Ready && d.c.who == "CORP\\morgan.reid" && d.c.user == "morgan.reid@CORP.EXAMPLE.TEST")
+        sign_out(mut d)
+    }
+    // Without the ticket for the directory, a KDC that is not there is noticed.
+    d.c.server.ticket_path = "${d.folder}/ticket"
+    d.c.server.kdc_port = "9"
+    click(mut d, page.child("go").child("signin"))
+    expect(mut d, "a KDC that cannot be reached is said", d.c.phase == .SignedOut && d.c.refused.contains("Cannot reach Kerberos"))
+    click(mut d, page.child("byticket").child("b"))
+    sign_in(mut d, "morgan.reid@corp.example.test")
+}
+
 priv fn helpdesk(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     sign_in(mut d, "morgan.reid@corp.example.test")
     expect(mut d, "signing in by keyboard", d.c.phase == .Ready && d.c.who == "CORP\\morgan.reid")
@@ -531,6 +560,7 @@ pub fn main() -> u8 {
             permissions(mut d)
             policies(mut d)
             links(mut d)
+            tickets(mut d)
             few_rights(mut d)
         }
         std.sys.Stdio.eprintln("${d.passed} passed, ${d.failed} failed")

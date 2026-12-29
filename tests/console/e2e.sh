@@ -40,6 +40,19 @@ python3 -I tests/console/forward.py "$front" "$port" "$work" &
 forwarder=$!
 sleep 0.5
 
+# Tickets from MIT Kerberos, for signing in without a password: one that gets others, and one file that
+# holds the ticket for the directory already. The settings are for this run only.
+KRB=${KRB5_BIN:-/opt/homebrew/opt/krb5/bin}; [ -d "$KRB" ] || KRB=/usr/bin
+printf '[libdefaults]\n default_realm = CORP.EXAMPLE.TEST\n dns_lookup_kdc = false\n[realms]\n CORP.EXAMPLE.TEST = {\n  kdc = 127.0.0.1:%s\n }\n' $((10088 + offset)) > "$work/krb5.conf"
+export KRB5_CONFIG=$work/krb5.conf
+if [ "$what" = day ]; then
+    for name in ticket ready; do echo 'Gum-Nut-Harbour-2027' | "$KRB/kinit" -c "FILE:$work/$name" morgan.reid > /dev/null || { echo "kinit failed" >&2; exit 1; }; done
+    "$KRB/kvno" -q -c "FILE:$work/ready" ldap/dc1.corp.example.test || exit 1
+    echo "not a ticket" > "$work/junk"
+    # A pipe that nobody writes to would hold the window for ever.
+    mkfifo "$work/pipe"
+fi
+
 cp build/bloodwood-e2e "$work/" || exit 1
 cd "$work" || exit 1
 timeout -k 5 240 ./bloodwood-e2e "$what" "$work/lab/tls/ca.pem" "$work/other/tls/ca.pem" "$front" "$work"

@@ -120,12 +120,24 @@ pub fn sign_in_form(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         labelled(mut v, "ca", "Certificate authority file", l) { mut v =>
             input(mut v, "ca", "Certificate authority file", c.server.ca_path, "/path/to/tls/ca.pem", .Fill, l, ca_typed, .SignIn)
         }
-        labelled(mut v, "user", "Account", l) { mut v =>
-            input(mut v, "user", "Account", c.user, "ann@corp.example.test or CORP\\ann", .Fill, l, user_typed, .SignIn)
+        if c.by_ticket {
+            v.row("ticket", ui.Box { gap: 10.0 }) { mut v =>
+                v.col("file", ui.Box {}) { mut v =>
+                    labelled(mut v, "f", "Ticket file, from kinit -c FILE:…", l) { mut v => input(mut v, "file", "Ticket file", c.server.ticket_path, "/tmp/krb5cc_501", .Fill, l, ticket_typed, .SignIn) }
+                }
+                v.col("port", ui.Box { w: .Fixed { pt: 106.0 } }) { mut v =>
+                    labelled(mut v, "f", "Kerberos port", l) { mut v => input(mut v, "port", "Kerberos port", c.server.kdc_port, "88", .Fill, l, kdc_port_typed, .SignIn) }
+                }
+            }
+        } else {
+            labelled(mut v, "user", "Account", l) { mut v =>
+                input(mut v, "user", "Account", c.user, "ann@corp.example.test or CORP\\ann", .Fill, l, user_typed, .SignIn)
+            }
+            labelled(mut v, "password", "Password", l) { mut v =>
+                secret(mut v, "password", "", .SignIn, c, l, .SignIn)
+            }
         }
-        labelled(mut v, "password", "Password", l) { mut v =>
-            secret(mut v, "password", "", .SignIn, c, l, .SignIn)
-        }
+        tick(mut v, "byticket", "Use a Kerberos ticket and no password", c.by_ticket, l, .Toggle(.ByTicket))
         if !c.refused.is_empty() {
             let st = v.style(ui.Style { color: .Some(l.bad), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
             v.text("refused", c.refused, st)
@@ -142,6 +154,8 @@ priv fn host_typed(move s: str) -> admin.Msg { .Type { which: .Host, text: s.clo
 priv fn port_typed(move s: str) -> admin.Msg { .Type { which: .Port, text: s.clone() } }
 priv fn address_typed(move s: str) -> admin.Msg { .Type { which: .Address, text: s.clone() } }
 priv fn ca_typed(move s: str) -> admin.Msg { .Type { which: .CaPath, text: s.clone() } }
+priv fn ticket_typed(move s: str) -> admin.Msg { .Type { which: .TicketFile, text: s.clone() } }
+priv fn kdc_port_typed(move s: str) -> admin.Msg { .Type { which: .KdcPort, text: s.clone() } }
 priv fn user_typed(move s: str) -> admin.Msg { .Type { which: .User, text: s.clone() } }
 
 priv fn sign_in_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {

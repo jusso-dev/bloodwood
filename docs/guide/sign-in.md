@@ -39,6 +39,9 @@ kpasswd ann
 
 `klist -e` shows `aes256-cts-hmac-sha1-96` for a normal ticket.
 
+The [console](../console.md#with-a-kerberos-ticket) can use the ticket too, with
+`kinit -c FILE:$HOME/tickets ann`.
+
 ## How the password is proved
 
 | Way | When | What somebody who records it can do |
