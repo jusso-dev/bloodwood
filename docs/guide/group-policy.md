@@ -136,8 +136,8 @@ unit. WMI filters are not evaluated by the server.
 
 **What changes on upgrade:** until 29 December 2026 `bloodwood gpo link` put a new link where it won over
 the others, and `gpo links` listed the winner last. Linking again made that policy the winner,
-switched it on and ended enforcing unless `--enforced` was given. Now it changes nothing by itself, so a
-script that relied on this needs `--order 1`. Links that exist keep their order. Look at `gpo links` once, and
+switched it on and ended enforcing unless `--enforced` was given. Now it changes nothing by itself. A
+script that relied on this needs `--order 1 --on`, with `--enforced` or `--not-enforced`. Links that exist keep their order. Look at `gpo links` once, and
 move what is not where you want it.
 
 **Tested with** `samba-tool gpo`, `samba-gpupdate`, and Windows Server 2025

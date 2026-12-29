@@ -1767,6 +1767,20 @@ priv fn policies_of(mut d: Desk, mut core: dc.Core, dn: str) needs { dc.Store, d
     assert d.console.linked.loaded && d.console.linked.problem.is_empty()
 }
 
+/// Press a button of the link that is stored at this place.
+priv fn on_link(mut d: Desk, mut core: dc.Core, what: str, at: u64) needs { dc.Store, dc.Files, std.sys.Random } {
+    let list = d.console.linked.levels[0].links()
+    let policy: str = if at < list.len() { list[at].dn.clone() } else { "" }
+    let m: Msg = match what {
+        "Unlink" => .Unlink { at, policy }
+        "EnforceLink" => .EnforceLink { at, policy }
+        "SwitchLink" => .SwitchLink { at, policy }
+        "Up" => .MoveLink { at, policy, up: true }
+        _ => .MoveLink { at, policy, up: false }
+    }
+    does(mut d, mut core, move m)
+}
+
 test "policies are linked, ordered, enforced, kept out and unlinked" {
     provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
         let core = lab()?
@@ -1791,11 +1805,11 @@ test "policies are linked, ordered, enforced, kept out and unlinked" {
         does(mut d, mut core, .Submit)
         assert reach(d) == "Desk rules, Screen lock, Default Domain Policy"
         assert d.console.linked.levels[0].links_raw.starts_with("[LDAP://$lock;0]")
-        does(mut d, mut core, .MoveLink { at: 0, up: true })
+        on_link(mut d, mut core, "Up", 0)
         assert reach(d) == "Screen lock, Desk rules, Default Domain Policy"
         // The ends of the list stay where they are.
-        does(mut d, mut core, .MoveLink { at: 1, up: true })
-        does(mut d, mut core, .MoveLink { at: 0, up: false })
+        on_link(mut d, mut core, "Up", 1)
+        on_link(mut d, mut core, "Down", 0)
         assert reach(d) == "Screen lock, Desk rules, Default Domain Policy"
 
         // Keeping out says what goes, and enforcing beats it.
@@ -1805,23 +1819,23 @@ test "policies are linked, ordered, enforced, kept out and unlinked" {
         expect_quiet(d)
         assert reach(d) == "Screen lock, Desk rules, Default Domain Policy!"
         policies_of(mut d, mut core, DOMAIN)
-        does(mut d, mut core, .EnforceLink(0))
+        on_link(mut d, mut core, "EnforceLink", 0)
         policies_of(mut d, mut core, people)
         assert reach(d) == "Default Domain Policy*, Screen lock, Desk rules"
         does(mut d, mut core, .BlockAbove)
         assert !d.console.has_confirm && !d.console.linked.levels[0].blocks()
 
         // Off, on, and gone. Only what takes something away asks.
-        does(mut d, mut core, .SwitchLink(1))
+        on_link(mut d, mut core, "SwitchLink", 1)
         assert d.console.confirm.title == "Switch off the link to Screen lock?"
         does(mut d, mut core, .Yes)
         assert reach(d) == "Default Domain Policy*, Desk rules"
-        does(mut d, mut core, .SwitchLink(1))
+        on_link(mut d, mut core, "SwitchLink", 1)
         assert !d.console.has_confirm && reach(d) == "Default Domain Policy*, Screen lock, Desk rules"
-        does(mut d, mut core, .Unlink(0))
+        on_link(mut d, mut core, "Unlink", 0)
         assert d.console.confirm.title == "Unlink Desk rules?"
         does(mut d, mut core, .Yes)
-        does(mut d, mut core, .Unlink(0))
+        on_link(mut d, mut core, "Unlink", 0)
         does(mut d, mut core, .Yes)
         expect_quiet(d)
         assert reach(d) == "Default Domain Policy*" && d.console.linked.levels[0].links_raw.is_empty()
@@ -1843,8 +1857,8 @@ test "two people linking at once lose nothing, and odd lists are left alone" {
         }
         let two = admin_desk(mut core)
         policies_of(mut two, mut core, people)
-        does(mut one, mut core, .EnforceLink(0))
-        does(mut two, mut core, .MoveLink { at: 0, up: true })
+        on_link(mut one, mut core, "EnforceLink", 0)
+        on_link(mut two, mut core, "Up", 0)
         let .Some(n) = two.console.notice else { assert false; return }
         assert n.bad && n.text.contains("changed by someone else")
         // The list on screen is the new one, and the move now works.
@@ -1857,7 +1871,7 @@ test "two people linking at once lose nothing, and odd lists are left alone" {
         let _ = core.dit.commit()
         does(mut one, mut core, .Refresh)
         assert !one.console.may_link() && reach(one).starts_with("Alpha")
-        does(mut one, mut core, .Unlink(0))
+        on_link(mut one, mut core, "Unlink", 0)
         assert !one.console.has_confirm
 
         // Somebody with few rights sees the order and cannot change it. A late answer does no harm.
@@ -1895,9 +1909,9 @@ test "a link form keeps up with what others do" {
         expect_quiet(one)
         assert reach(one) == "Alpha, Beta, Default Domain Policy"
         // A switched-off link that is enforced counts nowhere yet, and the console says so.
-        does(mut one, mut core, .SwitchLink(0))
+        on_link(mut one, mut core, "SwitchLink", 0)
         does(mut one, mut core, .Yes)
-        does(mut one, mut core, .EnforceLink(0))
+        on_link(mut one, mut core, "EnforceLink", 0)
         if one.console.notice is .Some(n) { assert n.text.contains("once its link is switched on") }
         assert reach(one) == "Alpha, Default Domain Policy"
         // A policy that also comes another way is not said to go.
@@ -1923,6 +1937,50 @@ test "a link form keeps up with what others do" {
         assert !one.console.has_open && !one.console.has_sheet
         does(mut one, mut core, .Type { which: .Picker, text: "x" })
         assert one.console.phase == .Ready
+    }
+}
+
+test "a click on a link that waited does not land on another one" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = helpdesk(mut core)
+        let a = add_gpo(mut core, "11111111-0000-4000-8000-000000000001", "Alpha")?
+        let b = add_gpo(mut core, "11111111-0000-4000-8000-000000000002", "Beta")?
+        let people = "OU=People,$DOMAIN"
+        for x in [a.clone(), b.clone()] {
+            policies_of(mut one, mut core, people)
+            does(mut one, mut core, .LinkPolicy)
+            does(mut one, mut core, .Choose(x.clone()))
+            does(mut one, mut core, .Submit)
+        }
+        let two = admin_desk(mut core)
+        policies_of(mut two, mut core, people)
+        // Unsaved typing holds the click back, and meanwhile the two links change places.
+        does(mut one, mut core, .Field { attr: "description", text: "Everybody" })
+        on_link(mut one, mut core, "EnforceLink", 0)
+        assert one.console.held.is_some()
+        on_link(mut two, mut core, "Up", 0)
+        expect_quiet(two)
+        one.console.load_links()
+        does(mut one, mut core, .Nothing)
+        does(mut one, mut core, .DropEdits)
+        if one.console.notice is .Some(n) { assert n.bad && n.text.contains("changed meanwhile") } else { assert false }
+        for l in one.console.linked.levels[0].links() { assert !l.enforced() }
+
+        // An answer for another form's search does not fill the one that offers policies.
+        does(mut one, mut core, .Turn(.Access))
+        one.console.apply(.HandOver)
+        one.console.apply(.Cancel)
+        does(mut one, mut core, .Nothing)
+        policies_of(mut one, mut core, "OU=People,$DOMAIN")
+        one.console.apply(.Turn(.Access))
+        does(mut one, mut core, .Nothing)
+        one.console.apply(.HandOver)
+        one.console.apply(.Cancel)
+        one.console.apply(.Turn(.Policies))
+        one.console.apply(.LinkPolicy)
+        does(mut one, mut core, .Nothing)
+        if one.console.has_sheet { for r in one.console.sheet.results { assert r.dn.contains("CN=Policies,CN=System,") } }
     }
 }
 

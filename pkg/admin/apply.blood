@@ -5,7 +5,7 @@ namespace admin
 priv fn leaves(m: Msg) -> bool {
     match m {
         .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .OpenPolicy(_) | .SignOut | .CloseWindow => true
-        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .Unlink(_) | .MoveLink { .. } | .EnforceLink(_) | .SwitchLink(_) | .BlockAbove => true
+        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .Unlink { .. } | .MoveLink { .. } | .EnforceLink { .. } | .SwitchLink { .. } | .BlockAbove => true
         _ => false
     }
 }
@@ -71,10 +71,10 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .ApplyPolicy => c.ask_apply_policy()
         .LeavePolicy(dn) => c.leave_policy(dn)
         .LinkPolicy => c.ask_link()
-        .Unlink(at) => c.unlink(at)
-        .MoveLink { at, up } => c.move_link(at, up)
-        .EnforceLink(at) => c.enforce_link(at)
-        .SwitchLink(at) => c.switch_link(at)
+        .Unlink { at, policy } => if c.link_is(at, policy) { c.unlink(at) }
+        .MoveLink { at, policy, up } => if c.link_is(at, policy) { c.move_link(at, up) }
+        .EnforceLink { at, policy } => if c.link_is(at, policy) { c.enforce_link(at) }
+        .SwitchLink { at, policy } => if c.link_is(at, policy) { c.switch_link(at) }
         .BlockAbove => c.switch_block()
         .Search => c.run_search()
         .ClearSearch => {
@@ -208,10 +208,10 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .NewPolicy => .NewPolicy
         .ApplyPolicy => .ApplyPolicy
         .LinkPolicy => .LinkPolicy
-        .Unlink(at) => .Unlink(at)
-        .MoveLink { at, up } => .MoveLink { at, up }
-        .EnforceLink(at) => .EnforceLink(at)
-        .SwitchLink(at) => .SwitchLink(at)
+        .Unlink { at, policy } => .Unlink { at, policy: policy.clone() }
+        .MoveLink { at, policy, up } => .MoveLink { at, policy: policy.clone(), up }
+        .EnforceLink { at, policy } => .EnforceLink { at, policy: policy.clone() }
+        .SwitchLink { at, policy } => .SwitchLink { at, policy: policy.clone() }
         .BlockAbove => .BlockAbove
         _ => .Dismiss
     }

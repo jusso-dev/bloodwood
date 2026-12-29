@@ -55,14 +55,15 @@ check "a member applies the policy with samba-gpupdate" bash -c "printf 'apply g
 # Bloodwood takes for the winner has to be what a member does.
 stored() { ldapsearch -N -Q -LLL -o ldif-wrap=no -Y GSSAPI -H ldap://$S -b DC=corp,DC=example,DC=test -s base gPLink | sed -n 's/^gPLink: //p'; }
 swap_links() { printf 'dn: DC=corp,DC=example,DC=test\nchangetype: modify\nreplace: gPLink\ngPLink: %s\n' "$1" | ldapmodify -N -Q -Y GSSAPI -H ldap://$S > /dev/null; }
-applied() { kinit -k 'CLIENT1$' && timeout 90 samba-gpupdate --force --target=Computer -P -d1; cat /etc/motd; }
+# A failed update would leave the old message there, so it has to end the check.
+applied() { : > /etc/motd; kinit -k 'CLIENT1$' && timeout 90 samba-gpupdate --force --target=Computer -P -d1 > /tmp/applied.log 2>&1 && cat /etc/motd > /tmp/motd; }
 export -f stored swap_links applied
 as administrator "$PASSWORD"
 gpo create 'Rival rules' > /tmp/c2; RIVAL=$(grep -o '{[0-9A-F-]*}' /tmp/c2 | head -1); export RIVAL
 gpo manage motd set "$RIVAL" 'Banksia says hello' > /dev/null
-check "a new link loses against the one that is there" bash -c "gpo setlink DC=corp,DC=example,DC=test \$RIVAL > /dev/null && stored | tee /tmp/links | grep -qi \"\$RIVAL.*\$ID\" && applied | has -q 'Snowgum says hello'"
+check "a new link loses against the one that is there" bash -c "gpo setlink DC=corp,DC=example,DC=test \$RIVAL > /dev/null && stored | tee /tmp/links | grep -qi \"\$RIVAL.*\$ID\" && applied && has -q 'Snowgum says hello' < /tmp/motd"
 as administrator "$PASSWORD"
-check "the last link in the stored list wins" bash -c "P='CN=Policies,CN=System,DC=corp,DC=example,DC=test'; swap_links \"[LDAP://CN=\$ID,\$P;0][LDAP://CN=\$RIVAL,\$P;0]\" && applied | has -q 'Banksia says hello'"
+check "the last link in the stored list wins" bash -c "P='CN=Policies,CN=System,DC=corp,DC=example,DC=test'; swap_links \"[LDAP://CN=\$ID,\$P;0][LDAP://CN=\$RIVAL,\$P;0]\" && applied && has -q 'Banksia says hello' < /tmp/motd"
 as administrator "$PASSWORD"
 gpo del "$RIVAL" > /dev/null
 

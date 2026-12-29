@@ -141,6 +141,7 @@ pub fn Console.link_step(c: Console) -> Result<Step, str> {
         let dn = c.sheet.chosen[i].dn.clone()
         // Somebody else may have linked it since it was chosen.
         if here.any({ l => same_dn(l.dn, dn) }) { continue }
+        if !c.linked.all.any({ g => same_dn(g.dn, dn) }) { return .Err("${c.sheet.chosen[i].name} is not a policy.") }
         next.push(dir.GpoLink { dn, options: 0 })
     }
     if next.is_empty() { return .Err("They are linked here already.") }
@@ -173,6 +174,15 @@ pub fn Console.offer_policies(mut c: Console) {
 priv fn Console.change_links(mut c: Console, next: Vec<dir.GpoLink>, done: str) {
     let step = c.links_step(next)
     c.start(done, [move step], .Reload, "")
+}
+
+/// Whether the link at this place is still the one that somebody pointed at.
+pub fn Console.link_is(mut c: Console, at: u64, policy: str) -> bool {
+    if !c.may_link() { return false }
+    let list = c.linked.levels[0].links()
+    if at < list.len() { if same_dn(list[at].dn, policy) { return true } }
+    c.complain("The links here have changed meanwhile, so nothing was done. Look at them again.")
+    false
 }
 
 /// Move a link up, so that it wins over the one above it, or down. `at` counts as stored.

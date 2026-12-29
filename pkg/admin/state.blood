@@ -466,6 +466,7 @@ pub fn Console.show_sheet(mut c: Console, move s: Sheet) {
     // Nor does a new form take answers that an earlier one asked for.
     c.gen += 1
     c.token_gen = c.gen
+    c.picker_gen = c.gen
     c.sheet = move s
     c.has_sheet = true
 }

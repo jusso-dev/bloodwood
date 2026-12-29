@@ -13,12 +13,12 @@ priv fn link_card(mut v: ui.View<admin.Msg>, at: u64, place: u64, of: u64, link:
         if !notes.is_empty() { prose(mut v, "note", "${std.text.join(notes, ". ")}.", if link.disabled() { l.warn } else { l.muted }, INNER - 26.0) }
         if editable {
             v.row("do", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
-                if place > 1 { button(mut v, "up", "Up", .Quiet, l, .MoveLink { at, up: true }) }
-                if place < of { button(mut v, "down", "Down", .Quiet, l, .MoveLink { at, up: false }) }
-                button(mut v, "enforce", if link.enforced() { "Stop enforcing" } else { "Enforce" }, .Quiet, l, .EnforceLink(at))
-                button(mut v, "switch", if link.disabled() { "Switch on" } else { "Switch off" }, .Quiet, l, .SwitchLink(at))
+                if place > 1 { button(mut v, "up", "Up", .Quiet, l, .MoveLink { at, policy: link.dn.clone(), up: true }) }
+                if place < of { button(mut v, "down", "Down", .Quiet, l, .MoveLink { at, policy: link.dn.clone(), up: false }) }
+                button(mut v, "enforce", if link.enforced() { "Stop enforcing" } else { "Enforce" }, .Quiet, l, .EnforceLink { at, policy: link.dn.clone() })
+                button(mut v, "switch", if link.disabled() { "Switch on" } else { "Switch off" }, .Quiet, l, .SwitchLink { at, policy: link.dn.clone() })
                 gap(mut v, "far")
-                button(mut v, "unlink", "Unlink", .Quiet, l, .Unlink(at))
+                button(mut v, "unlink", "Unlink", .Quiet, l, .Unlink { at, policy: link.dn.clone() })
             }
         }
     }
