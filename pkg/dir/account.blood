@@ -181,14 +181,9 @@ pub fn Dit.foreign_token(d: Dit, theirs: Vec<sec.Sid>) -> sec.Token {
     sec.Token { sids }
 }
 
-/// The token of a client that has not authenticated.
-pub fn Dit.anonymous_token(d: Dit) -> sec.Token {
-    let sids: Vec<sec.Sid> = [sec.anonymous()]
-    // The seventh character of dSHeuristics lets anonymous clients past bind and rootDSE. The
-    // Everyone SID stays out unless that is set.
-    if d.heuristic(7) == '2' { sids.push(sec.everyone()) }
-    sec.Token { sids }
-}
+/// The token of a client that has not authenticated. It is not part of Everyone, and the switch in
+/// dSHeuristics that made it so in Active Directory does nothing here.
+pub fn Dit.anonymous_token(_d: Dit) -> sec.Token { sec.Token { sids: [sec.anonymous()] } }
 
 /// Add the groups that hold a well-known SID through a foreign security principal.
 priv fn Dit.add_well_known_groups(d: Dit, mut sids: Vec<sec.Sid>) {
@@ -371,8 +366,6 @@ pub fn Dit.salt_for(d: Dit, o: Obj) -> str {
 /// Settings that weaken security for old clients. Everything is off unless an administrator asks.
 @derive(Copy)
 pub struct Legacy {
-    /// Keep the NT hash, which RC4 Kerberos and NTLM need.
-    pub nt_hash: bool = false
     /// Keep the MD4 hash of computer passwords, which the Netlogon secure channel needs.
     pub channel_hash: bool = false
 }
@@ -488,7 +481,6 @@ pub fn Dit.set_password(d: Dit, mut o: Obj, password: str, legacy: Legacy) fails
         let k = crypt.string_to_key(e, password, text_bytes(salt), 0) catch { _ => fail fault(OTHER, 0x1f, "Could not derive a key") }
         keys.push(k)
     }
-    if legacy.nt_hash { keys.push(crypt.Key { etype: crypt.RC4_HMAC, bytes: crypt.nt_hash(password) }) }
     let is_machine = (o.int(A_USER_ACCOUNT_CONTROL) ?? 0) & (UAC_WORKSTATION | UAC_SERVER) != 0
     if legacy.channel_hash && is_machine { keys.push(crypt.Key { etype: CHANNEL_KEY, bytes: crypt.nt_hash(password) }) }
     d.store_keys(mut o, Generation { kvno, salt, keys })

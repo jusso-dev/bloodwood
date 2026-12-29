@@ -1,12 +1,11 @@
-/// Kerberos encryption and checksum profiles: RFC 3961 framework, RFC 3962 (AES with SHA-1),
-/// RFC 8009 (AES with SHA-2) and RFC 4757 (RC4, for compatibility only).
+/// Kerberos encryption and checksum profiles: RFC 3961 framework, RFC 3962 (AES with SHA-1) and
+/// RFC 8009 (AES with SHA-2). DES and RC4 are left out on purpose.
 namespace crypt
 
 pub const AES128_SHA1: i32 = 17
 pub const AES256_SHA1: i32 = 18
 pub const AES128_SHA2: i32 = 19
 pub const AES256_SHA2: i32 = 20
-pub const RC4_HMAC: i32 = 23
 
 pub const SUM_SHA1_AES128: i32 = 15
 pub const SUM_SHA1_AES256: i32 = 16
@@ -22,14 +21,14 @@ pub struct Key {
 
 pub fn key_len(etype: i32) -> u64 fails { CryptError } {
     match etype {
-        17 | 19 | 23 => 16
+        17 | 19 => 16
         18 | 20 => 32
         _ => fail CryptError.Unsupported { etype }
     }
 }
 
-/// Confounder length: how many random bytes [[encrypt]] needs.
-pub fn confounder_len(etype: i32) -> u64 { if etype == RC4_HMAC { 8 } else { 16 } }
+/// How many random bytes [[encrypt]] needs.
+pub const CONFOUNDER: u64 = 16
 
 pub fn checksum_type(etype: i32) -> i32 fails { CryptError } {
     match etype {
@@ -37,7 +36,6 @@ pub fn checksum_type(etype: i32) -> i32 fails { CryptError } {
         18 => SUM_SHA1_AES256
         19 => SUM_SHA256_AES128
         20 => SUM_SHA384_AES256
-        23 => SUM_HMAC_MD5
         _ => fail CryptError.Unsupported { etype }
     }
 }
@@ -49,7 +47,6 @@ pub fn checksum_etype(sum: i32) -> i32 fails { CryptError } {
         16 => AES256_SHA1
         19 => AES128_SHA2
         20 => AES256_SHA2
-        -138 => RC4_HMAC
         _ => fail CryptError.Unsupported { etype: sum }
     }
 }
@@ -150,41 +147,21 @@ priv fn mac(etype: i32, key: [u8], data: [u8]) -> Vec<u8> {
 
 priv fn tag_len(etype: i32) -> u64 {
     match etype {
-        19 | 23 => 16
+        19 => 16
         20 => 24
         _ => 12
     }
 }
 
 /// Bytes [[encrypt]] adds to the plaintext.
-pub fn overhead(etype: i32) -> u64 { confounder_len(etype) + tag_len(etype) }
+pub fn overhead(etype: i32) -> u64 { CONFOUNDER + tag_len(etype) }
 
-/// RFC 4757 maps a few key usage numbers before use.
-priv fn rc4_usage(usage: u32) -> Vec<u8> {
-    let mapped: u32 = match usage {
-        3 => 8
-        9 => 8
-        23 => 13
-        _ => usage
-    }
-    let b: std.bytes.Bytes = std.bytes.Bytes.new()
-    b.push_u32_le(mapped)
-    b.into_vec()
-}
-
-/// Encrypt `plain`. `confounder` must be [[confounder_len]] fresh random bytes.
+/// Encrypt `plain`. `confounder` must be [[CONFOUNDER]] fresh random bytes.
 pub fn encrypt(k: Key, usage: u32, confounder: [u8], plain: [u8]) -> Vec<u8> fails { CryptError } {
-    if confounder.len() != confounder_len(k.etype) { fail CryptError.TooShort }
+    if confounder.len() != CONFOUNDER { fail CryptError.TooShort }
     if k.bytes.len() != key_len(k.etype)? { fail CryptError.BadKey }
     let body: Vec<u8> = confounder.to_vec()
     body.push_bytes(plain)
-    if k.etype == RC4_HMAC {
-        let k1 = hmac_md5(k.bytes, rc4_usage(usage))
-        let tag = hmac_md5(k1, body)
-        let k3 = hmac_md5(k1, tag)
-        tag.push_bytes(rc4(k3, body))
-        return tag
-    }
     let ke = AesKey.new(usage_key(k, usage, .Encrypt)?)?
     let ki = usage_key(k, usage, .Integrity)?
     let out = cts_encrypt(ke, body)?
@@ -201,15 +178,7 @@ pub fn encrypt(k: Key, usage: u32, confounder: [u8], plain: [u8]) -> Vec<u8> fai
 /// Check and decrypt what [[encrypt]] made.
 pub fn decrypt(k: Key, usage: u32, sealed: [u8]) -> Vec<u8> fails { CryptError } {
     if k.bytes.len() != key_len(k.etype)? { fail CryptError.BadKey }
-    let conf = confounder_len(k.etype)
     if sealed.len() < overhead(k.etype) { fail CryptError.TooShort }
-    if k.etype == RC4_HMAC {
-        let k1 = hmac_md5(k.bytes, rc4_usage(usage))
-        let k3 = hmac_md5(k1, sealed[..16])
-        let body = rc4(k3, sealed[16..])
-        if !std.crypto.ct_eq(hmac_md5(k1, body), sealed[..16]) { fail CryptError.Integrity }
-        return body.slice(conf, body.len())
-    }
     let cut = sealed.len() - tag_len(k.etype)
     let ke = AesKey.new(usage_key(k, usage, .Encrypt)?)?
     let ki = usage_key(k, usage, .Integrity)?
@@ -218,21 +187,15 @@ pub fn decrypt(k: Key, usage: u32, sealed: [u8]) -> Vec<u8> fails { CryptError }
         signed.push_bytes(sealed[..cut])
         if !std.crypto.ct_eq(mac(k.etype, ki, signed), sealed[cut..]) { fail CryptError.Integrity }
         let body = cts_decrypt(ke, sealed[..cut])?
-        return body.slice(conf, body.len())
+        return body.slice(CONFOUNDER, body.len())
     }
     let body = cts_decrypt(ke, sealed[..cut])?
     if !std.crypto.ct_eq(mac(k.etype, ki, body), sealed[cut..]) { fail CryptError.Integrity }
-    body.slice(conf, body.len())
+    body.slice(CONFOUNDER, body.len())
 }
 
 /// Keyed checksum of `data`, of the type [[checksum_type]] names for the key.
 pub fn checksum(k: Key, usage: u32, data: [u8]) -> Vec<u8> fails { CryptError } {
-    if k.etype == RC4_HMAC {
-        let ksign = hmac_md5(k.bytes, b"signaturekey\x00")
-        let msg = rc4_usage(usage)
-        msg.push_bytes(data)
-        return hmac_md5(ksign, std.crypto.md5(msg))
-    }
     mac(k.etype, usage_key(k, usage, .Checksum)?, data)
 }
 
@@ -263,7 +226,7 @@ pub fn string_to_key(etype: i32, password: str, salt: [u8], iterations: u32) -> 
             }
             derive_sha2(etype, raw, b"kerberos", [], (size * 8).to_u32())
         }
-        _ => nt_hash(password)
+        _ => fail CryptError.Unsupported { etype }
     }
     Key { etype, bytes: move out }
 }
@@ -297,7 +260,6 @@ pub fn prf(k: Key, data: [u8]) -> Vec<u8> fails { CryptError } {
         }
         19 => derive_sha2(k.etype, k.bytes, b"prf", data, 256)
         20 => derive_sha2(k.etype, k.bytes, b"prf", data, 384)
-        23 => std.crypto.hmac_sha1(k.bytes, data).to_vec()
         _ => fail CryptError.Unsupported { etype: k.etype }
     }
 }

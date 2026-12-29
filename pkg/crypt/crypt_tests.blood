@@ -83,18 +83,23 @@ test "RFC 1320 MD4 and the NT hash" {
     assert nt_hash("password") == hex("8846f7eaee8fb117ad06bdd830b7586c")
 }
 
-test "RFC 2202 HMAC-MD5 and an RC4 vector" {
+test "RFC 2202 HMAC-MD5" {
     assert hmac_md5(std.bytes.of_str("Jefe"), std.bytes.of_str("what do ya want for nothing?"))
         == hex("750c783e6ab0b503eaa86e310a5db738")
-    assert rc4(std.bytes.of_str("Key"), std.bytes.of_str("Plaintext")) == hex("bbf316e8d940af0ad3")
+}
+
+test "the checksum for asking in a user's name, against another implementation" {
+    let key: Vec<u8> = []
+    for i in 0u8..16 { key.push(i) }
+    assert for_user_checksum(key, std.bytes.of_str("\u{1}\u{0}\u{0}\u{0}anncorp.example.testKerberos")) == hex("f40924cec02ceccb06d5a0de375f53e2")
 }
 
 test "every profile round trips and refuses a changed byte" {
-    for etype in [AES128_SHA1, AES256_SHA1, AES128_SHA2, AES256_SHA2, RC4_HMAC] {
+    for etype in [AES128_SHA1, AES256_SHA1, AES128_SHA2, AES256_SHA2] {
         let k = Key { etype, bytes: repeat(7, key_len(etype)?) }
         for n in 0u64..40 {
             let plain = repeat(n.to_u8(), n)
-            let sealed = encrypt(k, 11, repeat(9, confounder_len(etype)), plain)?
+            let sealed = encrypt(k, 11, repeat(9, CONFOUNDER), plain)?
             assert decrypt(k, 11, sealed)? == plain
             assert (try decrypt(k, 12, sealed)).is_err()
             sealed[n % sealed.len()] = sealed[n % sealed.len()] ^ 1
@@ -103,13 +108,10 @@ test "every profile round trips and refuses a changed byte" {
     }
 }
 
-test "RFC 6113 KRB-FX-CF2 vectors for AES128 and RC4" {
+test "RFC 6113 KRB-FX-CF2 vector for AES128" {
     let a = string_to_key(AES128_SHA1, "key1", std.bytes.of_str("key1"), 0)?
     let b = string_to_key(AES128_SHA1, "key2", std.bytes.of_str("key2"), 0)?
     assert combine(a, b, "a", "b")?.bytes == hex("97df97e4b798b29eb31ed7280287a92a")
-    let c = string_to_key(RC4_HMAC, "key1", std.bytes.of_str("key1"), 0)?
-    let d = string_to_key(RC4_HMAC, "key2", std.bytes.of_str("key2"), 0)?
-    assert combine(c, d, "a", "b")?.bytes == hex("24d7f6b6bae4e5c00d2082c5ebab3672")
 }
 
 test "RFC 6113 KRB-FX-CF2 vector for AES256" {

@@ -65,7 +65,7 @@ pub fn Shield.seal(mut s: Shield, data: [u8], pad: u8, random: [u8]) -> Option<(
             let body = data.to_vec()
             let token: Vec<u8> = []
             if k.level == 6 {
-                let r = n.context.seal_dce(data, random[..crypt.confounder_len(k.context.key.etype)]) catch { _ => return .None }
+                let r = n.context.seal_dce(data, random[..crypt.CONFOUNDER]) catch { _ => return .None }
                 body = r.0.clone()
                 token = r.1.clone()
             } else {

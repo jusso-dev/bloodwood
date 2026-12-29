@@ -175,7 +175,7 @@ priv fn WebSession.seal(mut s: WebSession, data: [u8], mut out: Vec<u8>) -> bool
     let at: u64 = 0
     while at < data.len() {
         let end = std.num.min(at + PIECE, data.len())
-        let salt = std.sys.Random.bytes(crypt.confounder_len(context.key.etype)) catch { _ => return false }
+        let salt = std.sys.Random.bytes(crypt.CONFOUNDER) catch { _ => return false }
         let t = context.wrap(data[at..end], true, salt) catch { _ => return false }
         out.push_u32_le(t.len().to_u32())
         out.push_bytes(t)

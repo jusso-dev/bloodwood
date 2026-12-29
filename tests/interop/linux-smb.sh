@@ -12,10 +12,11 @@ export S K BASE DOMAIN
 
 as administrator "$PASSWORD"
 check "smbclient lists the shares" bash -c "smbclient -L //$S $K < /dev/null 2>&1 | tee /tmp/l | grep -q SYSVOL && grep -q NETLOGON /tmp/l"
-for d in SMB2_10 SMB3_00 SMB3_02 SMB3_11; do
+for d in SMB3_00 SMB3_02 SMB3_11; do
     check "dialect $d signs in and lists SYSVOL" bash -c "smb sysvol ls -m $d --option='client min protocol=$d' | grep -q '$DOMAIN'"
 done
 check "a client that starts with SMB 1 moves to SMB 2" bash -c "smb sysvol ls --option='client min protocol=NT1' | grep -q '$DOMAIN'"
+check "SMB 2.1 alone is refused" bash -c "smb sysvol ls -m SMB2_10 | grep -q 'failed: NT_STATUS_NOT_SUPPORTED'"
 check "SMB 1 alone is refused" bash -c "smb sysvol ls -m NT1 --option='client min protocol=NT1' | tee /tmp/nt1 | grep -q 'negotiation.*failed' && ! grep -q '<DIR>\|  D  ' /tmp/nt1"
 check "sign-in without Kerberos is refused" bash -c "! smbclient //$S/sysvol --use-kerberos=off -U 'administrator%$PASSWORD' -c ls 2>&1 | grep -q '$DOMAIN'"
 check "anonymous sign-in is refused" bash -c "! smbclient //$S/sysvol -N --use-kerberos=off -c ls 2>&1 | grep -q '$DOMAIN'"

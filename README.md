@@ -13,9 +13,11 @@ language.
 > adds its own unaudited AES, Kerberos and access control code on top. It is an
 > experiment in what the language can do.
 
-It is an early release. Linux machines can join a domain and sign users in.
-**Windows machines cannot join yet**, because that needs SMB and several RPC
-services that are not written.
+It is an early release. Linux machines and Windows Server 2025 can join a domain,
+sign users in and apply Group Policy.
+
+It is a rewrite, not a copy: [legacy features are left out and modern ones come
+in](docs/direction.md).
 
 ## What works, and with which clients
 
@@ -35,7 +37,7 @@ Everything here has been used by software that Bloodwood did not write.
 | PAC with user, group and signature data | Samba `net ads kerberos pac dump` |
 | Constrained and resource-based delegation, and protocol transition | MIT `kvno` |
 | Password changes that explain which rule failed | MIT `kpasswd`, `adcli` |
-| SYSVOL and NETLOGON shares over SMB 2.1 to 3.1.1, always signed | Samba `smbclient` |
+| SYSVOL and NETLOGON shares over SMB 3, always signed | Samba `smbclient` |
 | Remote procedure calls for users, groups, names and shares (SAMR, LSA, SRVSVC) | Samba `rpcclient` and `net rpc`, Impacket |
 | The same calls over TCP, signed or encrypted with Kerberos, with an endpoint mapper | Samba `rpcclient`, Impacket |
 | Group Policy: create, edit, link, delete, filter and delegate policies | `samba-tool gpo`, Microsoft's GroupPolicy module |
@@ -60,10 +62,10 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, a recycle bin that restores group membership, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 890 work and
-have tests, about 610 are partial, and **the rest are not started**. The large
-missing pieces are trusts with Windows domains, replication with Windows servers,
-NTLM, issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.
+with sources and an honest status for each. Of 6,379 items, about 900 work and
+have tests, about 590 are partial, 315 are legacy and left out on purpose, and
+**the rest are not started**. The large missing pieces are trusts with Windows domains, replication with Windows servers,
+issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
 ## Tested with real Windows
 
@@ -129,14 +131,13 @@ touching your system's settings, point `KRB5_CONFIG` at a file of your own, as
 
 ## Security defaults
 
-Weak options exist only as switches, and they all start off. `lab/bloodwood.conf`
-holds the ones for protocols:
+Old protocols such as NTLM, RC4, SMB 1 and 2, and LDAP without signing or encryption
+are not switched off here. They are not in it. [docs/direction.md](docs/direction.md) lists what is
+left out, what to use instead, and what comes next. One weak option remains as a
+switch in `lab/bloodwood.conf`, and it starts off:
 
 | Setting | Default | What it allows |
 |---|---|---|
-| `allow_cleartext_bind` | `false` | Passwords over connections without encryption |
-| `allow_unsigned` | `false` | LDAP sessions without signing |
-| `allow_rc4` | `false` | NT hashes and RC4 Kerberos tickets |
 | `allow_netlogon` | `false` | Netlogon secure channels, which Samba and Windows members need. The server then keeps an MD4 hash of each computer's password |
 
 `netlogon_kerberos` is off for another reason. It lets members set up that channel

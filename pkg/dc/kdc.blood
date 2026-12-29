@@ -14,10 +14,10 @@ priv struct Deny {
 priv fn deny(code: i32) -> Deny { Deny { code } }
 
 /// msDS-SupportedEncryptionTypes bits (MS-KILE section 2.2.7).
-priv const ENC_BITS: [(i64, i32); 5] = [(0x10, 18), (0x8, 17), (0x80, 20), (0x40, 19), (0x4, 23)]
+priv const ENC_BITS: [(i64, i32); 4] = [(0x10, 18), (0x8, 17), (0x80, 20), (0x40, 19)]
 
 /// Strongest first. AES with SHA-1 leads because Windows has the SHA-2 types off by default.
-priv const PREFERENCE: [i32; 5] = [18, 17, 20, 19, 23]
+priv const PREFERENCE: [i32; 4] = [18, 17, 20, 19]
 
 /// Answer one Kerberos message. An empty result means there is nothing sensible to say.
 pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, PublicKeys, std.sys.Random } {
@@ -102,7 +102,6 @@ priv fn Core.service_types(c: Core, o: dir.Obj) -> Vec<i32> {
     for e in PREFERENCE {
         for b in ENC_BITS {
             if b.1 != e || bits & b.0 == 0 { continue }
-            if e == crypt.RC4_HMAC && !c.config.allow_rc4 { continue }
             if account_key(o, e, .None).is_some() { out.push(e) }
         }
     }
@@ -112,7 +111,6 @@ priv fn Core.service_types(c: Core, o: dir.Obj) -> Vec<i32> {
 /// The type of a new session key: one the client offered and the service understands.
 priv fn Core.session_type(c: Core, offered: Vec<i32>, service: Vec<i32>) -> Option<i32> {
     for e in offered {
-        if e == crypt.RC4_HMAC && !c.config.allow_rc4 { continue }
         if service.contains(e) { return .Some(e) }
     }
     .None
@@ -125,7 +123,7 @@ priv fn new_key(etype: i32) -> crypt.Key needs { std.sys.Random } fails { Deny }
 }
 
 priv fn seal(k: crypt.Key, usage: u32, plain: [u8], kvno: Option<u32>) -> krb.Sealed needs { std.sys.Random } fails { Deny } {
-    let conf = random_bytes(crypt.confounder_len(k.etype))?
+    let conf = random_bytes(crypt.CONFOUNDER)?
     krb.Sealed { etype: k.etype, kvno, cipher: crypt.encrypt(k, usage, conf, plain) catch { _ => fail deny(krb.E_GENERIC) } }
 }
 
@@ -162,8 +160,7 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     let protected = c.is_protected_user(client_id)
     let reply_key: Option<(crypt.Key, u32)> = .None
     for e in q.etypes {
-        if reply_key.is_some() || (e == crypt.RC4_HMAC && (!c.config.allow_rc4 || protected)) { continue }
-        reply_key = account_key(client, e, .None)
+        if reply_key.is_none() { reply_key = account_key(client, e, .None) }
     }
     let uac = client.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
     // A client that shows a certificate needs no key of the account's.
@@ -205,7 +202,6 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
             usage = krb.U_CHALLENGE_CLIENT
             if sealed.etype != key.etype { fail deny(krb.E_PREAUTH_FAILED) }
         } else {
-            if sealed.etype == crypt.RC4_HMAC && (!c.config.allow_rc4 || protected) { fail deny(krb.E_ETYPE_NOSUPP) }
             let .Some(k) = account_key(client, sealed.etype, .None) else { fail deny(krb.E_ETYPE_NOSUPP) }
             key = k.0.clone()
         }
@@ -577,10 +573,8 @@ priv fn Core.grant_visitor(mut c: Core, q: krb.KdcRequest, s: Shown, key: crypt.
 /// S4U2Self: a service asks for a ticket to itself in a user's name (MS-SFU section 3.2.5.1).
 priv fn Core.on_behalf_of_self(c: Core, pa: Vec<u8>, session: crypt.Key, caller: dir.Obj, service: dir.Obj) -> u64 fails { Deny } {
     let f = krb.decode_for_user(pa) catch { _ => fail deny(krb.E_GENERIC) }
-    // This checksum is HMAC-MD5 whatever the session key's type is.
-    let k = crypt.Key { etype: crypt.RC4_HMAC, bytes: session.bytes.clone() }
     if f.checksum.kind != crypt.SUM_HMAC_MD5 { fail deny(krb.E_INAPP_CKSUM) }
-    crypt.verify_checksum(k, krb.U_KERB_NON_KERB_CKSUM, f.signed_bytes(), f.checksum.data) catch { _ => fail deny(krb.E_MODIFIED) }
+    if !std.crypto.ct_eq(crypt.for_user_checksum(session.bytes, f.signed_bytes()), f.checksum.data) { fail deny(krb.E_MODIFIED) }
     if caller.id != service.id { fail deny(krb.E_BADMATCH) }
     if !caller.has(dir.A_SERVICE_PRINCIPAL_NAME) { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
     let .Some(id) = c.find_client(f.name) else { fail deny(krb.E_C_PRINCIPAL_UNKNOWN) }

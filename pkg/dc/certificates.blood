@@ -209,7 +209,7 @@ pub fn Core.check_card_sign_in(mut c: Core, client: dir.Obj, q: krb.KdcRequest, 
 
     // The key does not come from the account, so any strong type that the client knows will do.
     let etype: i32 = 0
-    for e in q.etypes { if etype == 0 && e != crypt.RC4_HMAC && (try crypt.key_len(e)).is_ok() { etype = e } }
+    for e in q.etypes { if etype == 0 && (try crypt.key_len(e)).is_ok() { etype = e } }
     if etype == 0 { fail deny(krb.E_ETYPE_NOSUPP) }
     let len = crypt.key_len(etype) ?? 32
     let kdf: Option<str> = .None

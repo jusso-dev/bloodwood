@@ -140,8 +140,10 @@ test "policy links survive reading and writing" {
 
 test "settings files read back what the template says" {
     let s = read_settings(TEMPLATE)?
-    assert s.ldap_port == 10389 && !s.allow_rc4 && !s.allow_cleartext_bind && !s.allow_unsigned
+    assert s.ldap_port == 10389 && !s.allow_netlogon
     assert read_settings(template_with(1000))?.ldap_port == 11389
     assert s.gcs_port == 13269 && read_settings("gc_port = 14268")?.gcs_port == 14269
-    for bad in ["ldap_port", "ldap_port = x", "ldap_port = 0", "nonsense = 1", "allow_rc4 = maybe"] { assert (try read_settings(bad)).is_err() }
+    for bad in ["ldap_port", "ldap_port = x", "ldap_port = 0", "nonsense = 1", "allow_netlogon = maybe", "allow_rc4 = true", "allow_rc4 = maybe", "allow_unsigned = true"] { assert (try read_settings(bad)).is_err() }
+    // A file from before still works when it had these off.
+    let _ = read_settings("allow_rc4 = false\nallow_unsigned = false\nallow_cleartext_bind = false")?
 }

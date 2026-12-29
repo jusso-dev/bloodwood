@@ -1,5 +1,5 @@
-/// MD4 (RFC 1320), HMAC-MD5 (RFC 2104) and RC4, which the NT hash, NTLM and the old Kerberos
-/// encryption type need. They are broken. Callers gate them behind settings that start off.
+/// Broken functions that current clients still make somebody use: MD4 (RFC 1320) for the Netlogon
+/// channel, behind a setting that starts off, and HMAC-MD5 (RFC 2104) for one Kerberos checksum.
 namespace crypt
 
 @overflow(wrap)
@@ -64,28 +64,12 @@ pub fn hmac_md5(key: [u8], data: [u8]) -> Vec<u8> {
     std.crypto.md5(outer).to_vec()
 }
 
-pub fn rc4(key: [u8], data: [u8]) -> Vec<u8> {
-    let s: [u8; 256] = [0; 256]
-    for i in 0u64..256 { s[i] = i.to_u8() }
-    let j: u64 = 0
-    for i in 0u64..256 {
-        j = (j + s[i].to_u64() + key[i % key.len()].to_u64()) % 256
-        let t = s[i]
-        s[i] = s[j]
-        s[j] = t
-    }
-    let out: Vec<u8> = Vec.with_capacity(data.len())
-    let i: u64 = 0
-    j = 0
-    for b in data {
-        i = (i + 1) % 256
-        j = (j + s[i].to_u64()) % 256
-        let t = s[i]
-        s[i] = s[j]
-        s[j] = t
-        out.push(b ^ s[(s[i].to_u64() + s[j].to_u64()) % 256])
-    }
-    out
+/// What MS-SFU section 2.2.1 has a service send when it asks for a ticket in a user's name: the
+/// Kerberos HMAC-MD5 checksum of RFC 4757 with key usage 17, whatever type the key has.
+pub fn for_user_checksum(key: [u8], data: [u8]) -> Vec<u8> {
+    let message: Vec<u8> = [17, 0, 0, 0]
+    message.push_bytes(data)
+    hmac_md5(hmac_md5(key, b"signaturekey\x00"), std.crypto.md5(message))
 }
 
 /// The NT hash: MD4 over the UTF-16LE password.

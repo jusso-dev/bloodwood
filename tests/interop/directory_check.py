@@ -162,7 +162,7 @@ want = {"defaultnamingcontext": B, "rootdomainnamingcontext": B, "configurationn
         "servername": f"CN=DC1,CN=Servers,CN=Default-First-Site-Name,CN=Sites,{C}", "dsservicename": f"CN=NTDS Settings,CN=DC1,CN=Servers,CN=Default-First-Site-Name,CN=Sites,{C}", "ldapservicename": "corp.example.test:dc1$@CORP.EXAMPLE.TEST",
         "domainfunctionality": "7", "forestfunctionality": "7", "domaincontrollerfunctionality": "7", "issynchronized": "TRUE", "isglobalcatalogready": "TRUE"}
 check("the root DSE says where everything is", all(r.get(k) == [v] for k, v in want.items()), {k: r.get(k) for k, v in want.items() if r.get(k) != [v]})
-check("and what the server can do", {B, C, "CN=Schema," + C} <= set(r["namingcontexts"]) and {"3", "2"} == set(r["supportedldapversion"]) and "1.2.840.113556.1.4.800" in r["supportedcapabilities"] and "1.2.840.113556.1.4.841" in r["supportedcontrol"] and "1.3.6.1.4.1.1466.20037" in r["supportedextension"] and "MaxPageSize" in r["supportedldappolicies"] and int(r["highestcommittedusn"][0]) > 0 and r["currenttime"][0].endswith("Z"), r)
+check("and what the server can do", {B, C, "CN=Schema," + C} <= set(r["namingcontexts"]) and {"3"} == set(r["supportedldapversion"]) and "1.2.840.113556.1.4.800" in r["supportedcapabilities"] and "1.2.840.113556.1.4.841" in r["supportedcontrol"] and "1.3.6.1.4.1.1466.20037" in r["supportedextension"] and "MaxPageSize" in r["supportedldappolicies"] and int(r["highestcommittedusn"][0]) > 0 and r["currenttime"][0].endswith("Z"), r)
 t = connect("two", "Granite-Peak-Rock-61")
 t.search("", "(objectClass=*)", BASE, attributes=["tokenGroups", "msDS-PrincipalName"])
 me = t.response[0]["raw_attributes"]
@@ -251,7 +251,10 @@ allow(f"OU=Hidden,{O}", f"(A;;LO;;;{TWO})")
 allow(f"CN=inside,OU=Hidden,{O}", f"(A;;LO;;;{TWO})")
 check("unless list object mode is on and both may be listed one by one", put(D, dSHeuristics="001") == 0 and find("(cn=inside)", who=t) == [f"CN=inside,OU=Hidden,{O}"])
 check("anonymous clients see only the root DSE", not Connection(server, auto_bind=True, check_names=False).search(B, "(objectClass=*)", BASE, attributes=["cn"]))
-check("unless that is allowed too", put(D, dSHeuristics="0000002") == 0 and bool(find("(objectClass=domain)", scope=BASE, who=Connection(server, auto_bind=True, check_names=False))))
+stranger = Connection(server, auto_bind=True, check_names=False)
+stranger.compare(B, "objectClass", "domain")
+check("nor can they compare", stranger.result["result"] == 1, stranger.result)
+check("and the old switch for that changes nothing", put(D, dSHeuristics="0000002") == 0 and not bool(find("(objectClass=domain)", scope=BASE, who=Connection(server, auto_bind=True, check_names=False))))
 put(D, dSHeuristics=[])
 E1 = f"CN=Employee-ID,CN=Schema,{C}"
 put(f"CN=full,{O}", employeeID="77")

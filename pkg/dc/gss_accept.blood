@@ -96,7 +96,7 @@ pub fn Core.greet(mut c: Core, token: [u8], class: str) -> Greeting needs { std.
     }
     if mutual {
         let body = krb.encode_ap_reply_body(a.auth.time, a.auth.usec, own, .Some(mine.to_u32()))
-        let conf = r.slice(4, 4 + crypt.confounder_len(a.ticket.key.etype))
+        let conf = r.slice(4, 4 + crypt.CONFOUNDER)
         let cipher = crypt.encrypt(a.ticket.key, krb.U_AP_REP, conf, body) catch { _ => fail bad }
         reply = krb.encode_ap_reply(krb.Sealed { etype: a.ticket.key.etype, cipher })
         // In DCE style the reply goes back without its frame.

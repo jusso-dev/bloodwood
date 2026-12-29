@@ -215,6 +215,29 @@ test "a ticket for changing a password is not a ticket-granting one, whatever it
             t.sname = krb.Name.new(krb.NT_SRV_INST, names[1 - i])
             assert c.ticket_account(body, t, owner) is .None
         }
+        // Any other name for the same account would give a ticket that is neither.
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), owner, [dir.Mod { kind: .Add, attr: "servicePrincipalName", values: [b"http/odd.example"] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        for odd in ["krbtgt@x", "krbtgt@$REALM", "http/odd.example", "kadmin/changepw/x", "kadmin/other"] {
+            assert error_code(c.kdc(as_request("administrator", odd, [18], .Some(proof_for(PW, 18, 1800000000)?)))) == 7
+        }
+
+        // An account from before may still have an RC4 key. It is never used, and does no harm.
+        let id = admin ?? 0
+        let o: dir.Obj = c.dit.edit(id)?
+        let g = o.generations()
+        g[0].keys = [crypt.Key { etype: 23, bytes: Vec.filled(16, 1) }]
+        for k in o.generations()[0].keys { g[0].keys.push(k.clone()) }
+        c.dit.begin()
+        c.dit.set_one(mut o, dir.A_SUPPLEMENTAL_CREDENTIALS, dir.encode_generations(g))
+        c.dit.put(move o)
+        let _ = c.dit.commit()
+        let stored: dir.Obj = c.dit.edit(id)?
+        assert stored.generations()[0].keys[0].etype == 23 && account_key(stored, 23, .None).is_none()
+        assert error_code(c.kdc(as_request("administrator", names[0], [23], .None))) == 14
+        let r = c.kdc(as_request("administrator", names[0], [23, 18], .Some(proof_for(PW, 18, 1800000000)?)))
+        assert r[0] == 0x6b
     }
 }
 
@@ -319,14 +342,19 @@ test "no SMB message can stop the server" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
         let c = lab()?
         let admin = c.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
-        let keys = smb.Keys.derive(0x210, [3; 16], [])
+        let keys = smb.Keys.derive(0x300, [3; 16], [])
         let s = SmbSession.new()
-        // Negotiate dialect 2.1, whose signatures are quick, then connect to both kinds of share and open something on each.
+        // Negotiate dialect 3.0, then connect to both kinds of share and open something on each. A client that
+        // knows older dialects only is turned away first.
         let hello: Vec<u8> = [36, 0, 1, 0, 1, 0, 0, 0]
         for _i in 0u64..28 { hello.push(0) }
-        hello.push_u16_le(0x210)
+        let old = hello.clone()
+        old.push_u16_le(0x210)
+        let no = smb_ask(mut s, mut c, .None, smb.Header { command: smb.NEGOTIATE, credits: 1, message_id: 0 }, old)
+        assert smb.Header.decode(no)?.status == smb.NOT_SUPPORTED
+        hello.push_u16_le(0x300)
         let r = smb_ask(mut s, mut c, .None, smb.Header { command: smb.NEGOTIATE, credits: 1, message_id: 0 }, hello)
-        assert sec.le16(r, 68) == 0x210
+        assert sec.le16(r, 68) == 0x300
         s.admit(5, admin, dir.Viewer.new(c.dit.token_for(admin), admin), keys)
         // A message without a signature gets nowhere.
         let bare = smb_ask(mut s, mut c, .None, smb.Header { command: smb.ECHO, credits: 1, message_id: 1, session: 5 }, [4, 0, 0, 0])
@@ -353,6 +381,26 @@ test "no SMB message can stop the server" {
             trees.push(tree)
             files.push(smb.le64(o, 128))
         }
+        // The client says again what it offered. A list that somebody has shortened ends the connection.
+        for shortened in [false, true] {
+            let t = s.clone()
+            let offer: Vec<u8> = Vec.filled(22, 0)
+            offer[20] = 1
+            offer.push_u16_le(if shortened { 2 } else { 1 })
+            offer.push_u16_le(0x300)
+            if shortened { offer.push_u16_le(0x311) }
+            let ask: Vec<u8> = Vec.filled(56, 0)
+            ask[0] = 57
+            ask[4] = 4
+            ask[5] = 2
+            ask[6] = 0x14
+            ask[24] = 120
+            ask[28] = offer.len().to_u8()
+            ask[44] = 24
+            ask.push_bytes(offer)
+            let a = smb_ask(mut t, mut c, .Some(keys.clone()), smb.Header { command: smb.IOCTL, credits: 1, message_id: 3, session: 5, tree: trees[0] }, ask)
+            if shortened { assert a.is_empty() } else { assert smb.Header.decode(a)?.status == smb.OK }
+        }
         let seed: u64 = 11
         let worked: u64 = 0
         for round in 0u64..3000 {
@@ -373,7 +421,7 @@ test "no SMB message can stop the server" {
             if answer.len() > 0 { if smb.Header.decode(answer)?.status == smb.OK { worked += 1 } }
         }
         assert worked > 40
-        // Calls whose answers are never read are refused once they add up to 8 MB.
+        // Calls whose answers are never read are refused once they add up to 1 MB.
         let bind = rpc.Packet { kind: rpc.BIND, flags: 3, call: 1, body: [0xb8, 0x10, 0xb8, 0x10, 0, 0, 0, 0, 0, 0, 0, 0], auth: .None }.encode()
         let many: Vec<u8> = []
         for _i in 0u64..1000 { many.push_bytes(bind) }
@@ -396,6 +444,7 @@ test "no SMB message can stop the server" {
             if smb.Header.decode(out.view_of()[4..])?.status != smb.OK { refused = true; break }
         }
         assert refused
+        for o in s.opens { assert o.waiting.len() < MAX_UNREAD + 262144 }
     }
 }
 

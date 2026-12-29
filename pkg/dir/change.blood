@@ -545,6 +545,7 @@ priv fn Dit.check_special(d: Dit, o: Obj) fails { Fault } {
             }
         }
     }
+    if (o.int(A_MSDS_BEHAVIOR_VERSION) ?? 7) != 7 { fail fault(UNWILLING, 0x2163, "This server works at functional level 7 only, which is Windows Server 2016") }
     if o.id == d.heads.domain {
         let length = o.int(A_MIN_PWD_LENGTH) ?? 0
         let history = o.int(A_PWD_HISTORY_LENGTH) ?? 0
@@ -1301,7 +1302,7 @@ pub fn Dit.set_channel_password(mut d: Dit, id: u64, password: str, raw: [u8], l
     d.set_password(mut o, password, legacy)?
     let list = o.generations()
     for i in 0..list[0].keys.len() {
-        if list[0].keys[i].etype == CHANNEL_KEY || list[0].keys[i].etype == crypt.RC4_HMAC { list[0].keys[i].bytes = crypt.md4(raw) }
+        if list[0].keys[i].etype == CHANNEL_KEY { list[0].keys[i].bytes = crypt.md4(raw) }
     }
     d.set_one(mut o, A_SUPPLEMENTAL_CREDENTIALS, encode_generations(list))
     let uac = o.int(A_USER_ACCOUNT_CONTROL) ?? 0

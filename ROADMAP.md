@@ -1,6 +1,8 @@
 # Roadmap
 
-The target is full Active Directory feature coverage. The files in
+The target is everything in Active Directory that current clients and administrators
+use, without its legacy, plus [modern additions](docs/roadmap/modern.md).
+[docs/direction.md](docs/direction.md) explains the choices. The files in
 [docs/roadmap](docs/roadmap/README.md) list every feature and setting found so
 far, each with its source and an honest status. Most of it is not started.
 
@@ -8,19 +10,20 @@ A feature counts as client-tested only when software Bloodwood did not write has
 used it successfully.
 
 <!-- summary:begin -->
-| Area | Items | Client-tested | Working | Partial | Not started |
-|---|---:|---:|---:|---:|---:|
-| [administration](docs/roadmap/administration.md) | 728 | 11 | 0 | 0 | 717 |
-| [authentication](docs/roadmap/authentication.md) | 679 | 135 | 24 | 75 | 445 |
-| [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 28 | 80 | 110 | 491 |
-| [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 1 | 0 | 0 | 1072 |
-| [directory](docs/roadmap/directory.md) | 321 | 68 | 50 | 53 | 150 |
-| [dns-locator](docs/roadmap/dns-locator.md) | 653 | 40 | 22 | 34 | 557 |
-| [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 172 | 4 | 44 | 320 |
-| [ldap](docs/roadmap/ldap.md) | 327 | 131 | 32 | 50 | 114 |
-| [releases](docs/roadmap/releases.md) | 197 | 6 | 0 | 3 | 188 |
-| [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 155 | 64 |
-| [settings](docs/roadmap/settings.md) | 213 | 8 | 1 | 44 | 160 |
-| [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 561 |
-| **Total** | **6342** | **613** | **281** | **609** | **4839** |
+| Area | Items | Client-tested | Working | Partial | Not started | Left out |
+|---|---:|---:|---:|---:|---:|---:|
+| [administration](docs/roadmap/administration.md) | 728 | 11 | 0 | 0 | 708 | 9 |
+| [authentication](docs/roadmap/authentication.md) | 679 | 135 | 24 | 70 | 318 | 132 |
+| [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 27 | 81 | 109 | 470 | 22 |
+| [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 1 | 0 | 0 | 1050 | 22 |
+| [directory](docs/roadmap/directory.md) | 321 | 68 | 50 | 53 | 139 | 11 |
+| [dns-locator](docs/roadmap/dns-locator.md) | 653 | 40 | 22 | 34 | 536 | 21 |
+| [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 172 | 4 | 42 | 297 | 25 |
+| [ldap](docs/roadmap/ldap.md) | 327 | 131 | 32 | 49 | 106 | 9 |
+| [modern](docs/roadmap/modern.md) | 37 | 3 | 2 | 0 | 32 | 0 |
+| [releases](docs/roadmap/releases.md) | 197 | 9 | 2 | 3 | 164 | 19 |
+| [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 154 | 59 | 6 |
+| [settings](docs/roadmap/settings.md) | 213 | 8 | 2 | 39 | 147 | 17 |
+| [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 539 | 22 |
+| **Total** | **6379** | **618** | **287** | **594** | **4565** | **315** |
 <!-- summary:end -->

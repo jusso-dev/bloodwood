@@ -16,7 +16,7 @@ pub fn Session.search(
         out.push_bytes(ldap.encode_result(id, ldap.R_DONE, ldap.Outcome {}, []))
         return
     }
-    if !s.bound && s.viewer.is_anonymous() && c.dit.heuristic(7) != '2' {
+    if !s.bound && s.viewer.is_anonymous() {
         out.push_bytes(ldap.encode_result(id, ldap.R_DONE, result(dir.OPERATIONS_ERROR, 0x4dc, "In order to perform this operation a successful bind must be completed on the connection."), []))
         return
     }
@@ -159,7 +159,7 @@ pub fn Core.root_dse(mut c: Core, attrs: Vec<str>, v: dir.Viewer) -> Vec<(str, V
         ("configurationNamingContext", [config]),
         ("rootDomainNamingContext", [domain.clone()]),
         ("supportedControl", dir.const_strs(CONTROLS)),
-        ("supportedLDAPVersion", ["3", "2"]),
+        ("supportedLDAPVersion", ["3"]),
         ("supportedLDAPPolicies", ["MaxPageSize", "MaxValRange"]),
         ("highestCommittedUSN", ["${d.usn}"]),
         ("supportedSASLMechanisms", ["GSSAPI", "GSS-SPNEGO", "EXTERNAL"]),

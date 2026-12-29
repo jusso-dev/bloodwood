@@ -168,7 +168,7 @@ pub fn Context.seal_dce(mut c: Context, data: [u8], confounder: [u8]) -> (Vec<u8
     for _i in 0..DCE_PAD { body.push(0) }
     body.push_bytes(header(flags, DCE_PAD.to_u16(), 0, seq))
     let all = crypt.encrypt(c.key, if c.is_acceptor { ACCEPTOR_SEAL } else { INITIATOR_SEAL }, confounder, body)?
-    let conf = crypt.confounder_len(c.key.etype)
+    let conf = crypt.CONFOUNDER
     let cut = conf + data.len()
     // The rotation leaves out the padding, as Windows does.
     let token = header(flags, DCE_PAD.to_u16(), (all.len() - cut - DCE_PAD).to_u16(), seq)
@@ -179,7 +179,7 @@ pub fn Context.seal_dce(mut c: Context, data: [u8], confounder: [u8]) -> (Vec<u8
 
 /// Undo [[Context.seal_dce]] on a message from the other side.
 pub fn Context.open_dce(mut c: Context, data: [u8], token: [u8]) -> Vec<u8> fails { Bad, crypt.CryptError } {
-    let conf = crypt.confounder_len(c.key.etype)
+    let conf = crypt.CONFOUNDER
     if token.len() < 32 + conf || token[0] != 5 || token[1] != 4 || token[3] != 0xff { fail Bad { at: 0 } }
     let flags = token[2]
     if (flags & 1 != 0) == c.is_acceptor || (flags & 4 != 0) != c.acceptor_key || flags & 2 == 0 { fail Bad { at: 2 } }

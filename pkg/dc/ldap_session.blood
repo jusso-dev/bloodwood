@@ -155,7 +155,7 @@ pub fn Session.send(mut s: Session, reply: [u8], mut out: Vec<u8>) needs { std.s
     let at: u64 = 0
     while at < reply.len() {
         let end = std.num.min(at + 65536, reply.len())
-        let conf = std.sys.Random.bytes(crypt.confounder_len(l.context.key.etype)) catch { _ => fail crypt.CryptError.BadKey }
+        let conf = std.sys.Random.bytes(crypt.CONFOUNDER) catch { _ => fail crypt.CryptError.BadKey }
         let t = l.context.wrap(reply[at..end], l.sealed, conf)?
         out.push_u32_be(t.len().to_u32())
         out.push_bytes(t)
@@ -217,16 +217,15 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
             s.extended(mut c, id, oid, value, mut out)
             return true
         }
-        .Compare { dn, attr, value } => {
-            let r = s.compare(c, dn, attr, value)
-            out.push_bytes(ldap.encode_result(id, tag, r, []))
-            return true
-        }
         _ => {}
     }
-    // Anonymous clients cannot change anything.
+    // Everything else is for clients that have signed in.
     if !s.bound {
         out.push_bytes(ldap.encode_result(id, tag, result(dir.OPERATIONS_ERROR, 0x4dc, "A successful bind must be completed on this connection"), []))
+        return true
+    }
+    if q.op is .Compare { dn, attr, value } {
+        out.push_bytes(ldap.encode_result(id, tag, s.compare(c, dn, attr, value), []))
         return true
     }
     if q.op is .ModifyDn { delete_old, .. } {
@@ -519,7 +518,7 @@ pub fn Session.sign_in(mut s: Session, c: Core, account: u64) {
 
 priv fn Session.bind(mut s: Session, mut c: Core, id: i64, version: i64, name: str, auth: ldap.Auth, mut out: Vec<u8>) needs { Store, std.sys.Random } {
     if s.sasl is .Idle { s.reset(c) }
-    if version != 3 && version != 2 {
+    if version != 3 {
         out.push_bytes(ldap.encode_bind(id, result(2, 0x57, "Use LDAP version 3"), .None))
         return
     }
@@ -560,7 +559,7 @@ priv fn Session.simple_bind(mut s: Session, mut c: Core, id: i64, name: str, pas
         // A name without a password proves nothing (RFC 4513 section 5.1.2).
         return .Some(result(dir.UNWILLING, 0x2035, "A bind with a name needs a password"))
     }
-    if !s.is_private() && !c.config.allow_cleartext_bind {
+    if !s.is_private() {
         return .Some(result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs encryption or signing for this bind"))
     }
     let text = std.text.from_utf8_slice(password) catch { _ => return .Some(sign_in_error(.BadPassword)) }
@@ -655,7 +654,7 @@ priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
                 return
             }
             let layer = opened.0[0]
-            if !(layer is 1 | 2 | 4) || (layer == 1 && s.channel is .Clear && !c.config.allow_unsigned) {
+            if !(layer is 1 | 2 | 4) || (layer == 1 && s.channel is .Clear) {
                 s.reset(c)
                 out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
                 return
@@ -673,7 +672,7 @@ priv fn Session.gssapi(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
 /// Offer security layers: 1 none, 2 signing, 4 encryption, then the largest message size.
 priv fn Session.offer_layers(mut s: Session, c: Core, id: i64, mut out: Vec<u8>) {
     let .Some(ctx) = s.context.clone() else { return }
-    let layers: u8 = if s.channel is .Clear { if c.config.allow_unsigned { 7 } else { 6 } } else { 1 }
+    let layers: u8 = if s.channel is .Clear { 6 } else { 1 }
     let t = ctx.wrap([layers, 0xa0, 0, 0], false, []) catch { _ => {
         s.reset(c)
         s.sasl = .Idle
@@ -720,7 +719,7 @@ priv fn Session.spnego(mut s: Session, mut c: Core, id: i64, token: Vec<u8>, mut
     let .Some(w) = s.welcome(mut c, id, token, mut out) else { return }
     let private = w.flags & gss.C_CONF != 0
     let signed = private || w.flags & gss.C_INTEG != 0
-    if s.channel is .Clear && !signed && !c.config.allow_unsigned {
+    if s.channel is .Clear && !signed {
         s.reset(c)
         out.push_bytes(ldap.encode_bind(id, result(dir.STRONG_AUTH_REQUIRED, 0x2028, "The server needs signing or encryption"), .None))
         return

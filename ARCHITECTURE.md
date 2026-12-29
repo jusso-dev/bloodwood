@@ -115,9 +115,10 @@ separate file.
 Hashes, HMAC, PBKDF2 and GCM come from Blood's standard library. The standard
 library does not expose the AES block cipher that Kerberos needs, so
 `pkg/crypt/aes.blood` has one. It computes S-boxes instead of looking them up,
-so that memory access does not depend on secrets. MD4, RC4 and HMAC-MD5 exist
-for old clients and stay unused unless `allow_rc4` is on. The exception is the
-S4U2Self request checksum, which MS-SFU fixes as HMAC-MD5.
+so that memory access does not depend on secrets. RC4 and
+DES are not here at all. MD4 is, for the Netlogon channel of Windows members, and stays
+unused unless `allow_netlogon` is on. The S4U2Self request checksum is HMAC-MD5 because
+MS-SFU fixes it.
 
 ## Sign-in with certificates (`pkg/pki`, `pkg/dc/certificates.blood`)
 

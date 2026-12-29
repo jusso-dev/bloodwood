@@ -82,6 +82,10 @@ priv fn Open.take(mut o: Open, n: u64) -> (Vec<u8>, bool) {
 pub struct SmbSession {
     priv input: Vec<u8> = []
     priv dialect: u16 = 0
+    /// What the client said about itself when the dialect was chosen: capabilities, identifier and
+    /// signing. Somebody in between may have changed it, or the list of dialects.
+    priv offer: Vec<u8> = []
+    priv tampered: bool = false
     /// SHA-512 chain over the negotiation, for dialect 3.1.1.
     priv preauth: Vec<u8> = []
     priv logons: Vec<Logon> = []
@@ -98,7 +102,10 @@ pub fn SmbSession.new() -> SmbSession { SmbSession {} }
 pub fn SmbSession.signed_in(s: SmbSession) -> bool { s.logons.len() > 0 }
 
 priv const MAX_IO: u64 = 1048576
+/// The largest answer to one message.
 priv const MAX_WAITING: u64 = 8388608
+/// With this much still to read, a client gets nothing more out of a pipe.
+priv const MAX_UNREAD: u64 = 1048576
 /// Policy files are small. This keeps one client from filling the disk with a single file.
 priv const MAX_FILE: u64 = 16777216
 
@@ -180,7 +187,7 @@ priv fn SmbSession.messages(mut s: SmbSession, mut c: Core, data: Vec<u8>) -> Ve
                 }
             }
         }
-        if r.status == smb.INVALID_PARAMETER && h.command == smb.NEGOTIATE { return [] }
+        if s.tampered || (r.status == smb.INVALID_PARAMETER && h.command == smb.NEGOTIATE) { return [] }
         let body: Vec<u8> = if r.body.is_empty() { [9, 0, 0, 0, 0, 0, 0, 0, 0] } else { r.body.clone() }
         // Close off the message before this one, now that its length is known.
         if out.len() > 0 {
@@ -232,15 +239,24 @@ priv fn part(b: Vec<u8>, at: u64, len: u64) -> Option<Vec<u8>> {
 priv fn SmbSession.negotiate(mut s: SmbSession, c: Core, h: smb.Header, m: Vec<u8>) -> Reply needs { std.sys.Random } {
     let _ = h
     if s.dialect != 0 || u16s(m, 64) != 36 { return failed(smb.INVALID_PARAMETER) }
-    let best: u16 = 0
-    for i in 0..u16s(m, 66) {
-        let d = u16s(m, 100 + i * 2).to_u16()
-        if (d is 0x202 | 0x210 | 0x300 | 0x302 | 0x311) && d > best { best = d }
-    }
-    if best == 0 { return failed(smb.NOT_SUPPORTED) }
+    let best = best_dialect(m, 100, u16s(m, 66))
+    if best == 0 || m.len() < 100 { return failed(smb.NOT_SUPPORTED) }
     s.dialect = best
+    s.offer = m.slice(72, 92)
+    s.offer.push_bytes(m.view_of()[68..70])
     let salt: Vec<u8> = if best == 0x311 { std.sys.Random.bytes(32) catch { _ => return failed(smb.INSUFFICIENT_RESOURCES) } } else { [] }
     Reply { status: smb.OK, body: s.negotiate_body(c, best, salt) }
+}
+
+/// The best of the dialects listed at an offset, or 0 when all of them are too old. Those before 3.0
+/// sign with a weaker method.
+priv fn best_dialect(m: Vec<u8>, at: u64, count: u64) -> u16 {
+    let best: u16 = 0
+    for i in 0..count {
+        let d = u16s(m, at + i * 2).to_u16()
+        if (d is 0x300 | 0x302 | 0x311) && d > best { best = d }
+    }
+    best
 }
 
 priv fn server_guid(c: Core) -> Vec<u8> { if c.dit.get(c.dit.heads.computer) is .Some(o) { o.guid.b.to_vec() } else { Vec.filled(16, 0) } }
@@ -255,9 +271,9 @@ priv fn SmbSession.negotiate_body(s: SmbSession, c: Core, dialect: u16, salt: Ve
     b.push_u16_le(dialect)
     b.push_u16_le(if dialect == 0x311 { 2 } else { 0 })
     b.push_bytes(server_guid(c))
-    // Referrals, and large reads and writes from dialect 2.1 on.
-    b.push_u32_le(if dialect >= 0x210 && dialect != 0x2ff { 5 } else { 1 })
-    let most = if dialect >= 0x210 && dialect != 0x2ff { MAX_IO } else { 65536 }
+    // Referrals, and large reads and writes. Dialect 0x2ff only says to ask again.
+    b.push_u32_le(if dialect != 0x2ff { 5 } else { 1 })
+    let most = if dialect != 0x2ff { MAX_IO } else { 65536 }
     for _i in 0u64..3 { b.push_u32_le(most.to_u32()) }
     b.push_u64_le(dir.filetime(c.dit.now).to_u64())
     b.push_u64_le(0)
@@ -578,7 +594,7 @@ priv fn SmbSession.read(mut s: SmbSession, m: Vec<u8>, i: u64) -> Reply needs { 
 /// Give bytes to a pipe's RPC session and keep what it answers.
 priv fn SmbSession.pipe_in(mut s: SmbSession, mut c: Core, i: u64, data: Vec<u8>) -> bool needs { Store, std.sys.Random } {
     // A client that never reads its answers may not make the server keep them all.
-    if s.opens[i].waiting.len() > MAX_WAITING { return false }
+    if s.opens[i].waiting.len() > MAX_UNREAD { return false }
     let held: u64 = 0
     for o in s.opens { held += o.waiting.len() }
     if held > 4 * MAX_WAITING { return false }
@@ -689,9 +705,14 @@ priv fn SmbSession.ioctl(mut s: SmbSession, mut c: Core, m: Vec<u8>, l: Logon, c
     let data: Vec<u8> = []
     let status = smb.OK
     match code {
-        // FSCTL_VALIDATE_NEGOTIATE_INFO: repeat what was negotiated, under a signature.
+        // FSCTL_VALIDATE_NEGOTIATE_INFO: the client repeats its offer, now signed. If that is not what
+        // arrived before, somebody changed it on the way (MS-SMB2 section 3.3.5.15.12).
         0x14_0204 => {
-            data.push_u32_le(if s.dialect >= 0x210 { 5 } else { 1 })
+            if input.len() < 24 || input.slice(0, 22) != s.offer || best_dialect(input, 24, u16s(input, 22)) != s.dialect {
+                s.tampered = true
+                return failed(smb.ACCESS_DENIED)
+            }
+            data.push_u32_le(5)
             data.push_bytes(server_guid(c))
             data.push_u16_le(3)
             data.push_u16_le(s.dialect)

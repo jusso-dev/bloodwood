@@ -112,22 +112,14 @@ pub fn Keys.derive(dialect: u16, session: [u8], preauth: [u8]) -> Keys {
             application: crypt.sp800_108(session, b"SMBAppKey\x00", preauth), dialect,
         }
     }
-    if dialect >= 0x300 {
-        return Keys {
-            signing: crypt.sp800_108(session, b"SMB2AESCMAC\x00", b"SmbSign\x00"),
-            application: crypt.sp800_108(session, b"SMB2APP\x00", b"SmbRpc\x00"), dialect,
-        }
+    Keys {
+        signing: crypt.sp800_108(session, b"SMB2AESCMAC\x00", b"SmbSign\x00"),
+        application: crypt.sp800_108(session, b"SMB2APP\x00", b"SmbRpc\x00"), dialect,
     }
-    Keys { signing: session.to_vec(), application: session.to_vec(), dialect }
 }
 
 /// The signature of a message whose signature field is zero.
-pub fn Keys.signature(k: Keys, message: [u8]) -> Vec<u8> {
-    if k.dialect >= 0x300 { return crypt.aes_cmac(k.signing, message) ?? [] }
-    let s = std.crypto.hmac_sha256(k.signing, message).to_vec()
-    s.truncate(16)
-    s
-}
+pub fn Keys.signature(k: Keys, message: [u8]) -> Vec<u8> { crypt.aes_cmac(k.signing, message) ?? [] }
 
 /// Mark a finished message as signed and fill in the signature.
 pub fn Keys.sign(k: Keys, mut message: Vec<u8>) {
