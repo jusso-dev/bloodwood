@@ -32,6 +32,7 @@ lines, and refuses to start when one of them says `true`.
 |---|---|
 | AES with SHA-1 in Kerberos | Windows has the SHA-2 types off by default |
 | The Netlogon secure channel, with an MD4 hash of each computer's password (off by default) | Windows members need it until they are tested with the Kerberos form |
+| Encrypted timestamps, unless `encrypted_timestamps` is off | Windows knows no better way outside armor, and a server that is behind with a password needs them for a moment |
 | A first message in the form of SMB 1 | Some clients begin that way. The server answers with SMB 3 or not at all |
 | HMAC-MD5 in one Kerberos checksum | Services that ask for a ticket in a user's name have to send it |
 | MD5 over the body of a ticket request | Windows sends it, inside an encrypted part |
@@ -45,10 +46,14 @@ Each goes when current clients stop needing it.
 [The modern list](roadmap/modern.md) has everything, with sources. The order is by how much each one
 protects or helps, and by whether real clients can test it:
 
-1. **Passwords that cannot be guessed from a recording.** SPAKE replaces the encrypted timestamp, so
-   somebody who listens to a sign-in has nothing to try passwords against.
-2. **Kerberos over HTTPS**, for people outside the network.
-3. **Passkeys**, for people and for the Kerberos tickets that follow.
-4. **OpenID Connect**, so that web applications can use the same accounts.
-5. **SCIM and events**, so that other systems hear about joiners, leavers and risky sign-ins at once.
-6. **Keys that quantum computers cannot break**, first for TLS.
+1. **Kerberos over HTTPS**, for people outside the network.
+2. **Passkeys**, for people and for the Kerberos tickets that follow.
+3. **OpenID Connect**, so that web applications can use the same accounts.
+4. **SCIM and events**, so that other systems hear about joiners, leavers and risky sign-ins at once.
+5. **Keys that quantum computers cannot break**, first for TLS.
+
+Here already:
+
+- **Passwords that cannot be guessed from a recording.** SPAKE replaces the encrypted timestamp, so
+  somebody who listens to a sign-in has nothing to try passwords against.
+- **[Certificates](certificates.md)** in their modern form only.

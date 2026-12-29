@@ -1,0 +1,211 @@
+/// The group edwards25519 (RFC 7748 section 4.1, RFC 8032), for exchanges that need to add points and
+/// not only multiply one. The standard library keeps its own arithmetic to itself.
+///
+/// Nothing here branches on, or looks up by, a secret. Taking a point from bytes is for public ones.
+namespace crypt
+
+/// A number modulo 2^255 - 19 in five parts of 51 bits. Every function returns parts below 2^52, and
+/// takes no larger ones, so that no sum or product can overflow.
+@derive(Copy)
+priv struct Field { v: [u64; 5] }
+
+priv const MASK: u64 = 0x7_ffff_ffff_ffff
+priv const CURVE_D: [u64; 5] = [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]
+priv const TWICE_D: [u64; 5] = [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]
+priv const ROOT_OF_MINUS_ONE: [u64; 5] = [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]
+priv const BASE_X: [u64; 5] = [0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]
+priv const BASE_Y: [u64; 5] = [0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]
+
+/// A point, with X/Z and Y/Z as its coordinates and T = XY/Z.
+@derive(Copy)
+pub struct Point {
+    priv x: Field
+    priv y: Field
+    priv z: Field
+    priv t: Field
+}
+
+priv fn small(n: u64) -> Field { Field { v: [n, 0, 0, 0, 0] } }
+
+/// Bring every part below 2^52 again. Parts may be up to 2^63.
+priv fn settle(v: [u64; 5]) -> Field {
+    let r = v
+    let c: u64 = 0
+    for i in 0u64..5 {
+        let s = r[i] + c
+        r[i] = s & MASK
+        c = s >> 51
+    }
+    r[0] = r[0] + 19 * c
+    Field { v: r }
+}
+
+priv fn add(a: Field, b: Field) -> Field {
+    let r: [u64; 5] = [0; 5]
+    for i in 0u64..5 { r[i] = a.v[i] + b.v[i] }
+    settle(r)
+}
+
+/// `a - b`. Four times the prime is added first, which keeps every part positive.
+priv fn sub(a: Field, b: Field) -> Field {
+    let r: [u64; 5] = [0; 5]
+    for i in 0u64..5 { r[i] = a.v[i] + (if i == 0 { 0x1f_ffff_ffff_ffb4 } else { 0x1f_ffff_ffff_fffc }) - b.v[i] }
+    settle(r)
+}
+
+priv fn mul(a: Field, b: Field) -> Field {
+    let r: [u64; 5] = [0; 5]
+    let carry: u64 = 0
+    for k in 0u64..5 {
+        // Parts that would land past the fifth come back at the bottom, times 19.
+        let sum = std.u64.Wide { hi: 0, lo: carry }
+        for i in 0u64..5 {
+            let j = if i <= k { k - i } else { k + 5 - i }
+            let other = if i <= k { b.v[j] } else { 19 * b.v[j] }
+            let p: std.u64.Wide = a.v[i].mul_wide(other)
+            sum = std.crypto.ct_add_wide(sum, p)
+        }
+        r[k] = sum.lo & MASK
+        carry = (sum.hi << 13) | (sum.lo >> 51)
+    }
+    // The last sum has no factor of 19 in it, so its carry is below 2^56.
+    r[0] = r[0] + 19 * carry
+    settle(r)
+}
+
+/// `a` to a public power, given as bits from the top: `ones` ones and then the bits of `tail`.
+priv fn power(a: Field, ones: u64, tail: [u8]) -> Field {
+    let r = small(1)
+    for _i in 0..ones { r = mul(mul(r, r), a) }
+    for b in tail {
+        r = mul(r, r)
+        if b == 1 { r = mul(r, a) }
+    }
+    r
+}
+
+/// 1/a: the power 2^255 - 21.
+priv fn invert(a: Field) -> Field { power(a, 250, [0, 1, 0, 1, 1]) }
+
+/// The one way to write a number: below the prime, smallest byte first.
+priv fn pack(a: Field) -> [u8; 32] {
+    let t = settle(settle(a.v).v).v
+    // Whether adding 19 would carry past the top, which is whether the prime still fits in.
+    let q = (t[0] + 19) >> 51
+    for i in 1u64..5 { q = (t[i] + q) >> 51 }
+    t[0] = t[0] + 19 * q
+    let c: u64 = 0
+    for i in 0u64..5 {
+        let s = t[i] + c
+        t[i] = s & MASK
+        c = s >> 51
+    }
+    let words: [u64; 4] = [t[0] | (t[1] << 51), (t[1] >> 13) | (t[2] << 38), (t[2] >> 26) | (t[3] << 25), (t[3] >> 39) | (t[4] << 12)]
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..4 { for j in 0u64..8 { out[8 * i + j] = (words[i] >> (8 * j)).to_u8() } }
+    out
+}
+
+/// The number in 32 bytes, without the highest bit.
+priv fn unpack(b: [u8]) -> Field requires b.len() == 32 {
+    let w: [u64; 4] = [0; 4]
+    for i in 0u64..4 { for j in 0u64..8 { w[i] = w[i] | (b[8 * i + j].to_u64() << (8 * j)) } }
+    Field { v: [w[0] & MASK, ((w[0] >> 51) | (w[1] << 13)) & MASK, ((w[1] >> 38) | (w[2] << 26)) & MASK, ((w[2] >> 25) | (w[3] << 39)) & MASK, (w[3] >> 12) & MASK] }
+}
+
+priv fn same(a: Field, b: Field) -> bool { std.crypto.ct_eq(pack(a), pack(b)) }
+
+priv fn identity() -> Point { Point { x: small(0), y: small(1), z: small(1), t: small(0) } }
+
+/// The generator that everybody uses.
+pub fn base_point() -> Point { Point { x: Field { v: BASE_X }, y: Field { v: BASE_Y }, z: small(1), t: mul(Field { v: BASE_X }, Field { v: BASE_Y }) } }
+
+/// The sum of any two points, equal ones included (Hisil and others, 2008, section 3.1).
+pub fn Point.plus(p: Point, q: Point) -> Point {
+    let a = mul(sub(p.y, p.x), sub(q.y, q.x))
+    let b = mul(add(p.y, p.x), add(q.y, q.x))
+    let c = mul(mul(p.t, Field { v: TWICE_D }), q.t)
+    let zz = mul(p.z, q.z)
+    let d = add(zz, zz)
+    let e = sub(b, a)
+    let f = sub(d, c)
+    let g = add(d, c)
+    let h = add(b, a)
+    Point { x: mul(e, f), y: mul(g, h), z: mul(f, g), t: mul(e, h) }
+}
+
+pub fn Point.minus(p: Point, q: Point) -> Point { p.plus(Point { x: sub(small(0), q.x), y: q.y, z: q.z, t: sub(small(0), q.t) }) }
+
+priv fn choose(mask: u64, a: Field, b: Field) -> Field {
+    let r: [u64; 5] = [0; 5]
+    for i in 0u64..5 { r[i] = std.crypto.ct_pick_u64(mask, a.v[i], b.v[i]) }
+    Field { v: r }
+}
+
+/// The point added to itself `n` times. `n` has 32 bytes, smallest first, and all 256 bits count.
+pub fn Point.times(p: Point, n: [u8]) -> Point requires n.len() == 32 {
+    let r = identity()
+    for i in 0u64..256 {
+        r = r.plus(r)
+        let more = r.plus(p)
+        let k = 255 - i
+        let mask = std.crypto.ct_mask_u64(((n[k / 8] >> (k % 8).to_u8()) & 1).to_u64())
+        r = Point { x: choose(mask, more.x, r.x), y: choose(mask, more.y, r.y), z: choose(mask, more.z, r.z), t: choose(mask, more.t, r.t) }
+    }
+    r
+}
+
+/// The point in 32 bytes (RFC 8032 section 5.1.2).
+pub fn Point.encode(p: Point) -> Vec<u8> {
+    let z = invert(p.z)
+    let out = pack(mul(p.y, z))
+    out[31] = out[31] | (pack(mul(p.x, z))[0] << 7)
+    out.to_vec()
+}
+
+/// A point from its 32 bytes, or nothing when they are not one (RFC 8032 section 5.1.3).
+pub fn Point.decode(b: [u8]) -> Option<Point> {
+    if b.len() != 32 { return .None }
+    let y = unpack(b)
+    let again = pack(y)
+    let negative = b[31] >> 7
+    again[31] = again[31] | (negative << 7)
+    if !std.slice.eq(again, b) { return .None }
+    // x^2 = u / v, and a square root costs one power.
+    let yy = mul(y, y)
+    let u = sub(yy, small(1))
+    let v = add(mul(yy, Field { v: CURVE_D }), small(1))
+    let v3 = mul(mul(v, v), v)
+    let v7 = mul(mul(v3, v3), v)
+    let x = mul(mul(u, v3), power(mul(u, v7), 250, [0, 1]))
+    let check = mul(mul(x, x), v)
+    if !same(check, u) {
+        if !same(check, sub(small(0), u)) { return .None }
+        x = mul(x, Field { v: ROOT_OF_MINUS_ONE })
+    }
+    if same(x, small(0)) && negative == 1 { return .None }
+    if pack(x)[0] & 1 != negative { x = sub(small(0), x) }
+    .Some(Point { x, y, z: small(1), t: mul(x, y) })
+}
+
+/// The number of points that the generator reaches, smallest byte first.
+priv const ORDER: [u8; 32] = [0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10]
+
+/// Eight times a number below the order, from 32 random bytes, or nothing when they are out of range.
+/// Then the caller tries others: about every second try works. The factor of eight keeps points that
+/// are not in the generator's group from giving anything away.
+pub fn secret_multiplier(random: [u8]) -> Option<Vec<u8>> {
+    if random.len() != 32 { return .None }
+    let n = random.to_vec()
+    n[31] = n[31] & 0x1f
+    let borrow: u32 = 0
+    for i in 0u64..32 { borrow = ((n[i].to_u32() + 256 - ORDER[i].to_u32() - borrow) >> 8) ^ 1 }
+    if borrow == 0 { return .None }
+    let carry: u8 = 0
+    for i in 0u64..32 {
+        let high = n[i] >> 5
+        n[i] = (n[i] << 3) | carry
+        carry = high
+    }
+    .Some(n)
+}

@@ -267,18 +267,19 @@ pub fn prf(k: Key, data: [u8]) -> Vec<u8> fails { CryptError } {
 /// KRB-FX-CF2 (RFC 6113 section 5.1): combine two keys. The result has the first key's type.
 pub fn combine(a: Key, b: Key, pepper_a: str, pepper_b: str) -> Key fails { CryptError } {
     let size = key_len(a.etype)?
-    let left = prf_plus(a, pepper_a, size)?
-    let right = prf_plus(b, pepper_b, size)?
+    let left = prf_plus(a, std.bytes.of_str(pepper_a), size)?
+    let right = prf_plus(b, std.bytes.of_str(pepper_b), size)?
     for i in 0..size { left[i] = left[i] ^ right[i] }
     Key { etype: a.etype, bytes: move left }
 }
 
-priv fn prf_plus(k: Key, pepper: str, size: u64) -> Vec<u8> fails { CryptError } {
+/// PRF+ (RFC 6113 section 5.1): as many bytes as wanted from a key and a label.
+pub fn prf_plus(k: Key, pepper: [u8], size: u64) -> Vec<u8> fails { CryptError } {
     let out: Vec<u8> = []
     let n: u8 = 1
     while out.len() < size {
         let msg: Vec<u8> = [n]
-        msg.push_bytes(std.bytes.of_str(pepper))
+        msg.push_bytes(pepper)
         out.push_bytes(prf(k, msg)?)
         n += 1
     }

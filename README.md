@@ -31,6 +31,7 @@ Everything here has been used by software that Bloodwood did not write.
 | LDAPS and StartTLS (TLS 1.3) | OpenLDAP, OpenSSL |
 | Signed and encrypted LDAP with Kerberos (GSSAPI, SPNEGO) | OpenLDAP, `adcli`, SSSD, Impacket |
 | Kerberos tickets with AES-256 and AES-128 | MIT Kerberos, macOS Heimdal |
+| Password sign-in with SPAKE, which gives a listener nothing to try passwords against | MIT Kerberos |
 | Kerberos armoring (FAST), which hides sign-ins and can be required | MIT Kerberos |
 | Sign-in with certificates, such as those on smart cards (PKINIT), over P-256 or the 2048-bit group | MIT Kerberos, with OpenSSL as the authority |
 | Following changes with DirSync and change notifications | ldap3 |
@@ -143,6 +144,10 @@ switch in `lab/bloodwood.conf`, and it starts off:
 `netlogon_kerberos` is off for another reason. It lets members set up that channel
 with Kerberos, which is stronger and needs no hash. Only Samba 4.22 has been tested
 with it so far, so it stays off until a Windows member has been too.
+
+`encrypted_timestamps` is on, because Windows has no newer way to prove a password to
+Kerberos. Turn it off when every client uses MIT Kerberos, as SSSD and adcli do. They sign
+in with SPAKE, and a recorded encrypted timestamp can be used to try passwords offline.
 
 A new domain needs 14-character passwords, remembers 24, and locks an account
 for 15 minutes after 10 wrong guesses. Ordinary users cannot add computers.

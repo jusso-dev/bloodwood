@@ -115,7 +115,8 @@ separate file.
 Hashes, HMAC, PBKDF2 and GCM come from Blood's standard library. The standard
 library does not expose the AES block cipher that Kerberos needs, so
 `pkg/crypt/aes.blood` has one. It computes S-boxes instead of looking them up,
-so that memory access does not depend on secrets. RC4 and
+so that memory access does not depend on secrets. `pkg/crypt/edwards.blood` adds points on
+edwards25519 for SPAKE, which the standard library keeps to itself, in constant time. RC4 and
 DES are not here at all. MD4 is, for the Netlogon channel of Windows members, and stays
 unused unless `allow_netlogon` is on. The S4U2Self request checksum is HMAC-MD5 because
 MS-SFU fixes it.
@@ -127,6 +128,18 @@ MS-SFU fixes it.
 private key: the program checks and makes signatures with Blood's `tls` package, behind a small
 service called `PublicKeys`. A certificate has to pass that package's stricter parser before
 anything read from it counts. [docs/certificates.md](docs/certificates.md) has the rules.
+
+## Sign-in with a password (`pkg/dc/spake.blood`, `pkg/dc/doubt.blood`)
+
+SPAKE takes two messages from the client. The server keeps no state between them: what it has to
+remember goes to the client and back in a cookie sealed with a key that every domain controller has.
+
+A password that was just changed elsewhere may not have arrived yet. When a sign-in fails, the server
+asks the PDC emulator to check the same request. That is impossible for SPAKE, because the server's own
+password is part of its first answer. So there it asks beforehand, waits at most half a second, and
+refuses SPAKE if the PDC emulator has a newer password. The client then sends an encrypted timestamp,
+which can be checked there. When those are off, it hears that this server is not available, and tries
+the next one.
 
 ## File sharing and remote procedure calls (`pkg/dc/smb_session.blood`, `rpc_*.blood`)
 

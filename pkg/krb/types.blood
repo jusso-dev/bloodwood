@@ -31,6 +31,7 @@ pub const U_FAST_FINISHED: u32 = 53
 pub const U_CHALLENGE_CLIENT: u32 = 54
 pub const U_CHALLENGE_KDC: u32 = 55
 pub const U_AS_REQ_CHECKSUM: u32 = 56
+pub const U_SPAKE: u32 = 65
 /// PAC signatures and PA-FOR-USER (MS-SFU section 2.2.1).
 pub const U_KERB_NON_KERB_CKSUM: u32 = 17
 
@@ -42,6 +43,7 @@ pub const PA_ETYPE_INFO2: i32 = 19
 pub const PA_PK_AS_REQ: i32 = 16
 pub const PA_PK_AS_REP: i32 = 17
 pub const PA_AS_FRESHNESS: i32 = 150
+pub const PA_SPAKE: i32 = 151
 pub const PA_PAC_REQUEST: i32 = 128
 pub const PA_FOR_USER: i32 = 129
 pub const PA_S4U_X509_USER: i32 = 130
@@ -100,6 +102,7 @@ pub const E_CANNOT_POSTDATE: i32 = 10
 pub const E_NEVER_VALID: i32 = 11
 pub const E_POLICY: i32 = 12
 pub const E_BADOPTION: i32 = 13
+pub const E_UNAVAILABLE: i32 = 29
 pub const E_ETYPE_NOSUPP: i32 = 14
 pub const E_SUMTYPE_NOSUPP: i32 = 15
 pub const E_CLIENT_REVOKED: i32 = 18
@@ -135,6 +138,7 @@ pub const E_CHECKSUM_MISSING: i32 = 79
 pub const E_WEAK_SIGNED_DIGEST: i32 = 80
 pub const E_KEY_TRANSPORT: i32 = 81
 pub const E_PREAUTH_EXPIRED: i32 = 90
+pub const E_MORE_PREAUTH: i32 = 91
 pub const E_NO_KDF: i32 = 100
 pub const E_UNKNOWN_FAST_OPTION: i32 = 93
 

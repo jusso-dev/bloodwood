@@ -147,9 +147,8 @@ priv fn Core.check_owner(c: Core, card: pki.Certificate, client: dir.Obj) fails 
     }
 }
 
-/// A token that shows how fresh a signature is (RFC 8070). It is the time, sealed with a key that
-/// every domain controller has.
-priv fn Core.freshness_key(c: Core) -> crypt.Key fails { Deny } {
+/// A key that every domain controller has, and nobody else.
+pub fn Core.kdc_key(c: Core) -> crypt.Key fails { Deny } {
     let .Some(id) = c.krbtgt() else { fail deny(krb.E_GENERIC) }
     let .Some(o) = c.dit.get(id) else { fail deny(krb.E_GENERIC) }
     let .Some(k) = account_key(o, crypt.AES256_SHA1, .None) else { fail deny(krb.E_GENERIC) }
@@ -158,17 +157,18 @@ priv fn Core.freshness_key(c: Core) -> crypt.Key fails { Deny } {
 
 priv const U_FRESHNESS: u32 = 1070
 
+/// A token that shows how fresh a signature is (RFC 8070): the time, sealed.
 priv fn Core.freshness_token(c: Core) -> Vec<u8> fails { Deny } {
     let out: Vec<u8> = []
     out.push_u64_be(c.dit.now.to_u64())
-    let sum = crypt.checksum(c.freshness_key()?, U_FRESHNESS, out) catch { _ => fail deny(krb.E_GENERIC) }
+    let sum = crypt.checksum(c.kdc_key()?, U_FRESHNESS, out) catch { _ => fail deny(krb.E_GENERIC) }
     out.push_bytes(sum)
     out
 }
 
 priv fn Core.is_fresh(c: Core, token: Vec<u8>) -> bool fails { Deny } {
     if token.len() <= 8 { return false }
-    if (try crypt.verify_checksum(c.freshness_key()?, U_FRESHNESS, token[..8], token[8..])).is_err() { return false }
+    if (try crypt.verify_checksum(c.kdc_key()?, U_FRESHNESS, token[..8], token[8..])).is_err() { return false }
     let at: u64 = 0
     for i in 0u64..8 { at = (at << 8) | token[i].to_u64() }
     at.to_i64() <= c.dit.now + c.config.max_skew && at.to_i64() >= c.dit.now - c.config.max_skew

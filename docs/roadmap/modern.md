@@ -7,9 +7,9 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 
 | ID | Item | What it does | Source | Status | Notes |
 |---|---|---|---|---|---|
-| NEW-001 | SPAKE pre-authentication | Proves a password to the KDC without sending anything that can be used to guess it offline. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | not started | MIT Kerberos has it |
+| NEW-001 | SPAKE pre-authentication | Proves a password to the KDC without sending anything that can be used to guess it offline. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | client-tested | MIT kinit, SSSD and adcli use it by themselves. edwards25519 only, and not inside FAST armor, where the sign-in is hidden already |
 | NEW-002 | SPAKE second factor | Carries a second factor in the same exchange. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | not started | Needs NEW-001 |
-| NEW-003 | Encrypted timestamps can be refused | Stops clients from falling back to a form that can be guessed offline. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | not started | Needs NEW-001 |
+| NEW-003 | Encrypted timestamps can be refused | Stops clients from falling back to a form that can be guessed offline. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | client-tested | MIT kinit and macOS kinit. `encrypted_timestamps = false` |
 | NEW-004 | Certificate sign-in without weak forms | Uses P-256, SHA-2 and exact mappings only. | [RFC 5349](https://www.rfc-editor.org/rfc/rfc5349) | client-tested | MIT kinit. See [certificates.md](../certificates.md) |
 | NEW-005 | Passkey registration | Lets a user add a passkey to an account. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | not started |  |
 | NEW-006 | Passkey sign-in | Signs a user in with a passkey in the browser. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | not started |  |

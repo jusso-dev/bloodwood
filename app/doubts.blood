@@ -22,12 +22,17 @@ pub struct Check {
     fallback: Vec<u8>
     until_ns: u64
     sent: bool = false
+    /// The client has its answer already. Only silence for the full time says something about the PDC emulator.
+    answered: bool = false
 }
 
 /// How long a client waits for the second opinion.
 priv const CHECK_NS: u64 = 3_000_000_000
+/// The same when nothing has failed yet, and the question is only whether this server is behind.
+priv const ASK_FIRST_NS: u64 = 500_000_000
 /// Sign-ins that may wait at a time. The rest are answered from here.
 priv const MAX_CHECKS: u64 = 64
+priv const MAX_OFFERS: u64 = 16
 /// Seconds without questions after the PDC emulator could not be reached, or did not answer.
 priv const REST: i64 = 30
 
@@ -43,11 +48,24 @@ pub fn Loop.can_check(l: Loop) -> bool {
     !l.core.dit.has_role(.Pdc) && l.tick >= l.check_rest && l.checks.len() < MAX_CHECKS && l.pdc_partner().is_some()
 }
 
+/// Fetch what the PDC emulator has at once, since this server is behind.
+priv fn Loop.fetch_from_pdc(mut l: Loop) { if l.pdc_partner() is .Some(i) { l.core.nudged.push(l.pulls[i].partner.host.clone()) } }
+
+/// Say which questions there is room for. Anybody can offer SPAKE, so those questions have a small limit of
+/// their own, and never get in the way of sign-ins that have failed.
+pub fn Loop.allow_questions(mut l: Loop) {
+    l.core.asks_pdc = l.can_check()
+    let offers: u64 = 0
+    for x in l.checks { if x.doubt.kind == dc.OFFER { offers += 1 } }
+    l.core.asks_first = l.core.asks_pdc && offers < MAX_OFFERS
+}
+
 /// Queue a question. For Kerberos, `request` is what the client sent.
 pub fn Loop.check(mut l: Loop, value: Vec<u8>, request: Vec<u8>, asker: Asker, doubt: dc.Doubt, fallback: Vec<u8>) needs { std.sys.Clock } {
     l.check_id = l.check_id % 1_000_000 + 1
-    l.checks.push(Check { id: l.check_id, value: value.clone(), request: request.clone(), askers: [asker.clone()], doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + CHECK_NS })
-    l.core.asks_pdc = l.can_check()
+    let patience = if doubt.kind == dc.OFFER { ASK_FIRST_NS } else { CHECK_NS }
+    l.checks.push(Check { id: l.check_id, value: value.clone(), request: request.clone(), askers: [asker.clone()], doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + patience })
+    l.allow_questions()
 }
 
 /// Whether this very Kerberos request waits for an answer already. A client that hears nothing sends it
@@ -80,10 +98,22 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
     l.ask_checks(mut poller, server)
     let now = std.sys.Clock.now()
     let silent = false
-    for x in l.checks {
+    for x in l.checks.clone() {
         if now < x.until_ns { continue }
-        l.verdicts.push((x.id, []))
-        silent = true
+        if x.doubt.kind != dc.OFFER || x.answered {
+            l.verdicts.push((x.id, []))
+            silent = true
+            continue
+        }
+        // Half a second is no reason to give up on the PDC emulator for everybody.
+        for i in 0..l.checks.len() {
+            if l.checks[i].id != x.id { continue }
+            l.checks[i].answered = true
+            l.checks[i].askers = []
+            l.checks[i].request = []
+            l.checks[i].until_ns = now + CHECK_NS - ASK_FIRST_NS
+        }
+        l.settle_check(mut poller, server, x, [])
     }
     if silent {
         // Do not let everyone else wait for nothing as well.
@@ -97,6 +127,14 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
         let .Some(i) = at else { continue }
         let x = l.checks[i].clone()
         l.checks.retain({ y => y.id != x.id })
+        if x.answered {
+            // Too late for that client, but not for the next.
+            if v.1 == [dc.NEWER].to_vec() {
+                l.core.await_password(x.doubt.account)
+                l.fetch_from_pdc()
+            }
+            continue
+        }
         l.settle_check(mut poller, server, x, v.1)
     }
     // An answer may have led straight to the next question.
@@ -152,11 +190,15 @@ priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.T
 {
     // Whether or not the client is still there, the attempt counts.
     let again = l.core.try_again(x.doubt, x.value, x.request)
+    if again.is_none() && x.doubt.kind is dc.OFFER | dc.EXCHANGE && yes == [dc.NEWER].to_vec() {
+        again = .Some((l.core.found_behind(x.doubt, x.request), .None))
+        l.fetch_from_pdc()
+    }
     let why: Option<dir.Refusal> = if again is .Some(b) { b.1 } else { .None }
     let fine = if again.is_some() { why.is_none() } else { l.core.settle_doubt(x.doubt, yes.len() > 0) }
     if fine && again.is_none() {
         // It knows a password that this server lacks.
-        if l.pdc_partner() is .Some(i) { l.core.nudged.push(l.pulls[i].partner.host.clone()) }
+        l.fetch_from_pdc()
         l.core.log("the PDC emulator accepted a sign-in that failed here")
     }
     let a: Vec<u8> = if again is .Some(b) { b.0.clone() } else if fine { yes.clone() } else { x.fallback.clone() }

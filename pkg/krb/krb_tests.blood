@@ -30,3 +30,41 @@ test "random bytes never trap the decoders" (seed: u64, mut t: std.Tape) {
     let _ = try decode_ap_request(b)
     let _ = try decode_authenticator(b)
 }
+
+/// One of the examples in RFC 9588 appendix C.
+priv fn spake_example(etype: i32, key: str, x: str, s: str, support: str, challenge: str, body: str, k0: str, k1: str) fails { crypt.CryptError, Bad, std.Malformed } {
+    let k = crypt.Key { etype, bytes: unhex(key)? }
+    let a = decode_spake(unhex(support)?)?
+    assert a is .Support { groups } && groups == [1i64]
+    let c = spake_challenge(k, unhex(x)?, unhex(support)?)?
+    assert c.0 == unhex(challenge)?
+    let keys = spake_finish(k, c.1, unhex(s)?, unhex(body)?)?
+    assert keys.key(0)?.bytes == unhex(k0)? && keys.key(1)?.bytes == unhex(k1)?
+    // Any change on the way leads to other keys.
+    let half = unhex(s)?
+    half[3] = half[3] ^ 1
+    if (try spake_finish(k, c.1, half, unhex(body)?)).ok() is .Some(other) { assert other.key(1)?.bytes != unhex(k1)? }
+    assert spake_finish(k, c.1, unhex(s)?, b"another request")?.key(1)?.bytes != unhex(k1)?
+}
+
+priv fn unhex(h: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(h)?
+    out
+}
+
+test "SPAKE keys are those of RFC 9588 appendix C" {
+    spake_example(17, "fca822951813fb252154c883f5ee1cf4", "50be049a5a570fa1459fb9f666e6fd80602e4e87790a0e567f12438a2c96c138", "fbe08f7f96cd5d4139e7c9eccb95e79b8ace41e270a60198c007df18525b628e", "a0093007a0053003020101",
+        "a1363034a003020101a12204209e9311d985c1355e022d7c3c694ad8d6f7ad6d647b68a90b0fe46992818002daa20930073005a003020101",
+        "3075a00703050000000000a1143012a003020101a10b30091b077261656275726ea2101b0e415448454e412e4d49542e454455a3233021a003020102a11a30181b066b72627467741b0e415448454e412e4d49542e454455a511180f31393730303130313030303030305aa703020100a8053003020111",
+        "548022d58a7c47eae8c49dccf6baa407", "b2c9ba0e13fc8ab3a9d96b51b601cf4a")?
+    spake_example(18, "01b897121d933ab44b47eb5494db15e50eb74530dbdae9b634d65020ff5d88c1", "88c6c0a4f0241ef217c9788f02c32d00b72e4310748cd8fb5f94717607e6417d", "9e2cc32908fc46273279ec75354b4aeafa70c3d99a4d507175ed70d80b255dda", "a0093007a0053003020101",
+        "a1363034a003020101a12204206f301aacae1220e91be42868c163c5009aeea1e9d9e28afcfc339cda5e7105b5a20930073005a003020101",
+        "3075a00703050000000000a1143012a003020101a10b30091b077261656275726ea2101b0e415448454e412e4d49542e454455a3233021a003020102a11a30181b066b72627467741b0e415448454e412e4d49542e454455a511180f31393730303130313030303030305aa703020100a8053003020112",
+        "a9bfa71c95c575756f922871524b65288b3f695573ccc0633e87449568210c23", "1865a9ee1ef0640ec28ac007391cac624c42639c714767a974e99aa10003015f")?
+}
+
+test "a second factor has to be none" {
+    assert is_no_factor([0x30, 5, 0xa0, 3, 2, 1, 1])
+    for bad in [[0x30u8, 5, 0xa0, 3, 2, 1, 2].to_vec(), [0x30u8, 5, 0xa0, 3, 2, 1, 1, 0].to_vec(), [0x30u8, 9, 0xa0, 3, 2, 1, 1, 0xa1, 2, 4, 0].to_vec(), []] { assert !is_no_factor(bad) }
+}

@@ -123,6 +123,26 @@ signal_lab "$B-c"; rm -f "$B-c.pid"
 # How often the second server waited for nothing. Times say little on a busy machine.
 silences() { grep -c "the PDC emulator does not answer" "$B/server.log"; }
 export -f silences
+check "a right password that has to be changed counts nothing, anywhere" t 'unlock; $bw user set pip pwdLastSet=0 --home $A > /dev/null; soon "! sign tcp Red-Fern-Leaf-91 < /dev/null" || exit 1; sleep 1; a=$(count $A) b=$(count $B); for i in 1 2 3; do sign tcp Red-Fern-Leaf-91 < /dev/null && exit 1; done; echo "$a to $(count $A), $b to $(count $B)"; [ "$(count $A)" = "$a" ] && [ "$(count $B)" = "$b" ]; r=$?; $bw user set pip pwdLastSet=-1 --home $A > /dev/null; soon "sign tcp Red-Fern-Leaf-91" && exit $r'
+# The PDC emulator takes a second and a half to answer. A bind with a password that only it knows waits for
+# that, whatever a stranger asks in the meantime. Try until the second server had to ask.
+slow_answer() {
+    local n b r
+    for n in 1 2 3 4 5 6 7 8; do
+        b=$(opinions)
+        echo "Tall-Tree-Reed-$n" | $bw user password quin --home "$A" > /dev/null
+        password "Red-Fern-Reed-$n"; signal_lab "$A" STOP || return 1
+        bind "Red-Fern-Reed-$n" & local waiting=$!
+        sleep 0.3; python3 -I tests/interop/guess_check.py offer $((10088 + OB)) quin; sleep 1.2
+        signal_lab "$A" CONT; wait $waiting; r=$?
+        [ $r = 0 ] || return 1
+        sleep 0.3; [ "$(opinions)" -gt "$b" ] && return 0
+        sleep 1
+    done
+    echo "the second server never had to ask"; return 1
+}
+export -f slow_answer
+check "a stranger's offer does not cut short what others wait for" t 'slow_answer; r=$?; password Red-Fern-Leaf-91; soon "sign tcp Red-Fern-Leaf-91" && exit $r'
 check "a silent PDC emulator costs one wait, not one for everybody" t 'unlock; sleep 1; bind wrong-one; n=$(silences); signal_lab $A STOP || exit 1; s=$SECONDS; bind wrong-two; first=$((SECONDS - s)); ! bind wrong-three && ! sign tcp wrong-four && bind Red-Fern-Leaf-91; r=$?; m=$(silences); signal_lab $A CONT; sleep 1; unlock; echo "$first s for the first, $((m - n)) waits in all"; [ $r = 0 ] && [ $first -ge 2 ] && [ $((m - n)) = 1 ]'
 check "one request sent three times is one attempt with three answers" t 'sleep 1; unlock; a=$(count $B); sleep 30; bind wrong-one; signal_lab $A STOP || exit 1; python3 -I tests/interop/guess_check.py repeat $((10088 + OB)) pip; r=$?; signal_lab $A CONT; sleep 1; echo "from $a to $(count $B)"; [ $r = 0 ] && [ $(count $B) = $((a + 2)) ]; r=$?; unlock; exit $r'
 # A new start forgets that the PDC emulator was silent, so the second server does try to reach it.

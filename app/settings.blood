@@ -17,6 +17,7 @@ pub struct Settings {
     pub web_port: u16 = 19389
     pub web_services: bool = true
     pub addresses: Vec<[u8; 4]> = [[127, 0, 0, 1]]
+    pub encrypted_timestamps: bool = true
     pub kerberos_armoring: dc.Armoring = .Supported
     pub allow_netlogon: bool = false
     pub netlogon_kerberos: bool = false
@@ -59,6 +60,10 @@ clock_skew_minutes = 5
 # Kerberos armoring (FAST) hides sign-ins inside a ticket that the client already has, usually
 # its computer's. off, supported or required. Computers themselves never need it.
 kerberos_armoring = supported
+# Take the older proof of a password, an encrypted timestamp, outside armor. Whoever records one can
+# try passwords against it. MIT Kerberos and what builds on it, such as SSSD and adcli, use SPAKE instead,
+# which gives nothing away. Windows needs the older one.
+encrypted_timestamps = true
 
 # How often to pull changes from other servers.
 replicate_seconds = 15
@@ -118,6 +123,7 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
                 "required" => .Required
                 _ => fail failure("'$name' on line $n takes off, supported or required")
             }
+            "encrypted_timestamps" => s.encrypted_timestamps = yes(name, value)?
             "netlogon_kerberos" => s.netlogon_kerberos = yes(name, value)?
             "allow_netlogon" => s.allow_netlogon = yes(name, value)?
             "ticket_hours" => s.ticket_hours = number(name, value, 1, 99999)?
@@ -160,7 +166,7 @@ pub fn Settings.reach(s: Settings) -> Option<str> {
 
 pub fn Settings.config(s: Settings) -> dc.Config {
     dc.Config {
-        armoring: s.kerberos_armoring,
+        armoring: s.kerberos_armoring, timestamps: s.encrypted_timestamps,
         legacy: dir.Legacy { channel_hash: s.allow_netlogon }, allow_netlogon: s.allow_netlogon, netlogon_kerberos: s.netlogon_kerberos, ticket_life: s.ticket_hours * 3600, service_life: s.ticket_hours * 3600,
         renew_life: s.renew_days * 86400, max_skew: s.clock_skew_minutes * 60, addresses: s.addresses.clone(), ldap_port: s.ldap_port,
         kerberos_port: s.kerberos_port, kpasswd_port: s.kpasswd_port, gc_port: s.gc_port, ldaps_port: s.ldaps_port, rpc_port: s.rpc_port, web_services: s.web_services,

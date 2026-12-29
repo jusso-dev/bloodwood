@@ -20,10 +20,10 @@ used it successfully.
 | [dns-locator](docs/roadmap/dns-locator.md) | 653 | 40 | 22 | 34 | 536 | 21 |
 | [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 172 | 4 | 42 | 297 | 25 |
 | [ldap](docs/roadmap/ldap.md) | 327 | 131 | 32 | 49 | 106 | 9 |
-| [modern](docs/roadmap/modern.md) | 37 | 3 | 2 | 0 | 32 | 0 |
+| [modern](docs/roadmap/modern.md) | 37 | 5 | 2 | 0 | 30 | 0 |
 | [releases](docs/roadmap/releases.md) | 197 | 9 | 2 | 3 | 164 | 19 |
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 154 | 59 | 6 |
 | [settings](docs/roadmap/settings.md) | 213 | 8 | 2 | 39 | 147 | 17 |
 | [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 539 | 22 |
-| **Total** | **6379** | **618** | **287** | **594** | **4565** | **315** |
+| **Total** | **6379** | **620** | **287** | **594** | **4563** | **315** |
 <!-- summary:end -->

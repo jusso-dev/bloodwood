@@ -4,6 +4,9 @@ namespace dc
 /// Settings. Everything that weakens security starts off.
 pub struct Config {
     pub armoring: Armoring = .Supported
+    /// Take encrypted timestamps outside armor. Windows knows nothing better, but whoever records one
+    /// can try passwords against it.
+    pub timestamps: bool = true
     /// Let member computers open a Netlogon secure channel. Also needs [[dir.Legacy.channel_hash]].
     pub allow_netlogon: bool = false
     /// Let computers use Kerberos in place of the Netlogon channel's own protection. This form needs no
@@ -58,9 +61,13 @@ pub struct Core {
     /// The server program can ask the PDC emulator about sign-ins that fail here, and the one that has just
     /// failed.
     pub asks_pdc: bool = false
+    /// It can also ask beforehand whether the PDC emulator has a newer password.
+    pub asks_first: bool = false
     pub doubt: Option<Doubt> = .None
     /// Wrong passwords that still wait for its opinion, by account.
     pub waiting: Map<u64, i64> = Map.new()
+    /// Accounts whose newer password is on its way here: until when to wait, and what is here now.
+    pub awaited: Map<u64, (i64, Vec<u8>)> = Map.new()
     /// Wrong passwords that could not be saved, by account: how many, and when the last one was.
     priv unsaved: Map<u64, (i64, i64)> = Map.new()
     /// One line about each partner, kept by the server program.

@@ -1,6 +1,7 @@
 """Failed sign-ins, many or two at a time.
   guess_check.py burst LDAPS_PORT NAME THRESHOLD   wrong binds on 40 connections at once
   guess_check.py pair KERBEROS_PORT ACCOUNT        two wrong Kerberos requests in one TCP message
+  guess_check.py offer KERBEROS_PORT ACCOUNT       offer SPAKE over UDP and go away
   guess_check.py repeat KERBEROS_PORT ACCOUNT      the same one from two UDP ports and over TCP"""
 import os, socket, ssl, struct, sys, threading, time
 
@@ -18,16 +19,22 @@ def name(kind, *parts):
     return tl(0x30, tl(0xA0, number(kind)) + tl(0xA1, tl(0x30, b"".join(tl(0x1B, p) for p in parts))))
 
 
-def request(nonce, account):
+def request(nonce, account, offer=False):
     realm = b"CORP.EXAMPLE.TEST"
     body = tl(0x30, tl(0xA0, tl(3, b"\0\0\0\0\0")) + tl(0xA1, name(1, account)) + tl(0xA2, tl(0x1B, realm)) + tl(0xA3, name(2, b"krbtgt", realm))
               + tl(0xA5, tl(0x18, b"20370101000000Z")) + tl(0xA7, number(nonce)) + tl(0xA8, tl(0x30, number(18))))
     proof = tl(0x30, tl(0xA0, number(18)) + tl(0xA2, tl(4, os.urandom(56))))
     pa = tl(0x30, tl(0x30, tl(0xA1, number(2)) + tl(0xA2, tl(4, proof))))
+    if offer:
+        groups = tl(0xA0, tl(0x30, tl(0xA0, tl(0x30, number(1)))))
+        pa = tl(0x30, tl(0x30, tl(0xA1, tl(2, b"\0\x97")) + tl(0xA2, tl(4, groups))))
     return tl(0x6A, tl(0x30, tl(0xA1, number(5)) + tl(0xA2, number(10)) + tl(0xA3, pa) + tl(0xA4, body)))
 
 
 port, who = int(sys.argv[2]), sys.argv[3].encode()
+if sys.argv[1] == "offer":
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(request(13, who, True), ("127.0.0.1", port))
+    sys.exit(0)
 if sys.argv[1] == "pair":
     s = socket.create_connection(("127.0.0.1", port), timeout=6)
     a, b = request(11, who), request(12, who)

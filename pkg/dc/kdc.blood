@@ -27,7 +27,7 @@ pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, PublicKeys
         .Ok(b) => b.clone()
         .Err(e) => {
             let sname = q.sname ?? krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", c.dit.realm()] }
-            if e.code != krb.E_PREAUTH_REQUIRED {
+            if e.code != krb.E_PREAUTH_REQUIRED && e.code != krb.E_MORE_PREAUTH {
                 let who = if q.cname is .Some(n) { n.text() } else { "?" }
                 c.log("Kerberos request from '$who' for '${sname.text()}' refused with error ${e.code}${if e.text.is_empty() { "" } else { ": ${e.text}" }}")
             }
@@ -182,6 +182,11 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     }
     // Inside armor there is a proof that also tells the client that the server knows its password.
     let proof = krb.find_typed(q.padata, if q.armor.is_some() { krb.PA_ENCRYPTED_CHALLENGE } else { krb.PA_ENC_TIMESTAMP })
+    if q.armor.is_none() && !c.config.timestamps { proof = .None }
+    // Without armor there is an exchange that gives nothing away. Inside it, the challenge is enough.
+    let exchange: Option<Vec<u8>> = .None
+    if q.armor.is_none() && !card_only { if krb.find_typed(q.padata, krb.PA_SPAKE) is .Some(m) { if m.len() > 0 { exchange = .Some(m) } } }
+    let agreed: Option<Agreed> = .None
     if card_only && proof.is_some() && !by_card {
         fail refusal_error(.CardOnly)
     }
@@ -191,6 +196,11 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     if shown is .Some(p) {
         // Unlike a password, a certificate cannot be guessed, so a failure counts towards nothing.
         card = .Some(c.check_card_sign_in(client, q, p)?)
+        flags = flags | krb.F_PRE_AUTHENT
+    } else if exchange is .Some(m) {
+        let .Some(mine) = reply_key else { fail deny(krb.E_ETYPE_NOSUPP) }
+        if c.config.timestamps { hints.push(krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: [] }) }
+        agreed = .Some(c.spake_step(client, mine.0, q, m, hints[0].clone(), hints)?)
         flags = flags | krb.F_PRE_AUTHENT
     } else if proof is .Some(p) {
         let .Some(mine) = reply_key else { fail deny(krb.E_ETYPE_NOSUPP) }
@@ -216,7 +226,10 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     } else if uac & dir.UAC_NO_PREAUTH == 0 || card_only {
         if cards { for h in c.card_hints(q)? { hints.push(h.clone()) } }
         if q.armor.is_none() {
-            if !card_only { hints.push(krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: [] }) }
+            if !card_only {
+                if reply_key.is_some() && (!c.config.timestamps || !c.awaits_password(client_id)) { hints.push(krb.Typed { kind: krb.PA_SPAKE, data: [] }) }
+                if c.config.timestamps { hints.push(krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: [] }) }
+            }
             if !(c.config.armoring is .Off) { hints.push(krb.Typed { kind: krb.PA_FX_FAST, data: [] }) }
         }
         fail Deny { code: krb.E_PREAUTH_REQUIRED, hints }
@@ -224,13 +237,15 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     // A password that has run out still works for changing it.
     if !is_change && !by_card {
         if c.dit.sign_in_refusal(client, true) is .Some(r) {
-            if proof.is_some() && r is .PasswordExpired | .MustChange { c.doubt_or_count(Doubt { account: client_id, count: false }) }
+            // For SPAKE the PDC emulator has been asked already whether it has a newer password.
+            if proof.is_some() && agreed.is_none() && r is .PasswordExpired | .MustChange { c.doubt_or_count(Doubt { account: client_id, count: false }) }
             fail refusal_error(r)
         }
     }
-    if proof.is_some() || by_card { c.note_sign_in(client_id, true) }
+    let counts = if agreed is .Some(a) { a.is_new } else { proof.is_some() || by_card }
+    if counts { c.note_sign_in(client_id, true) }
     // What seals the reply: the key that both sides have just agreed on, or else the account's.
-    let mine: (crypt.Key, Option<u32>) = if card is .Some(k) { (k.key.clone(), .None) } else {
+    let mine: (crypt.Key, Option<u32>) = if card is .Some(k) { (k.key.clone(), .None) } else if agreed is .Some(a) { (a.key.clone(), .None) } else {
         let .Some(k) = reply_key else { fail deny(krb.E_ETYPE_NOSUPP) }
         (k.0.clone(), .Some(k.1))
     }

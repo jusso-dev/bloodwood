@@ -128,3 +128,68 @@ test "RFC 4493 AES-CMAC vectors" {
     assert aes_cmac(k, m.view_of()[..40])? == hex("dfa66747de9ae63030ca32611497c827")
     assert aes_cmac(k, m)? == hex("51f0bebf7e3b9d92fc49741779363cfe")
 }
+
+test "the edwards25519 group, with the points of RFC 9588 appendix C" {
+    let x = hex("88c6c0a4f0241ef217c9788f02c32d00b72e4310748cd8fb5f94717607e6417d")
+    let y = hex("88b859df58ef5c69bacdfe681c582754eaab09a74dc29cff50b328613c232f55")
+    let b = base_point()
+    assert b.times(x).encode() == hex("23c48eaff2721051946313840723b38f563c59b92043d6ffd752f95781af0327")
+    assert b.times(y).encode() == hex("3d51486ec1d9be69bc45386bb675c013db87fd0488f6a9cacf6b43e8c81a0641")
+    let w = hex("e902341590a1b4bb4d606a1c643cccb3f2108f1b6aa97b381012b9400c9e3f4e")
+    let m = Point.decode(hex("d048032c6ea0b6d697ddc2e86bda85a33adac920f1bf18e1b0c6d166a5cecdaf")) ?? b
+    let n = Point.decode(hex("d3bfb518f44f3430f29d0c92af503865a1ed3281dc69b35dd868ba85f886c4ab")) ?? b
+    let t = b.times(x).plus(m.times(w))
+    let s = b.times(y).plus(n.times(w))
+    assert t.encode() == hex("6f301aacae1220e91be42868c163c5009aeea1e9d9e28afcfc339cda5e7105b5")
+    assert s.encode() == hex("9e2cc32908fc46273279ec75354b4aeafa70c3d99a4d507175ed70d80b255dda")
+    let k = hex("cf57f58f6e60169d2ecc8f20bb923a8e4c16e5bc95b9e64b5dc870da7026321b")
+    let there = Point.decode(s.encode()) ?? b
+    assert there.minus(n.times(w)).times(x).encode() == k && t.minus(m.times(w)).times(y).encode() == k
+}
+
+test "bytes that are no point are refused, and edge cases of the group hold" {
+    let zero: Vec<u8> = repeat(0, 32)
+    let one = zero.clone()
+    one[0] = 1
+    let b = base_point()
+    // Nothing added to itself is nothing, and a point less itself is too.
+    assert b.times(zero).encode() == one && b.minus(b).encode() == one && Point.decode(one).is_some()
+    // The order of the group, and 1 more.
+    let order = hex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")
+    assert b.times(order).encode() == one
+    order[0] += 1
+    assert b.times(order).encode() == b.encode()
+    // Nothing with a sign, a number not below the prime, and one with no square root.
+    let odd = one.clone()
+    odd[31] = 0x80
+    assert Point.decode(odd).is_none()
+    assert Point.decode(hex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")).is_none()
+    assert Point.decode(hex("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")).is_none()
+    assert Point.decode(hex("0200000000000000000000000000000000000000000000000000000000000000")).is_none()
+    assert Point.decode(repeat(0, 31)).is_none()
+    // A point of order eight comes to nothing with any multiplier that is given out.
+    let low = Point.decode(hex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05")) ?? b
+    let m = secret_multiplier(repeat(0x07, 32)) ?? []
+    assert m == repeat(0x38, 32) && low.times(m).encode() == one && low.encode() != one
+    assert secret_multiplier(repeat(0xff, 32)).is_none() && secret_multiplier(repeat(0, 31)).is_none()
+    assert secret_multiplier(hex("ecd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")).is_some()
+    assert secret_multiplier(hex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")).is_none()
+}
+
+test "random points agree with the standard library" (seed: u64) {
+    // Its public keys are the generator times a clamped hash of the seed.
+    let key: [u8; 32] = [0; 32]
+    let x = seed
+    for i in 0u64..32 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        key[i] = (x >> 33).to_u8()
+    }
+    let h = std.crypto.sha512(key).to_vec()
+    h.truncate(32)
+    h[0] = h[0] & 0xf8
+    h[31] = (h[31] & 0x7f) | 0x40
+    let p = base_point().times(h)
+    assert p.encode() == std.crypto.ed25519_public(key).to_vec()
+    let back = Point.decode(p.encode()) ?? identity()
+    assert back.encode() == p.encode() && back.plus(p).encode() == p.times([2u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).encode()
+}

@@ -121,16 +121,24 @@ test "the schema can be extended over LDAP and used at once" {
 
 /// A sign-in request, with or without proof of the password.
 priv fn as_request(user: str, service: str, etypes: Vec<i32>, proof: Option<krb.Sealed>) -> Vec<u8> {
+    let padata: Vec<krb.Typed> = []
+    if proof is .Some(p) {
+        let e = asn1.Writer.new()
+        krb.put_sealed(mut e, p)
+        padata.push(krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: e.finish() })
+    }
+    request_with(user, service, etypes, padata)
+}
+
+priv fn request_with(user: str, service: str, etypes: Vec<i32>, padata: Vec<krb.Typed>) -> Vec<u8> {
     let w = asn1.Writer.new()
     let a = w.open(asn1.app(10))
     let s = w.open(asn1.SEQ)
     w.ctx_int(1, 5)
     w.ctx_int(2, 10)
-    if proof is .Some(p) {
-        let e = asn1.Writer.new()
-        krb.put_sealed(mut e, p)
+    if padata.len() > 0 {
         let m = w.open(asn1.ctx(3))
-        w.raw(krb.encode_padata([krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: e.finish() }]))
+        w.raw(krb.encode_padata(padata))
         w.close(m)
     }
     let b = w.open(asn1.ctx(4))
@@ -238,6 +246,183 @@ test "a ticket for changing a password is not a ticket-granting one, whatever it
         assert error_code(c.kdc(as_request("administrator", names[0], [23], .None))) == 14
         let r = c.kdc(as_request("administrator", names[0], [23, 18], .Some(proof_for(PW, 18, 1800000000)?)))
         assert r[0] == 0x6b
+    }
+}
+
+/// What an error carries for the client's next try.
+priv fn hints_in(reply: Vec<u8>) -> Vec<krb.Typed> fails { asn1.Bad } {
+    let r = asn1.Reader.new(reply)
+    let a = r.open(asn1.app(30))?
+    let s = a.open(asn1.SEQ)?
+    while !s.done() && s.peek() != asn1.ctx(12) { let _ = s.any()? }
+    if s.done() { return [] }
+    let d = krb.get_octets(mut s, 12)?
+    let p = asn1.Reader.new(d)
+    krb.get_padata(mut p)?
+}
+
+priv const SUPPORT: [u8; 11] = [0xa0, 9, 0x30, 7, 0xa0, 5, 0x30, 3, 2, 1, 1]
+/// Any multiple of eight will do for a client that is only a test.
+priv const CLIENT_SECRET: [u8; 32] = [0x50; 32]
+
+/// The client's side of SPAKE: answer a challenge with a password.
+priv fn spake_answer(user: str, password: str, challenge: Vec<krb.Typed>, etype: i32) -> Vec<u8> fails { crypt.CryptError, asn1.Bad, krb.Bad } {
+    let k = crypt.string_to_key(etype, password, dir.text_bytes("$REALM${if user == "administrator" { "Administrator" } else { user }}"), 0)?
+    let message = krb.find_typed(challenge, krb.PA_SPAKE) ?? []
+    let r = asn1.Reader.new(message)
+    let c = r.open(asn1.ctx(1))?
+    let s = c.open(asn1.SEQ)?
+    let _ = krb.get_int(mut s, 0)?
+    let theirs = krb.get_octets(mut s, 1)?
+    // The body has to be the one that is sent, so build the request twice.
+    let plain = krb.decode_kdc_request(request_with(user, "krbtgt/$REALM", [etype], []))?
+    let x = krb.spake_client(k, CLIENT_SECRET, SUPPORT, message, theirs, plain.body)?
+    let w = asn1.Writer.new()
+    let o = w.open(asn1.ctx(2))
+    let q = w.open(asn1.SEQ)
+    w.ctx_octets(0, x.0)
+    let f = w.open(asn1.ctx(1))
+    krb.put_sealed(mut w, krb.Sealed { etype, cipher: crypt.encrypt(x.1.key(1)?, krb.U_SPAKE, [4u8; 16], [0x30, 5, 0xa0, 3, 2, 1, 1])? })
+    w.close(f)
+    w.close(q)
+    w.close(o)
+    request_with(user, "krbtgt/$REALM", [etype], [krb.Typed { kind: krb.PA_SPAKE, data: w.finish() }, krb.Typed { kind: krb.PA_FX_COOKIE, data: krb.find_typed(challenge, krb.PA_FX_COOKIE) ?? [] }])
+}
+
+test "SPAKE proves a password once, for one account, within minutes" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, NoPublicKeys } {
+        let c = lab()?
+        let who = "administrator"
+        let tgt = "krbtgt/$REALM"
+        let id = c.dit.find_account(who) ?? 0
+        let offer = request_with(who, tgt, [18], [krb.Typed { kind: krb.PA_SPAKE, data: SUPPORT.to_vec() }])
+        // The first answer names SPAKE before the timestamp.
+        let kinds = hints_in(c.kdc(request_with(who, tgt, [18], [])))?.map({ h => h.kind })
+        assert kinds[0] == krb.PA_ETYPE_INFO2 && kinds[1] == krb.PA_SPAKE && kinds[2] == krb.PA_ENC_TIMESTAMP
+        for e in [17i32, 18, 19, 20] {
+            let r = c.kdc(request_with(who, tgt, [e], [krb.Typed { kind: krb.PA_SPAKE, data: SUPPORT.to_vec() }]))
+            assert error_code(r) == 91
+            assert c.kdc(spake_answer(who, PW, hints_in(r)?, e)?)[0] == 0x6b
+        }
+        // Two challenges are never the same.
+        let one = hints_in(c.kdc(offer))?
+        let two = hints_in(c.kdc(offer))?
+        assert krb.find_typed(one, krb.PA_SPAKE) != krb.find_typed(two, krb.PA_SPAKE)
+
+        // A wrong password counts. A recorded answer still opens nothing new, and does not clear the count.
+        let good = spake_answer(who, PW, one, 18)?
+        assert c.kdc(good)[0] == 0x6b
+        assert error_code(c.kdc(spake_answer(who, "wrong", two, 18)?)) == 24
+        assert (c.dit.edit(id)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 1
+        assert c.kdc(good)[0] == 0x6b && (c.dit.edit(id)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 1
+        assert c.kdc(spake_answer(who, PW, two, 18)?)[0] == 0x6b && (c.dit.edit(id)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 0
+
+        // Cookies: none, a changed one, one that belongs to another exchange, another account's, and an old one.
+        let missing = one.clone()
+        missing.retain({ h => h.kind != krb.PA_FX_COOKIE })
+        assert error_code(c.kdc(spake_answer(who, PW, missing, 18)?)) == 90
+        let crossed = missing.clone()
+        crossed.push(krb.Typed { kind: krb.PA_FX_COOKIE, data: krb.find_typed(two, krb.PA_FX_COOKIE) ?? [] })
+        assert error_code(c.kdc(spake_answer(who, PW, crossed, 18)?)) == 24
+        let bent = one.clone()
+        for i in 0..bent.len() { if bent[i].kind == krb.PA_FX_COOKIE { bent[i].data[20] = bent[i].data[20] ^ 1 } }
+        assert error_code(c.kdc(spake_answer(who, PW, bent, 18)?)) == 90
+        c.dit.begin()
+        let _ = c.dit.add(dir.Viewer.system(), "CN=other,CN=Users,DC=corp,DC=example,DC=test", [dir.put("objectClass", "user"), dir.put("sAMAccountName", "other"),
+            dir.put_bytes("unicodePwd", crypt.utf16le("\"$PW\"")), dir.put("userAccountControl", "512")], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert error_code(c.kdc(spake_answer("other", PW, one, 18)?)) == 90
+        let slow = hints_in(c.kdc(offer))?
+        c.dit.now += 301
+        assert error_code(c.kdc(spake_answer(who, PW, slow, 18)?)) == 90
+
+        // Points that are none, or lead nowhere, and groups that are not here.
+        let fresh = hints_in(c.kdc(offer))?
+        let answer = spake_answer(who, PW, fresh, 18)?
+        for half in [Vec.filled(32, 0xffu8), Vec.filled(32, 0u8), Vec.filled(31, 1u8)] {
+            let w = asn1.Writer.new()
+            let o = w.open(asn1.ctx(2))
+            let q = w.open(asn1.SEQ)
+            w.ctx_octets(0, half)
+            let f = w.open(asn1.ctx(1))
+            krb.put_sealed(mut w, krb.Sealed { etype: 18, cipher: Vec.filled(40, 1) })
+            w.close(f)
+            w.close(q)
+            w.close(o)
+            assert error_code(c.kdc(request_with(who, tgt, [18], [krb.Typed { kind: krb.PA_SPAKE, data: w.finish() }, krb.Typed { kind: krb.PA_FX_COOKIE, data: krb.find_typed(fresh, krb.PA_FX_COOKIE) ?? [] }]))) == 24
+        }
+        let unknown = SUPPORT.to_vec()
+        unknown[10] = 2
+        assert error_code(c.kdc(request_with(who, tgt, [18], [krb.Typed { kind: krb.PA_SPAKE, data: unknown }]))) == 24
+        assert c.kdc(answer)[0] == 0x6b
+
+        // While a newer password is on its way, exchanges with the old one end at once and count nothing.
+        let late = hints_in(c.kdc(offer))?
+        c.await_password(id)
+        assert error_code(c.kdc(spake_answer(who, "whatever", late, 18)?)) == 90
+        let no = c.kdc(offer)
+        assert error_code(no) == 24 && hints_in(no)?.any({ h => h.kind == krb.PA_ENC_TIMESTAMP }) && !hints_in(no)?.any({ h => h.kind == krb.PA_SPAKE })
+        assert !hints_in(c.kdc(request_with(who, tgt, [18], [])))?.any({ h => h.kind == krb.PA_SPAKE })
+        assert (c.dit.edit(id)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 0
+        c.dit.now += 31
+        // A server that can ask does so before it issues a challenge, which is ready in case the answer is no.
+        c.asks_pdc = true
+        c.asks_first = true
+        let asked = c.kdc(offer)
+        let d1 = c.doubt.clone() ?? Doubt { account: 0, count: true }
+        assert error_code(asked) == 91 && d1.kind == OFFER && !d1.count
+        c.doubt = .None
+        // When it has a newer one, the client hears of the other way, and nothing is left over for the next.
+        assert error_code(c.found_behind(d1, offer)) == 24 && c.doubt is .None && c.asks_first && c.asks_pdc
+        c.dit.now += 31
+        // A wrong password at the end of an exchange is the PDC emulator's business too. It counts here in any case.
+        let hopeful = hints_in(c.kdc(offer))?
+        c.doubt = .None
+        assert error_code(c.kdc(spake_answer(who, "wrong", hopeful, 18)?)) == 24
+        let d2 = c.doubt.clone() ?? Doubt { account: 0, count: false }
+        assert d2.kind == EXCHANGE && d2.count && c.waiting.len() == 1
+        assert error_code(c.found_behind(d2, [])) == 90 && c.waiting.len() == 0 && (c.dit.edit(id)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 1
+        c.doubt = .None
+        c.dit.now += 31
+
+        // A right password that has to be changed raises no doubt at all.
+        let user = c.dit.find_account("other") ?? 0
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), user, [dir.Mod { kind: .Replace, attr: "pwdLastSet", values: [b"0"] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        let stale = hints_in(c.kdc(request_with("other", tgt, [18], [krb.Typed { kind: krb.PA_SPAKE, data: SUPPORT.to_vec() }])))?
+        c.doubt = .None
+        assert error_code(c.kdc(spake_answer("other", PW, stale, 18)?)) == 23 && c.doubt is .None
+        c.asks_pdc = false
+        c.asks_first = false
+
+        // A password that arrives in the middle of an exchange ends it without a count.
+        let midway = hints_in(c.kdc(offer))?
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$PW\"")] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert error_code(c.kdc(spake_answer(who, PW, midway, 18)?)) == 90 && (c.dit.edit(id)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 1
+
+        // An offer beside a wrong timestamp does not change what is asked about.
+        c.asks_pdc = true
+        let sealed = asn1.Writer.new()
+        krb.put_sealed(mut sealed, proof_for("wrong", 18, c.dit.now)?)
+        let both: Vec<krb.Typed> = [krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: sealed.finish() }, krb.Typed { kind: krb.PA_SPAKE, data: [] }]
+        assert error_code(c.kdc(request_with(who, tgt, [18], both))) == 24
+        let d3 = c.doubt.clone() ?? Doubt { account: 0, count: false }
+        assert d3.kind == KERBEROS && d3.count
+        assert c.settle_doubt(d3, true)
+        c.doubt = .None
+        c.asks_pdc = false
+
+        // Without timestamps SPAKE is what is left.
+        c.config.timestamps = false
+        c.await_password(id)
+        assert error_code(c.kdc(offer)) == 29
+        c.dit.now += 31
+        assert !hints_in(c.kdc(request_with(who, tgt, [18], [])))?.any({ h => h.kind == krb.PA_ENC_TIMESTAMP })
+        assert error_code(c.kdc(as_request(who, tgt, [18], .Some(proof_for(PW, 18, c.dit.now)?)))) == 25
+        assert c.kdc(spake_answer(who, PW, hints_in(c.kdc(offer))?, 18)?)[0] == 0x6b
     }
 }
 
@@ -866,6 +1051,15 @@ test "a second opinion is for domain controllers, and only a newer password make
         head.push_u64_le(k.origin_usn)
         for i in 0..head.len() { same[17 + i] = head[i] }
         assert c.second_opinion(me, same)? == [1u8].to_vec()
+        // About SPAKE it can only say whether its password is newer. A wrong end counts when it is not.
+        for kind in [OFFER, EXCHANGE] {
+            let behind = right.slice(0, 89)
+            behind[0] = kind
+            assert c.second_opinion(me, behind)? == [NEWER].to_vec() && (c.dit.edit(ann)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 0
+            assert c.second_opinion(me, c.doubt_request(Doubt { account: ann, count: true, kind }, []))?.is_empty()
+            assert (c.dit.edit(ann)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == (if kind == EXCHANGE { 1 } else { 0 })
+        }
+        c.note_sign_in(ann, true)
         same[53] = 0xff
         same[54] = 0xff
         assert c.second_opinion(me, same)?.is_empty()

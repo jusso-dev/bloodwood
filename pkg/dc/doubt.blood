@@ -11,6 +11,8 @@ pub struct Doubt {
     pub account: u64
     /// The password was wrong, which has to be counted unless the PDC emulator accepts it.
     pub count: bool
+    /// What to ask. This follows from the proof that was checked, not from what else a request says.
+    pub kind: u8 = KERBEROS
 }
 
 /// A simple bind that waits for a second opinion.
@@ -24,8 +26,16 @@ pub struct DoubtfulBind {
     asked: bool = false
 }
 
-priv const KERBEROS: u8 = 1
+pub const KERBEROS: u8 = 1
 priv const PASSWORD: u8 = 2
+/// A client offers SPAKE. No other server can join an exchange once it has begun, since the password
+/// that this one knows is part of its first message. So ask before that whether there is a newer one.
+pub const OFFER: u8 = 3
+/// An exchange ended with a wrong password.
+pub const EXCHANGE: u8 = 4
+
+/// What the PDC emulator says to those two when its password is newer.
+pub const NEWER: u8 = 2
 
 /// How every question starts: its kind, the account, and since when this server has the account's
 /// password, and the order to change it. A yes means something only when the PDC emulator has a newer
@@ -63,10 +73,10 @@ priv fn knows_better(o: dir.Obj, keys: dir.Stamp, order: dir.Stamp) -> bool {
     !dir.newer(keys, mine) && dir.newer(stamp_of(o, dir.A_PWD_LAST_SET), order)
 }
 
-/// The question for a Kerberos request, which goes to the PDC emulator as it came.
-pub fn Core.doubt_request(c: Core, account: u64, request: [u8]) -> Vec<u8> {
-    let out = c.question(KERBEROS, account)
-    out.push_bytes(request)
+/// The question about a Kerberos request. It goes along as it came, when the PDC emulator can check it.
+pub fn Core.doubt_request(c: Core, d: Doubt, request: [u8]) -> Vec<u8> {
+    let out = c.question(d.kind, d.account)
+    if d.kind == KERBEROS { out.push_bytes(request) }
     out
 }
 
@@ -110,17 +120,40 @@ pub fn Core.try_again(mut c: Core, d: Doubt, question: [u8], request: [u8]) -> O
     if question.len() >= now.len() { if std.slice.eq(question[..now.len()], now) { return .None } }
     c.end_doubt(d)
     // One question is enough.
-    let asks = c.asks_pdc
+    let asks = (c.asks_pdc, c.asks_first)
     c.asks_pdc = false
+    c.asks_first = false
     let out: Vec<u8> = []
     let why: Option<dir.Refusal> = .Some(.BadPassword)
-    if question[0] == KERBEROS {
+    if question[0] == EXCHANGE {
+        // An exchange that began with the old password cannot end well.
+        out = c.start_over()
+    } else if question[0] is KERBEROS | OFFER {
         out = provide { NoPublicKeys } { c.kdc(request) }
     } else if question.len() > now.len() {
         why = c.check_password(d.account, std.text.from_utf8_slice(question[now.len()..]) ?? "")
     }
-    c.asks_pdc = asks
+    c.asks_pdc = asks.0
+    c.asks_first = asks.1
     .Some((out, why))
+}
+
+/// The PDC emulator has a newer password than this server. Returns the answer for a client that is in the
+/// middle of SPAKE. One that has only offered it hears of the other ways, which can be checked elsewhere.
+/// A password that was wrong here still counts, or guessing would be free as long as the newer one is
+/// on its way.
+pub fn Core.found_behind(mut c: Core, d: Doubt, request: [u8]) -> Vec<u8> needs { Store, std.sys.Random } {
+    let _ = c.settle_doubt(d, false)
+    c.await_password(d.account)
+    c.log("the PDC emulator has a newer password than this server")
+    if d.kind != OFFER { return c.start_over() }
+    let asks = (c.asks_pdc, c.asks_first)
+    c.asks_pdc = false
+    c.asks_first = false
+    let out = provide { NoPublicKeys } { c.kdc(request) }
+    c.asks_pdc = asks.0
+    c.asks_first = asks.1
+    out
 }
 
 /// The question for this session's bind, once.
@@ -141,6 +174,7 @@ pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> n
     if !c.is_pdc() { fail dir.fault(dir.UNWILLING, 0x57, "This server is not the PDC emulator") }
     // The last word is spoken here.
     c.asks_pdc = false
+    c.asks_first = false
     let r = dir.Cursor { d: value, at: 0 }
     let head = try {
         let kind = r.take(1)?[0]
@@ -157,6 +191,11 @@ pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> n
         let a = provide { NoPublicKeys } { c.kdc(value[r.at..]) }
         // Application tag 11 is a ticket. Everything else is some error.
         if a.len() > 0 && a[0] == 0x6b { yes = a }
+    } else if head.0 is OFFER | EXCHANGE {
+        if newer { return [NEWER] }
+        // The password is the same here, so a wrong one was wrong here as well.
+        if head.0 == EXCHANGE { c.note_sign_in(id, false) }
+        return []
     } else if head.0 == PASSWORD {
         let password = std.text.from_utf8_slice(value[r.at..]) catch { _ => return [] }
         if c.check_password(id, password) is .None { yes = [1] }

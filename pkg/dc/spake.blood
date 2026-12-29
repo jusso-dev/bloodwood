@@ -1,0 +1,124 @@
+/// The KDC's side of SPAKE pre-authentication (RFC 9588). It takes the place of the encrypted
+/// timestamp, which lets anybody who listens to a sign-in try passwords against it at leisure.
+///
+/// The server keeps nothing between the two messages. What it has to remember travels in a cookie
+/// that only domain controllers can open, so any of them can finish what another began.
+namespace dc
+
+priv const U_COOKIE: u32 = 1071
+/// How long a client may take to answer. People type their password before the exchange starts.
+priv const COOKIE_LIFE: i64 = 300
+/// How long to keep an account's sign-ins on hold for a password that is on its way here.
+priv const PASSWORD_WAIT: i64 = 30
+
+/// What a finished exchange gives: the key for the reply, and whether this answer is surely a new one.
+/// Somebody can send a recorded one again, which proves nothing about them. They cannot read the reply,
+/// but it must not clear the count of wrong passwords.
+pub struct Agreed {
+    pub key: crypt.Key
+    pub is_new: bool
+}
+
+/// An answer that sends the client back to the start.
+priv fn expired() -> Deny { Deny { code: krb.E_PREAUTH_EXPIRED, text: "Start the sign-in again" } }
+
+priv fn Core.make_cookie(c: Core, client: dir.Obj, etype: i32, state: krb.SpakeState) -> krb.Typed needs { std.sys.Random } fails { Deny } {
+    let b: Vec<u8> = [1]
+    b.push_u64_be(c.dit.now.to_u64())
+    b.push_bytes(client.guid.b)
+    b.push_u32_be(etype.to_u32())
+    b.push_bytes(state.secret)
+    b.push_bytes(state.transcript)
+    b.push_bytes(key_stamp(client))
+    b.push_bytes(c.dit.invocation.b)
+    let sealed = crypt.encrypt(c.kdc_key()?, U_COOKIE, random_bytes(crypt.CONFOUNDER)?, b) catch { _ => fail deny(krb.E_GENERIC) }
+    krb.Typed { kind: krb.PA_FX_COOKIE, data: sealed }
+}
+
+/// Which password an account has here. It is the same on every server that has this one.
+priv fn key_stamp(o: dir.Obj) -> Vec<u8> {
+    let s = stamp_of(o, dir.A_SUPPLEMENTAL_CREDENTIALS)
+    let out: Vec<u8> = []
+    out.push_u32_be(s.version)
+    out.push_u64_be(s.when.to_u64())
+    out.push_bytes(s.origin.b)
+    out.push_u64_be(s.origin_usn)
+    out
+}
+
+/// Open a cookie, which has to be recent, and for this account, key type and password. Also says whether
+/// this server made it.
+priv fn Core.open_cookie(c: Core, client: dir.Obj, etype: i32, cookie: Option<Vec<u8>>) -> (krb.SpakeState, bool) fails { Deny } {
+    let .Some(sealed) = cookie else { fail expired() }
+    let b = crypt.decrypt(c.kdc_key()?, U_COOKIE, sealed) catch { _ => fail expired() }
+    if b.len() != 145 || b[0] != 1 { fail expired() }
+    let at: u64 = 0
+    for i in 1u64..9 { at = (at << 8) | b[i].to_u64() }
+    let age = c.dit.now - at.to_i64()
+    if age > COOKIE_LIFE || age < -c.config.max_skew { fail expired() }
+    let kind: u32 = 0
+    for i in 25u64..29 { kind = (kind << 8) | b[i].to_u32() }
+    if b.slice(9, 25) != client.guid.b.to_vec() || kind.to_i32() != etype || b.slice(93, 129) != key_stamp(client) { fail expired() }
+    (krb.SpakeState { secret: b.slice(29, 61), transcript: b.slice(61, 93) }, b.slice(129, 145) == c.dit.invocation.b.to_vec())
+}
+
+/// Take one step: answer a client's offer with a challenge, or finish with its response. `hints` is
+/// what the client hears when it can go on only in another way.
+pub fn Core.spake_step(mut c: Core, client: dir.Obj, key: crypt.Key, q: krb.KdcRequest, message: Vec<u8>, info: krb.Typed, hints: Vec<krb.Typed>) -> Agreed
+    needs { Store, std.sys.Random } fails { Deny }
+{
+    let m = krb.decode_spake(message) catch { _ => fail deny(krb.E_PREAUTH_FAILED) }
+    // This server's password may be known to be the old one. Then nothing can come of the exchange.
+    let behind = c.awaits_password(client.id)
+    match m {
+        .Support { groups } => {
+            // The client can still go on in another way, which is only true before it has a challenge.
+            if !groups.contains(krb.SPAKE_GROUP.to_i64()) || (behind && c.config.timestamps) { fail Deny { code: krb.E_PREAUTH_FAILED, hints: hints.clone() } }
+            // When there is no other way, clients take this as a reason to try another server.
+            if behind { fail Deny { code: krb.E_UNAVAILABLE, text: "The account's newer password is on its way here" } }
+            // Ask whether the PDC emulator has a newer password. The challenge is for when it has not.
+            if c.asks_first { c.doubt = .Some(Doubt { account: client.id, count: false, kind: OFFER }) }
+            let secret: Option<Vec<u8>> = .None
+            for _i in 0u64..100 { if secret.is_none() { secret = crypt.secret_multiplier(random_bytes(32)?) } }
+            let .Some(x) = secret else { fail deny(krb.E_GENERIC) }
+            let (challenge, state) = krb.spake_challenge(key, move x, message) catch { _ => fail deny(krb.E_GENERIC) }
+            fail Deny { code: krb.E_MORE_PREAUTH, hints: [info.clone(), krb.Typed { kind: krb.PA_SPAKE, data: challenge }, c.make_cookie(client, key.etype, state)?] }
+        }
+        .Response { public, factor } => {
+            if behind { fail expired() }
+            let cookie = krb.find_typed(q.padata, krb.PA_FX_COOKIE)
+            let (state, is_ours) = c.open_cookie(client, key.etype, cookie.clone())?
+            let done = try {
+                let keys = krb.spake_finish(key, state, public, q.body)?
+                if factor.etype != key.etype { fail crypt.CryptError.Integrity }
+                (crypt.decrypt(keys.key(1)?, krb.U_SPAKE, factor.cipher)?, keys.key(0)?)
+            } catch { _ => {
+                c.doubt_or_count(Doubt { account: client.id, count: true, kind: EXCHANGE })
+                c.log("sign-in failed for '${client.text(dir.A_SAM_ACCOUNT_NAME)}': wrong password")
+                fail deny(krb.E_PREAUTH_FAILED)
+            } }
+            if !krb.is_no_factor(done.0) { fail deny(krb.E_PREAUTH_FAILED) }
+            let seen: Vec<u8> = cookie ?? []
+            seen.push_bytes(factor.cipher)
+            // Only the server that made the cookie can tell whether it has seen the answer before.
+            Agreed { key: done.1, is_new: is_ours && c.first_use(std.enc.hex_str(std.crypto.sha256(seen))) }
+        }
+    }
+}
+
+/// Send a client back to the start.
+pub fn Core.start_over(c: Core) -> Vec<u8> {
+    let sname = krb.Name { kind: krb.NT_SRV_INST, parts: ["krbtgt", c.dit.realm()] }
+    krb.encode_error(krb.ErrorInfo { code: krb.E_PREAUTH_EXPIRED, now: c.dit.now, realm: c.dit.realm(), sname, text: "Start the sign-in again" })
+}
+
+/// The PDC emulator has a newer password for an account. Until it gets here, sign-ins have to be of the
+/// kind that the PDC emulator can check.
+pub fn Core.await_password(mut c: Core, account: u64) {
+    c.awaited.insert(account, (c.dit.now + PASSWORD_WAIT, c.question(KERBEROS, account)))
+}
+
+pub fn Core.awaits_password(c: Core, account: u64) -> bool {
+    let .Some(w) = c.awaited.get_cloned(account) else { return false }
+    c.dit.now < w.0 && c.question(KERBEROS, account) == w.1
+}

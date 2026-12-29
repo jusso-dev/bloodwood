@@ -1,0 +1,159 @@
+/// SPAKE pre-authentication (RFC 9588): both sides prove that they know the same key, and somebody
+/// who listens or interferes learns nothing to test guesses with. Only edwards25519 is here, which
+/// every implementation has, and no second factor.
+namespace krb
+
+pub const SPAKE_GROUP: i32 = 1
+/// Multiplier M hides the KDC's half, and N the client's (section 12.2.2.1).
+priv const SPAKE_M: [u8; 32] = [0xd0, 0x48, 0x03, 0x2c, 0x6e, 0xa0, 0xb6, 0xd6, 0x97, 0xdd, 0xc2, 0xe8, 0x6b, 0xda, 0x85, 0xa3, 0x3a, 0xda, 0xc9, 0x20, 0xf1, 0xbf, 0x18, 0xe1, 0xb0, 0xc6, 0xd1, 0x66, 0xa5, 0xce, 0xcd, 0xaf]
+priv const SPAKE_N: [u8; 32] = [0xd3, 0xbf, 0xb5, 0x18, 0xf4, 0x4f, 0x34, 0x30, 0xf2, 0x9d, 0x0c, 0x92, 0xaf, 0x50, 0x38, 0x65, 0xa1, 0xed, 0x32, 0x81, 0xdc, 0x69, 0xb3, 0x5d, 0xd8, 0x68, 0xba, 0x85, 0xf8, 0x86, 0xc4, 0xab]
+
+/// No second factor.
+priv const SF_NONE: i64 = 1
+
+pub enum SpakeMessage {
+    /// Groups that the client knows, the best one first.
+    Support { groups: Vec<i64> }
+    Response { public: Vec<u8>, factor: Sealed }
+}
+
+pub fn decode_spake(d: [u8]) -> SpakeMessage fails { Bad } { spake(d) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn spake(d: [u8]) -> SpakeMessage fails { asn1.Bad } {
+    let r = asn1.Reader.new(d)
+    let kind = r.peek()
+    let c = r.open(kind)?
+    if !r.done() { fail asn1.Bad { at: 0 } }
+    let s = c.open(asn1.SEQ)?
+    if kind == asn1.ctx(0) {
+        let g = s.open(asn1.ctx(0))?
+        let l = g.open(asn1.SEQ)?
+        let groups: Vec<i64> = []
+        while !l.done() { groups.push(l.int(asn1.INT)?) }
+        return .Support { groups }
+    }
+    if kind != asn1.ctx(2) { fail asn1.Bad { at: 0 } }
+    let public = get_octets(mut s, 0)?
+    let f = s.open(asn1.ctx(1))?
+    .Response { public, factor: get_sealed(mut f)? }
+}
+
+/// The KDC's half, and the only second factor there is: none.
+pub fn encode_spake_challenge(public: [u8]) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let c = w.open(asn1.ctx(1))
+    let s = w.open(asn1.SEQ)
+    w.ctx_int(0, SPAKE_GROUP.to_i64())
+    w.ctx_octets(1, public)
+    let f = w.open(asn1.ctx(2))
+    let l = w.open(asn1.SEQ)
+    let one = w.open(asn1.SEQ)
+    w.ctx_int(0, SF_NONE)
+    w.close(one)
+    w.close(l)
+    w.close(f)
+    w.close(s)
+    w.close(c)
+    w.finish()
+}
+
+/// Whether a client's second factor is the one that was offered.
+pub fn is_no_factor(d: [u8]) -> bool {
+    let r = asn1.Reader.new(d)
+    let t = try {
+        let s = r.open(asn1.SEQ)?
+        if get_int(mut s, 0)? != SF_NONE || !s.done() { fail asn1.Bad { at: 0 } }
+    }
+    t.is_ok() && r.done()
+}
+
+/// What the KDC keeps between its challenge and the client's response.
+pub struct SpakeState {
+    pub secret: Vec<u8>
+    /// The transcript so far (section 6).
+    pub transcript: Vec<u8>
+}
+
+priv fn number(n: i32) -> [u8; 4] { [(n >> 24).to_u8(), (n >> 16).to_u8(), (n >> 8).to_u8(), n.to_u8()] }
+
+/// Both sides make this from the account's key (section 5).
+priv fn spake_multiplier(k: crypt.Key) -> Vec<u8> fails { crypt.CryptError } {
+    let pepper: Vec<u8> = std.bytes.of_str("SPAKEsecret")
+    pepper.push_bytes(number(SPAKE_GROUP))
+    crypt.prf_plus(k, pepper, 32)?
+}
+
+priv fn updated(transcript: [u8], more: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = transcript.to_vec()
+    b.push_bytes(more)
+    std.crypto.sha256(b).to_vec()
+}
+
+/// Answer a client that supports the group. `secret` is a [[crypt.secret_multiplier]]. Returns the
+/// challenge and what to keep.
+pub fn spake_challenge(k: crypt.Key, move secret: Vec<u8>, support: [u8]) -> (Vec<u8>, SpakeState) fails { crypt.CryptError } {
+    let .Some(m) = crypt.Point.decode(SPAKE_M) else { fail crypt.CryptError.BadKey }
+    let t = crypt.base_point().times(secret).plus(m.times(spake_multiplier(k)?))
+    let challenge = encode_spake_challenge(t.encode())
+    let both: Vec<u8> = support.to_vec()
+    both.push_bytes(challenge)
+    let transcript = updated([0u8; 32], both);
+    (challenge, SpakeState { secret, transcript })
+}
+
+/// The keys that follow from an exchange. `body` is the request that carries the client's response.
+pub struct SpakeKeys {
+    priv base: crypt.Key
+    priv seed: Vec<u8>
+}
+
+/// Work out the shared secret from the client's half. A half that is no point fails like a wrong key.
+pub fn spake_finish(k: crypt.Key, state: SpakeState, public: [u8], body: [u8]) -> SpakeKeys fails { crypt.CryptError } {
+    let .Some(n) = crypt.Point.decode(SPAKE_N) else { fail crypt.CryptError.BadKey }
+    let .Some(s) = crypt.Point.decode(public) else { fail crypt.CryptError.Integrity }
+    let w = spake_multiplier(k)?
+    let shared = s.minus(n.times(w)).times(state.secret)
+    let seed = spake_seed(k, w, shared, updated(state.transcript, public), body)
+    SpakeKeys { base: k.clone(), seed }
+}
+
+/// Key number `n` (section 7): 0 replaces the account's key, and 1 seals the client's second factor.
+pub fn SpakeKeys.key(s: SpakeKeys, n: i32) -> crypt.Key fails { crypt.CryptError } {
+    let size = crypt.key_len(s.base.etype)?
+    let bytes: Vec<u8> = []
+    let block: u8 = 1
+    while bytes.len() < size {
+        let m = s.seed.clone()
+        m.push_bytes(number(n))
+        m.push(block)
+        bytes.push_bytes(std.crypto.sha256(m))
+        block += 1
+    }
+    bytes.truncate(size)
+    crypt.combine(s.base, crypt.Key { etype: s.base.etype, bytes }, "SPAKE", "keyderiv")?
+}
+
+/// The client's side, which tests need: its half, and the keys. `public` is the KDC's half.
+pub fn spake_client(k: crypt.Key, secret: [u8], support: [u8], challenge: [u8], public: [u8], body: [u8]) -> (Vec<u8>, SpakeKeys) fails { crypt.CryptError } {
+    let .Some(m) = crypt.Point.decode(SPAKE_M) else { fail crypt.CryptError.BadKey }
+    let .Some(n) = crypt.Point.decode(SPAKE_N) else { fail crypt.CryptError.BadKey }
+    let .Some(t) = crypt.Point.decode(public) else { fail crypt.CryptError.Integrity }
+    let w = spake_multiplier(k)?
+    let half = crypt.base_point().times(secret).plus(n.times(w)).encode()
+    let both: Vec<u8> = support.to_vec()
+    both.push_bytes(challenge)
+    let seed = spake_seed(k, w, t.minus(m.times(w)).times(secret), updated(updated([0u8; 32], both), half), body);
+    (half, SpakeKeys { base: k.clone(), seed })
+}
+
+/// Everything that the keys depend on, in order (section 7).
+priv fn spake_seed(k: crypt.Key, w: [u8], shared: crypt.Point, transcript: [u8], body: [u8]) -> Vec<u8> {
+    let seed: Vec<u8> = std.bytes.of_str("SPAKEkey")
+    seed.push_bytes(number(SPAKE_GROUP))
+    seed.push_bytes(number(k.etype))
+    seed.push_bytes(w)
+    seed.push_bytes(shared.encode())
+    seed.push_bytes(transcript)
+    seed.push_bytes(body)
+    seed
+}

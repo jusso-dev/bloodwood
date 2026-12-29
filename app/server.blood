@@ -238,7 +238,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
         let _ = std.sys.Poll.wait(mut poller, mut events, .Some(if !l.again.is_empty() { 0 } else if l.checks.is_empty() { 1_000_000_000 } else { 200_000_000 })) catch { _ => 0 }
         l.core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
         l.tick = (std.sys.Clock.now() / 1_000_000_000).to_i64()
-        l.core.asks_pdc = l.can_check()
+        l.allow_questions()
         for e in events {
             let raw = e.token.raw
             if raw < T_SIGNAL {
@@ -795,7 +795,7 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
         }
         let a = l.answer(c.kind, q, 65535)
         if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
-            c.doubts.push((l.core.doubt_request(d.account, q), q, d, a))
+            c.doubts.push((l.core.doubt_request(d, q), q, d, a))
             c.checking = true
             return
         }
@@ -843,7 +843,7 @@ priv fn Loop.one_datagram(mut l: Loop, mut poller: std.sys.Poller, index: u64) -
     let from: Option<[u8; 4]> = if info.addr.ip() is .V4(ip) { .Some(ip.octets()) } else { .None }
     let a: Vec<u8> = if kind is .Ldap { l.core.ping(data, from) } else { l.answer(kind, data, 512) }
     if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
-        l.check(l.core.doubt_request(d.account, data), data.view_of().to_vec(), .Datagram { index, to: info.addr }, d, a)
+        l.check(l.core.doubt_request(d, data), data.view_of().to_vec(), .Datagram { index, to: info.addr }, d, a)
         return true
     }
     // A reply too big for one datagram sends the client to TCP instead.
