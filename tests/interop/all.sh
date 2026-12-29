@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every client suite, each against its own lab, JOBS of them (3) at a time.
-#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc
+#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc cards
 # DOCKER names the docker command, such as "docker --context colima".
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.." || exit 1
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
 mkdir -p "$root"
-suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc}
+suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc cards}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
     local script=$1 extra=
@@ -34,6 +34,11 @@ run() { # suite, offset
     fi
     if [ "$1" = pdc ]; then
         tests/interop/pdc.sh "$lab" "$2" "$lab-b" $(($2 + 500)); local r=$?
+        tests/interop/lab.sh stop "$lab"
+        return $r
+    fi
+    if [ "$1" = cards ]; then
+        tests/interop/cards.sh "$lab" "$2"; local r=$?
         tests/interop/lab.sh stop "$lab"
         return $r
     fi

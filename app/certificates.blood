@@ -1,4 +1,5 @@
-/// A private certificate authority and server certificate for LDAPS, made on first use.
+/// A private certificate authority and a server certificate for TLS and Kerberos, made on first use,
+/// and the work with public keys that the protocol code asks for.
 namespace bloodwood
 
 priv fn random32() -> [u8; 32] needs { std.sys.Random } fails { Failure } {
@@ -25,7 +26,15 @@ pub fn make_certificates(home: str, host: str, now: std.time.Timestamp) needs { 
     let ca_key = random32()?
     let leaf_key = random32()?
     let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "Bloodwood lab CA for $host", key: ca_key, serial: serial()?, validity }) catch { _ => fail failure("Cannot make a certificate authority") }
-    let leaf = tls.cert_leaf_p256(host, validity, ca, ca_key, leaf_key, serial()?) catch { _ => fail failure("Cannot make a certificate for $host") }
+    let authority = pki.read_certificate(ca) catch { _ => fail failure("Cannot read the new certificate authority") }
+    if !tls.p256_scalar_valid(leaf_key) { fail failure("Cannot make a key for $host") }
+    let point: std.bytes.Bytes = std.bytes.Bytes.new()
+    tls.p256_public(leaf_key, mut point)
+    let covered = pki.encode_controller(pki.Issue {
+        serial: serial()?.to_vec(), issuer: authority.subject.clone(), issuer_key_id: authority.key_id.clone(), from: validity.not_before.ns / 1_000_000_000,
+        until: validity.not_after.ns / 1_000_000_000, point: std.bytes.Bytes.into_vec(move point), host: host.clone(), domain: dir.fold(host[(host.find(".") ?? 0) + 1..].clone()),
+    })
+    let leaf = pki.encode_certificate(covered, tls.ecdsa_p256_sign(ca_key, std.crypto.sha256(covered)))
     let key_pem = tls.p256_pkcs8_pem(leaf_key) catch { _ => fail failure("Cannot encode the server key") }
     std.crypto.Wipe.wipe_in_place(mut ca_key)
     std.crypto.Wipe.wipe_in_place(mut leaf_key)
@@ -42,4 +51,105 @@ pub fn load_tls(home: str, host: str) -> tls.TlsServer needs { std.sys.Fs } fail
     let key = std.sys.Fs.read("$home/tls/server.key") catch { _ => fail failure("Cannot read $home/tls/server.key") }
     let id = tls.ServerIdentity.from_pem(chain, key, [host.clone()]) catch { _ => fail failure("The certificate or key in $home/tls is not valid") }
     tls.TlsServer.from_config(tls.ServerConfig { identities: [move id], fallback: .Some(0) }) catch { _ => fail failure("The TLS settings are not valid") }
+}
+
+/// The contents of every block with this label in a PEM file.
+pub fn pem_blocks(text: [u8], label: str) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let s = std.text.from_utf8_slice(text) catch { _ => return out }
+    let inside = false
+    let body: str = ""
+    for raw in s.lines() {
+        let line = raw.trim()
+        if line == "-----BEGIN $label-----" {
+            inside = true
+            body = ""
+        } else if line == "-----END $label-----" {
+            if inside { if (try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)).ok() is .Some(d) { out.push(d) } }
+            inside = false
+        } else if inside { body.push(line) }
+    }
+    out
+}
+
+/// What this server needs to take part in a sign-in with a certificate.
+pub struct KdcIdentity {
+    pub certificate: Vec<u8> = []
+    pub secret: Vec<u8> = []
+}
+
+/// The server's certificate and key, when they can be used for that: the certificate has to say it is
+/// for a KDC, and the key has to be on P-256.
+pub fn load_kdc_identity(home: str) -> KdcIdentity needs { std.sys.Fs } {
+    let none = KdcIdentity {}
+    let chain = pem_blocks(std.sys.Fs.read("$home/tls/server.pem") ?? [], "CERTIFICATE")
+    if chain.is_empty() { return none }
+    let c = pki.read_certificate(chain[0]) catch { _ => return none }
+    if !c.purposes.contains(pki.FOR_KDC) { return none }
+    let held = tls.ServerKey.from_pem(std.sys.Fs.read("$home/tls/server.key") ?? []) catch { _ => return none }
+    let secret = tls.ServerKey.into_p256_secret(move held) catch { _ => return none }
+    let d = secret.expose()
+    secret.wipe()
+    let point: std.bytes.Bytes = std.bytes.Bytes.new()
+    tls.p256_public(d, mut point)
+    if std.bytes.Bytes.into_vec(move point) != c.key_bits { return none }
+    KdcIdentity { certificate: chain[0].clone(), secret: d.to_vec() }
+}
+
+priv fn array(b: [u8]) -> [u8; 32] requires b.len() == 32 {
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = b[i] }
+    out
+}
+
+priv fn part(of: [u8], s: std.bytes.Span) -> [u8] from { of } { of[s.off.to_u64()..s.off.to_u64() + s.len.to_u64()] }
+
+priv fn algorithm_for(how: pki.How) -> tls.SigAlg {
+    let hash: tls.HashAlg = match how.digest { .Sha256 => .Sha256, .Sha384 => .Sha384, .Sha512 => .Sha512 }
+    match how.scheme { .Pkcs1 => .RsaPkcs1 { hash }, .Pss => .RsaPss { hash }, .Ecdsa => .Ecdsa { hash } }
+}
+
+/// Whether an authority issued a certificate, and both are good now. The authority has to be the
+/// direct issuer, as Windows asks for sign-in certificates too.
+priv fn vouch(certificate: Vec<u8>, authority: Vec<u8>, now: i64) -> dc.Vouched {
+    let c = tls.Cert.parse(certificate) catch { _ => return .Unreadable }
+    let a = tls.Cert.parse_anchor(authority) catch { _ => return .NotIssued }
+    if !std.slice.eq(part(certificate, c.issuer), part(authority, a.subject)) { return .NotIssued }
+    if !a.ca { return .NotIssued }
+    if a.key_usage is .Some(u) { if !u.key_cert_sign { return .NotIssued } }
+    // Limits on names are not worked out here, so an authority that has some is not trusted.
+    if a.name_constraints.is_some() { return .NotIssued }
+    if (try tls.verify_signature(c.sig_alg, a.key, authority, part(certificate, c.tbs), part(certificate, c.signature))).is_err() { return .NotIssued }
+    if c.ca { return .Unreadable }
+    if now < c.not_before || now > c.not_after || now < a.not_before || now > a.not_after { return .OutOfDate }
+    .Yes
+}
+
+priv fn is_signed_with(authority: Vec<u8>, how: pki.How, message: Vec<u8>, signature: Vec<u8>) -> bool {
+    let a = tls.Cert.parse_anchor(authority) catch { _ => return false }
+    (try tls.verify_signature(algorithm_for(how), a.key, authority, message, signature)).is_ok()
+}
+
+pub fn is_signed_by(authority: Vec<u8>, l: pki.RevocationList) -> bool { is_signed_with(authority, l.how, l.covered, l.signature) }
+
+/// The server's side of [[dc.PublicKeys]], with the key of its own certificate.
+pub layer ServerKey(secret: Vec<u8>): dc.PublicKeys {
+    fn vouched(certificate: Vec<u8>, authority: Vec<u8>, now: i64) -> dc.Vouched { vouch(certificate, authority, now) }
+    fn signed(certificate: Vec<u8>, how: pki.How, message: Vec<u8>, signature: Vec<u8>) -> bool {
+        let c = tls.Cert.parse(certificate) catch { _ => return false }
+        (try tls.verify_signature(algorithm_for(how), c.key, certificate, message, signature)).is_ok()
+    }
+    fn signed_list(authority: Vec<u8>, how: pki.How, message: Vec<u8>, signature: Vec<u8>) -> bool { is_signed_with(authority, how, message, signature) }
+    fn sign(message: Vec<u8>) -> Vec<u8> { tls.ecdsa_p256_sign(array(secret), std.crypto.sha256(message)) }
+    fn exchange(own: Vec<u8>, theirs: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> {
+        if own.len() != 32 { return .None }
+        let d = array(own)
+        if !tls.p256_scalar_valid(d) { return .None }
+        let shared = tls.p256_shared(d, theirs) catch { _ => return .None }
+        let point: std.bytes.Bytes = std.bytes.Bytes.new()
+        tls.p256_public(d, mut point)
+        let both = (std.bytes.Bytes.into_vec(move point), shared.expose().to_vec())
+        shared.wipe()
+        .Some(both)
+    }
 }

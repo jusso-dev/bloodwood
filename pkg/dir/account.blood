@@ -528,6 +528,8 @@ pub enum Refusal {
     AccountExpired
     MustChange
     LockedOut
+    /// The account needs a certificate, and this was a password.
+    CardOnly
 }
 
 /// The hexadecimal "data" code in the message of a failed bind.
@@ -541,6 +543,7 @@ pub fn Refusal.code(r: Refusal) -> u32 {
         .Disabled => 0x533
         .AccountExpired => 0x701
         .MustChange => 0x773
+        .CardOnly => 0x52f
         .LockedOut => 0x775
     }
 }
@@ -574,6 +577,7 @@ pub fn Dit.sign_in_refusal(d: Dit, o: Obj, password_logon: bool) -> Option<Refus
     if ends != 0 && ends != NEVER && filetime(d.now) >= ends { return .Some(.AccountExpired) }
     if !in_logon_hours(o, d.now) { return .Some(.Hours) }
     if password_logon {
+        if uac & UAC_SMARTCARD != 0 { return .Some(.CardOnly) }
         let expiry = d.password_expiry(o)
         if expiry == 0 { return .Some(.MustChange) }
         if filetime(d.now) >= expiry { return .Some(.PasswordExpired) }

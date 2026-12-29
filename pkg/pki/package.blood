@@ -1,0 +1,11 @@
+/// Certificates and Kerberos sign-in with them (RFC 5280, 5652, 4556, 8636). Pure functions: no
+/// host access, and no signatures either. The server program checks and makes those.
+Package {
+    name: "pki"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "asn1", caps: [] }
+        Dep { name: "krb", caps: [] }
+    ]
+}

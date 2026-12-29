@@ -115,7 +115,7 @@ pub fn Core.try_again(mut c: Core, d: Doubt, question: [u8], request: [u8]) -> O
     let out: Vec<u8> = []
     let why: Option<dir.Refusal> = .Some(.BadPassword)
     if question[0] == KERBEROS {
-        out = c.kdc(request)
+        out = provide { NoPublicKeys } { c.kdc(request) }
     } else if question.len() > now.len() {
         why = c.check_password(d.account, std.text.from_utf8_slice(question[now.len()..]) ?? "")
     }
@@ -154,7 +154,7 @@ pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> n
     if head.0 == KERBEROS {
         let request = krb.decode_kdc_request(value[r.at..]) catch { _ => return [] }
         if request.kind != krb.AS_REQ { return [] }
-        let a = c.kdc(value[r.at..])
+        let a = provide { NoPublicKeys } { c.kdc(value[r.at..]) }
         // Application tag 11 is a ticket. Everything else is some error.
         if a.len() > 0 && a[0] == 0x6b { yes = a }
     } else if head.0 == PASSWORD {

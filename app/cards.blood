@@ -1,0 +1,121 @@
+/// The `certificate` commands: who may issue certificates for sign-in, which ones were taken back,
+/// and which account a certificate belongs to.
+namespace bloodwood
+
+/// What a file holds, in PEM or as it is.
+priv fn read_certificate_file(path: str, label: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    let raw = std.sys.Fs.read(path) catch { _ => fail failure("Cannot read $path") }
+    let blocks = pem_blocks(raw, label)
+    if blocks.len() > 0 { return blocks[0].clone() }
+    raw
+}
+
+/// A short name for a certificate that nobody else's can have.
+priv fn fingerprint(der: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(der)[..16]) }
+
+/// Read an authority's certificate and make sure that it can serve as one here.
+priv fn read_authority(der: Vec<u8>) -> pki.Certificate fails { Failure } {
+    let a = tls.Cert.parse_anchor(der) catch { _ => fail failure("This is not a certificate that can be used") }
+    let signs = if a.key_usage is .Some(u) { u.key_cert_sign } else { true }
+    if !a.ca || !signs { fail failure("This certificate is not one of an authority. Trust the authority that issues the sign-in certificates") }
+    if a.name_constraints.is_some() { fail failure("This authority is limited to some names, which is not supported") }
+    pki.read_certificate(der) catch { _ => fail failure("This is not a certificate that can be used") }
+}
+
+/// The place that lists the authorities, with the certificates in it.
+priv fn Client.authorities(mut c: Client, home: str) -> Option<Vec<Vec<u8>>> needs { std.sys.Net } fails { Failure } {
+    let r = c.find(home, 2, equal("cn", "NTAuthCertificates"), ["cACertificate"], [])?
+    if r.is_empty() { return .None }
+    let out: Vec<Vec<u8>> = []
+    for v in r[0].values("cACertificate") { if v.len() > 1 { out.push(v.clone()) } }
+    .Some(out)
+}
+
+priv fn day_of(t: i64) -> str { krb.time_text(t)[..8].clone() }
+
+pub fn Client.certificates(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let home = "CN=Public Key Services,CN=Services,${p.config}"
+    let store = "CN=NTAuthCertificates,$home"
+    match verb {
+        "list" => {
+            let now = std.sys.Clock.wall().ns / 1_000_000_000
+            let lists: Vec<pki.RevocationList> = []
+            let unreadable: u64 = 0
+            for r in c.find(home, 2, .Present("certificateRevocationList"), ["certificateRevocationList"], [])? {
+                for v in r.values("certificateRevocationList") { if (try pki.read_revocation_list(v)).ok() is .Some(l) { lists.push(l) } else if v.len() > 1 { unreadable += 1 } }
+            }
+            for v in c.authorities(home)? ?? [] {
+                let x = pki.read_certificate(v) catch { _ => continue }
+                let word = "no revocation list"
+                for l in lists {
+                    if l.issuer != x.subject { continue }
+                    word = "${l.count()} revoked, list ${if l.until < now { "ran out" } else { "good until" }} ${day_of(l.until)}"
+                }
+                say("${fingerprint(v)}\t${pki.name_text(x.subject) ?? "?"}\tuntil ${day_of(x.until)}\t$word")
+            }
+            if unreadable > 0 { say("$unreadable published revocation lists cannot be read. Until they are replaced or deleted, only authorities with a good list of their own work") }
+        }
+        "trust" => {
+            let der = read_certificate_file(a.word(2, "a file with the authority's certificate")?, "CERTIFICATE")?
+            let x = read_authority(der)?
+            match c.authorities(home)? {
+                .None => c.call(.Add { dn: store, attrs: [dir.put("objectClass", "certificationAuthority"), dir.put_bytes("cACertificate", der),
+                    dir.put_bytes("authorityRevocationList", [0]), dir.put_bytes("certificateRevocationList", [0])] }, [])?
+                .Some(all) => {
+                    if all.contains(der) { fail failure("This authority is trusted already") }
+                    c.modify(store, [dir.Mod { kind: .Add, attr: "cACertificate", values: [der.clone()] }])?
+                }
+            }
+            say("Certificates from ${pki.name_text(x.subject) ?? "this authority"} can now be used to sign in")
+        }
+        "untrust" => {
+            let want = a.word(2, "a fingerprint from 'certificate list'")?
+            for v in c.authorities(home)? ?? [] {
+                if fingerprint(v) != want { continue }
+                // The attribute may not be empty.
+                if (c.authorities(home)? ?? []).len() == 1 { c.modify(store, [dir.Mod { kind: .Replace, attr: "cACertificate", values: [[0u8]] }])? } else {
+                    c.modify(store, [dir.Mod { kind: .Delete, attr: "cACertificate", values: [v.clone()] }])?
+                }
+                say("Its certificates can no longer be used to sign in. Tickets that are out already last until they end")
+                return
+            }
+            fail failure("No trusted authority has this fingerprint")
+        }
+        "publish" => {
+            let der = read_certificate_file(a.word(2, "a file with a revocation list")?, "X509 CRL")?
+            let l = pki.read_revocation_list(der) catch { _ => fail failure("This is not a complete revocation list with an end date") }
+            if l.until < std.sys.Clock.wall().ns / 1_000_000_000 { fail failure("This list ran out on ${day_of(l.until)}") }
+            for v in c.authorities(home)? ?? [] {
+                let x = pki.read_certificate(v) catch { _ => continue }
+                if x.subject != l.issuer || !is_signed_by(v, l) { continue }
+                if x.usage is .Some(u) { if u & pki.MAY_SIGN_LISTS == 0 { fail failure("This authority's certificate does not let it sign revocation lists") } }
+                let rdn = "CN=${fingerprint(v)}"
+                if c.find(home, 1, equal("cn", "CDP"), ["cn"], [])?.is_empty() { c.call(.Add { dn: "CN=CDP,$home", attrs: [dir.put("objectClass", "container")] }, [])? }
+                let before = c.find("CN=CDP,$home", 1, equal("cn", fingerprint(v)), ["certificateRevocationList"], [])?
+                for r in before {
+                    for old in r.values("certificateRevocationList") {
+                        let o = pki.read_revocation_list(old) catch { _ => continue }
+                        if o.from > l.from { fail failure("A newer list, from ${day_of(o.from)}, is published already. An older one could bring revoked certificates back") }
+                    }
+                }
+                if before.is_empty() {
+                    c.call(.Add { dn: "$rdn,CN=CDP,$home", attrs: [dir.put("objectClass", "cRLDistributionPoint"), dir.put_bytes("certificateRevocationList", der)] }, [])?
+                } else {
+                    c.modify("$rdn,CN=CDP,$home", [dir.Mod { kind: .Replace, attr: "certificateRevocationList", values: [der.clone()] }])?
+                }
+                say("Published: ${l.count()} revoked, good until ${day_of(l.until)}. Publish a new list before then, or nobody can sign in with this authority's certificates")
+                return
+            }
+            fail failure("No trusted authority signed this list")
+        }
+        "map" | "unmap" => {
+            let r = c.account(p, a.word(2, "an account name")?, ["altSecurityIdentities"])?
+            let der = read_certificate_file(a.word(3, "a file with the certificate")?, "CERTIFICATE")?
+            let x = pki.read_certificate(der) catch { _ => fail failure("This is not a certificate") }
+            let text = x.mapping() catch { _ => fail failure("The issuer's name in this certificate cannot be written down") }
+            c.modify(r.dn, [dir.Mod { kind: if verb == "map" { .Add } else { .Delete }, attr: "altSecurityIdentities", values: [dir.text_bytes(text)] }])?
+            say("Done")
+        }
+        _ => fail failure("Unknown command 'certificate $verb'")
+    }
+}

@@ -1,0 +1,149 @@
+/// The published examples, and the parts whose mistakes would let somebody in.
+namespace pki
+
+priv fn bytes(h: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let good = try out.push_hex_decoded(h)
+    assert good.is_ok()
+    out
+}
+
+priv fn same(n: u64, v: u8) -> Vec<u8> { Vec.filled(n, v) }
+
+test "keys derived as in RFC 8636 section 8" {
+    let x = Exchange {
+        realm: "SU.SE", client: krb.Name { kind: 1, parts: ["lha"] }, server: krb.Name { kind: 1, parts: ["krbtgt", "SU.SE"] },
+        etype: 18, request: Vec.filled(10, 0xaa), reply: Vec.filled(9, 0xbb),
+    }
+    let z: Vec<u8> = same(256, 0)
+    assert derive_bound(KDF_SHA256, z, x, 32) == bytes("77EF4E48C420AE3FEC75109D7981697EED5D295C90C62564F7BFD101FA9bC1D5")
+    // Its other example is a DES key, which shows more than this function. These come from a second
+    // implementation, and run over the end of the first block.
+    assert derive_bound(KDF_SHA512, z, x, 70) == bytes("dd58cdbee7077eca0c3b150725437adbb00bdc5f293fb5cd6764796576ca904ebcfabe6f75d08aeada70cea47fec05c7335c642f35ce05affa5b61aaadfee342adc1e2cb06a7")
+    assert derive_bound(KDF_SHA384, z, x, 50) == bytes("2da9824ca429ccdaeb553a09727346730a0a6c6a89a01b3c2e4987fc70800da2629c356960bf89c0d5cfaedc2e86bf7d24f0")
+}
+
+test "keys derived as in RFC 4556 appendix B" {
+    assert derive_plain(same(256, 0), 32) == bytes("5ee50d675c809fe59e4a7762c54b65837547eafb159bd8cdc75ffca5911e4c41")
+    assert derive_plain(same(128, 0), 32) == bytes("acf7707c08973ddfdb27cd361442ccfba355c8884cb472f37da636d07d56787e")
+    // Numbers that count from 0 to 16 again and again.
+    let x: Vec<u8> = []
+    for i in 0u64..128 { x.push((i % 17).to_u8()) }
+    assert derive_plain(x, 32) == bytes("c442da585fcb80e43b47946f254093e37329d99001380db78371db3acf5c797e")
+    x.truncate(77)
+    assert derive_plain(x, 32) == bytes("0053953b84c896f4eb385c3f2e751c4a590ed6ffadca6ff64f47ebeb8d780ffc")
+}
+
+test "both sides of group 14 get the same secret, and bad values are refused" {
+    let a: Vec<u8> = Vec.filled(40, 0x35)
+    let b: Vec<u8> = Vec.filled(40, 0xc9)
+    let pa = group_public(a)
+    let pb = group_public(b)
+    assert group_shared(a, pb) == group_shared(b, pa)
+    assert std.enc.hex_str(std.crypto.sha256(pa)) == "7b0e910ab85fe551623f03499d0fad4bd41147f7429ea432a80b79df7099e9a4"
+    assert std.enc.hex_str(std.crypto.sha256(group_shared(a, pb) ?? [])) == "3ca14f37e4bb1a365b29d1cf84c30a824ea94c775da053ba53f0f6fa480aa221"
+    let v: Vec<u8> = Vec.filled(GROUP_BYTES, 0)
+    assert group_shared(a, v).is_none()
+    v[GROUP_BYTES - 1] = 1
+    assert group_shared(a, v).is_none()
+    v[GROUP_BYTES - 1] = 2
+    assert group_shared(a, v) == .Some(pa.clone())
+    let top: Vec<u8> = PRIME.to_vec()
+    assert group_shared(a, top).is_none()
+    top[GROUP_BYTES - 1] -= 1
+    assert group_shared(a, top).is_none()
+    top[GROUP_BYTES - 1] -= 1
+    assert group_shared(a, top).is_some()
+    assert group_shared(a, same(GROUP_BYTES, 0xff)).is_none()
+    assert group_shared(a, [2]).is_none()
+}
+
+// Made with OpenSSL: "hello" signed with a card's certificate, and its authority's list of revoked
+// certificates, which has that one on it.
+priv const RSA_MESSAGE: str = "MIIFqwYJKoZIhvcNAQcCoIIFnDCCBZgCAQMxDTALBglghkgBZQMEAgEwEgYHKwYBBQIDAaAHBAVoZWxsb6CCA4IwggN+MIIDJaADAgECAgwrAAAAABGsAAAAABIwCgYIKoZIzj0EAwIwRjEUMBIGCgmSJomT8ixkARkWBHRlc3QxFzAVBgoJkiaJk/IsZAEZFgdleGFtcGxlMRUwEwYDVQQKDAxXYXR0bGUsIEd1bSAwHhcNMjYxMjI5MDAxNTQ4WhcNMzYxMjI2MDAxNTQ4WjA9MRQwEgYKCZImiZPyLGQBGRYEdGVzdDEXMBUGCgmSJomT8ixkARkWB2V4YW1wbGUxDDAKBgNVBAMMA0FubjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALP7sQbfFGlJc9hodtGblD/LdGxM2DxgcqUthSUy+YK8zkc7cdkxSzRiyE4d/TfKZsrEKgJCVIvyoXMZ+bq7AP7dMHqgDWsB9cnetIViE/oc86z1ACsS7cwVJKkGVsfBLhvZFeQJx65gfvunP+fED4QHBWs/OmlDeRzkarVdLF0D4NnBc+e6BakuKoEEiA1TWCEytLfrX8VmQAKQxcRiKu7JAnZTGfpiFUpkRraa9/xtiH/dMiLFKKm1cQBvgzWskwIjI5Twl7oqN/iS4wSlateGMRGyYtQd5gSD4FRHQDBSZlnOkPGOqLvNGhJgLNkllWDpU56iZNlalx0f6DWdAiECAwEAAaOCATUwggExMAkGA1UdEwQCMAAwDgYDVR0PAQH/BAQDAgeAMB8GA1UdJQQYMBYGCCsGAQUFBwMCBgorBgEEAYI3FAICMB0GA1UdDgQWBBSvUVE5zqvQ8QOFA2tohfDZ9jHuSDB9BgNVHREEdjB0oCUGCisGAQQBgjcUAgOgFwwVYW5uQGNvcnAuZXhhbXBsZS50ZXN0ghVhbm4uY29ycC5leGFtcGxlLnRlc3SGNHRhZzptaWNyb3NvZnQuY29tLDIwMjItMDktMTQ6c2lkOlMtMS01LTIxLTEtMi0zLTExMDQwNAYJKwYBBAGCNxkCBCcwJaAjBgorBgEEAYI3GQIBoBUEE1MtMS01LTIxLTEtMi0zLTExMDQwHwYDVR0jBBgwFoAUIdAVnvm5iCAOx4uF7+JPP/eziykwCgYIKoZIzj0EAwIDRwAwRAIgJ/TgFBXdKijsohJ9VNPMTQIcseUnQzCIGvacCBGVL1ICIFCJJjc/GB0DQ7F/wmyoQFLXtUlPmEdzvHMMFmZmyQfJMYIB6DCCAeQCAQEwVjBGMRQwEgYKCZImiZPyLGQBGRYEdGVzdDEXMBUGCgmSJomT8ixkARkWB2V4YW1wbGUxFTATBgNVBAoMDFdhdHRsZSwgR3VtIAIMKwAAAAARrAAAAAASMAsGCWCGSAFlAwQCAaBnMBYGCSqGSIb3DQEJAzEJBgcrBgEFAgMBMBwGCSqGSIb3DQEJBTEPFw0yNjEyMjkwMDE1NDlaMC8GCSqGSIb3DQEJBDEiBCAs8k26X7CjDiboOyrFueKeGxYeXB+nQl5zBDNik4uYJDANBgkqhkiG9w0BAQEFAASCAQCjHLvcTRcqmKKBdjEbRQS7b729o92YK6oLTgA+5Qv/zJceFAKbSGQP+J34Q+O9WmuGV29S4vir7VUnLwzcwCPWr5sm+BNxUAi3dxb9eR1lH69Y/MAQIDWMCMh7KjyhzD/B4uz5tNiBQAHx4pDhs/KimeCy5GkEtc9Fig/22IUz4eeKhKDi6KKdxpEVe70dlK2e3M/bs7V8C5F71RFWWugxgyGW19HbYd6AjvXxuDe5h5i1Wq2nbSq0TX84OWLm8AZiQuHWKNiQYWsAZtEz2i8+25Y6lIsfYD3CLmy8kDLxqQGBWDx3g4TSNh6xomrA4sdUpH6Fh6cmiG1amnzCPc3z"
+/// With SHA-384 and RSA-PSS, naming the signer by key identifier.
+priv const PSS_MESSAGE: str = "MIIFrQYJKoZIhvcNAQcCoIIFnjCCBZoCAQMxDTALBglghkgBZQMEAgIwEgYHKwYBBQIDAaAHBAVoZWxsb6CCA4IwggN+MIIDJaADAgECAgwrAAAAABGsAAAAABIwCgYIKoZIzj0EAwIwRjEUMBIGCgmSJomT8ixkARkWBHRlc3QxFzAVBgoJkiaJk/IsZAEZFgdleGFtcGxlMRUwEwYDVQQKDAxXYXR0bGUsIEd1bSAwHhcNMjYxMjI5MDAxNTQ4WhcNMzYxMjI2MDAxNTQ4WjA9MRQwEgYKCZImiZPyLGQBGRYEdGVzdDEXMBUGCgmSJomT8ixkARkWB2V4YW1wbGUxDDAKBgNVBAMMA0FubjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALP7sQbfFGlJc9hodtGblD/LdGxM2DxgcqUthSUy+YK8zkc7cdkxSzRiyE4d/TfKZsrEKgJCVIvyoXMZ+bq7AP7dMHqgDWsB9cnetIViE/oc86z1ACsS7cwVJKkGVsfBLhvZFeQJx65gfvunP+fED4QHBWs/OmlDeRzkarVdLF0D4NnBc+e6BakuKoEEiA1TWCEytLfrX8VmQAKQxcRiKu7JAnZTGfpiFUpkRraa9/xtiH/dMiLFKKm1cQBvgzWskwIjI5Twl7oqN/iS4wSlateGMRGyYtQd5gSD4FRHQDBSZlnOkPGOqLvNGhJgLNkllWDpU56iZNlalx0f6DWdAiECAwEAAaOCATUwggExMAkGA1UdEwQCMAAwDgYDVR0PAQH/BAQDAgeAMB8GA1UdJQQYMBYGCCsGAQUFBwMCBgorBgEEAYI3FAICMB0GA1UdDgQWBBSvUVE5zqvQ8QOFA2tohfDZ9jHuSDB9BgNVHREEdjB0oCUGCisGAQQBgjcUAgOgFwwVYW5uQGNvcnAuZXhhbXBsZS50ZXN0ghVhbm4uY29ycC5leGFtcGxlLnRlc3SGNHRhZzptaWNyb3NvZnQuY29tLDIwMjItMDktMTQ6c2lkOlMtMS01LTIxLTEtMi0zLTExMDQwNAYJKwYBBAGCNxkCBCcwJaAjBgorBgEEAYI3GQIBoBUEE1MtMS01LTIxLTEtMi0zLTExMDQwHwYDVR0jBBgwFoAUIdAVnvm5iCAOx4uF7+JPP/eziykwCgYIKoZIzj0EAwIDRwAwRAIgJ/TgFBXdKijsohJ9VNPMTQIcseUnQzCIGvacCBGVL1ICIFCJJjc/GB0DQ7F/wmyoQFLXtUlPmEdzvHMMFmZmyQfJMYIB6jCCAeYCAQOAFK9RUTnOq9DxA4UDa2iF8Nn2Me5IMAsGCWCGSAFlAwQCAqB3MBYGCSqGSIb3DQEJAzEJBgcrBgEFAgMBMBwGCSqGSIb3DQEJBTEPFw0yNjEyMjkwMDE1NDlaMD8GCSqGSIb3DQEJBDEyBDBZ4XSHd0SMad5rgA16M7v7n/G0Y+RDVMNVO825xmb6kBJaPHn5A5e99fahPegoaE8wQQYJKoZIhvcNAQEKMDSgDzANBglghkgBZQMEAgIFAKEcMBoGCSqGSIb3DQEBCDANBglghkgBZQMEAgIFAKIDAgEwBIIBAEIPnsjg6fOzLOoW5TlISV5kCJwpjgZigK1AS0JadmBmCWUwjf3vmMRXJyn7y45qEKDnr5olWO6D6UJ/bbBNusJ0XIFqsQd0DyhXVJLg+K2rt6CKsQdq6b1JY935iCPdo6fMknIQ9JJqLV584KeR0BYU5hOnf3ur67JusUtfzrWdHQIz01nXs0zFaWeyQiZ8Yt46S3EsbHcCgIoRuOWDwZCa5MZlLeFso0P1+0jh8B9GZcEmRXXYKkBs8r6UvMMBQ4hcJXu8j34/nBAtIwVKnAMyoWWCktNX7iVGOxY+nTw3NPF3trMEjDJD82MV7Sh/fkyKyAX73eqjIPANaQ91DMs="
+priv const SHA1_MESSAGE: str = "MIIFlwYJKoZIhvcNAQcCoIIFiDCCBYQCAQMxCTAHBgUrDgMCGjASBgcrBgEFAgMBoAcEBWhlbGxvoIIDgjCCA34wggMloAMCAQICDCsAAAAAEawAAAAAEjAKBggqhkjOPQQDAjBGMRQwEgYKCZImiZPyLGQBGRYEdGVzdDEXMBUGCgmSJomT8ixkARkWB2V4YW1wbGUxFTATBgNVBAoMDFdhdHRsZSwgR3VtIDAeFw0yNjEyMjkwMDE1NDhaFw0zNjEyMjYwMDE1NDhaMD0xFDASBgoJkiaJk/IsZAEZFgR0ZXN0MRcwFQYKCZImiZPyLGQBGRYHZXhhbXBsZTEMMAoGA1UEAwwDQW5uMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs/uxBt8UaUlz2Gh20ZuUP8t0bEzYPGBypS2FJTL5grzORztx2TFLNGLITh39N8pmysQqAkJUi/Khcxn5ursA/t0weqANawH1yd60hWIT+hzzrPUAKxLtzBUkqQZWx8EuG9kV5AnHrmB++6c/58QPhAcFaz86aUN5HORqtV0sXQPg2cFz57oFqS4qgQSIDVNYITK0t+tfxWZAApDFxGIq7skCdlMZ+mIVSmRGtpr3/G2If90yIsUoqbVxAG+DNayTAiMjlPCXuio3+JLjBKVq14YxEbJi1B3mBIPgVEdAMFJmWc6Q8Y6ou80aEmAs2SWVYOlTnqJk2VqXHR/oNZ0CIQIDAQABo4IBNTCCATEwCQYDVR0TBAIwADAOBgNVHQ8BAf8EBAMCB4AwHwYDVR0lBBgwFgYIKwYBBQUHAwIGCisGAQQBgjcUAgIwHQYDVR0OBBYEFK9RUTnOq9DxA4UDa2iF8Nn2Me5IMH0GA1UdEQR2MHSgJQYKKwYBBAGCNxQCA6AXDBVhbm5AY29ycC5leGFtcGxlLnRlc3SCFWFubi5jb3JwLmV4YW1wbGUudGVzdIY0dGFnOm1pY3Jvc29mdC5jb20sMjAyMi0wOS0xNDpzaWQ6Uy0xLTUtMjEtMS0yLTMtMTEwNDA0BgkrBgEEAYI3GQIEJzAloCMGCisGAQQBgjcZAgGgFQQTUy0xLTUtMjEtMS0yLTMtMTEwNDAfBgNVHSMEGDAWgBQh0BWe+bmIIA7Hi4Xv4k8/97OLKTAKBggqhkjOPQQDAgNHADBEAiAn9OAUFd0qKOyiEn1U08xNAhyx5SdDMIga9pwIEZUvUgIgUIkmNz8YHQNDsX/CbKhAUte1SU+YR3O8cwwWZmbJB8kxggHYMIIB1AIBATBWMEYxFDASBgoJkiaJk/IsZAEZFgR0ZXN0MRcwFQYKCZImiZPyLGQBGRYHZXhhbXBsZTEVMBMGA1UECgwMV2F0dGxlLCBHdW0gAgwrAAAAABGsAAAAABIwBwYFKw4DAhqgWzAWBgkqhkiG9w0BCQMxCQYHKwYBBQIDATAcBgkqhkiG9w0BCQUxDxcNMjYxMjI5MDAxNTQ5WjAjBgkqhkiG9w0BCQQxFgQUqvTGHdzF6KLavt4PO0gs2a6pQ00wDQYJKoZIhvcNAQEBBQAEggEAhfUjU3tFBdOo573rM+b9AbG+6AsqiLeBfNl+jOl4+x+VL0ChUPRnwtWEACzbRGwZlYBI9ZwOPq4+FMQoKec/LbMIouCX2PQ3ckiBPKa6OSKWxC4w5iDsW3NNvyVJE4cYIa7MmeuPHIMyIg+5677DqYez3K/aD6dph3VgWhcp3vLDxtryc7YD8+CbZn6EbbGMbe6B5W2xXSiwgM76y6Jw6oLRZlMM+ymKf5uiCymIxztgX/ap1o7DiP0xkqx2Efz4gos7DaGqfN5ykCnoCccoL16uSs/TsohjfGCtH+p9Ul/DwYbxfldhrJ3KATKYNF8UWwqN3adQq4UmIMyMpPbJmA=="
+priv const LIST: str = "MIHrMIGTMAoGCCqGSM49BAMCMEYxFDASBgoJkiaJk/IsZAEZFgR0ZXN0MRcwFQYKCZImiZPyLGQBGRYHZXhhbXBsZTEVMBMGA1UECgwMV2F0dGxlLCBHdW0gFw0yNjEyMjkwMDE1NDlaFw0yNzAxMjgwMDE1NDlaMB8wHQIMKwAAAAARrAAAAAASFw0yNjEyMjkwMDE1NDlaMAoGCCqGSM49BAMCA0cAMEQCIGQ6Sib1A6zs6KDEO3Vvngs9ZWJ7AIuj8NkufJ8TWKziAiABOWswHrlN4IwZLyASxjIEfIezJiPdj5uNyq/1Qdcltw=="
+
+priv fn decoded(s: str) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard) ?? [] }
+
+test "signed messages from OpenSSL open, and changed or weak ones do not" {
+    let m = decoded(RSA_MESSAGE)
+    let s = open_signed(m, AUTH_DATA)?
+    assert s.content == b"hello".to_vec() && s.how == How { scheme: .Pkcs1, digest: .Sha256 } && s.signature.len() == 256 && s.covered[0] == 0x31
+    let p = open_signed(decoded(PSS_MESSAGE), AUTH_DATA)?
+    assert p.how == How { scheme: .Pss, digest: .Sha384 } && p.signer.der == s.signer.der
+    assert (try open_signed(decoded(SHA1_MESSAGE), AUTH_DATA)).err() == .Some(.Weak)
+    assert (try open_signed(m, KEY_DATA)).err() == .Some(.Damaged)
+    let at: u64 = 0
+    while !std.slice.eq(m[at..at + 5], b"hello") { at += 1 }
+    m[at] = 'j'
+    assert (try open_signed(m, AUTH_DATA)).err() == .Some(.Changed)
+}
+
+test "a card's certificate gives up its names, and only exact mappings match it" {
+    let c = open_signed(decoded(RSA_MESSAGE), AUTH_DATA)?.signer
+    assert c.user_names == ["ann@corp.example.test"] && c.host_names == ["ann.corp.example.test"]
+    assert c.sids == ["S-1-5-21-1-2-3-1104", "S-1-5-21-1-2-3-1104"]
+    assert c.may_sign_in() && c.usage == .Some(MAY_SIGN)
+    let exact = "X509:<I>DC=test,DC=example,O=\"Wattle, Gum \"<SR>120000000000ac110000002b"
+    assert c.mapping()? == "X509:<I>DC=test,DC=example,O=\"Wattle, Gum \"<SR>1200000000ac11000000002b"
+    assert !c.is_mapped_by(exact)
+    assert c.is_mapped_by(c.mapping()?) && c.is_mapped_by("x509:<i>dc=TEST,dc=example,o=\"wattle, gum \"<sr>1200000000AC11000000002B")
+    assert c.is_mapped_by("X509:<SKI>af515139ceabd0f10385036b6885f0d9f631ee48") && c.is_mapped_by("X509:<SHA1-PUKEY>AF515139CEABD0F10385036B6885F0D9F631EE48")
+    assert c.is_mapped_by("X509:<SHA1-PUKEY>c2ec343231a811184c5f0b783c9628c5805fc8da")
+    for weak in ["X509:<S>DC=test,DC=example,CN=Ann", "X509:<I>DC=test,DC=example,O=\"Wattle, Gum \"<S>DC=test,DC=example,CN=Ann", "X509:<RFC822>ann@corp.example.test", "X509:<SKI>", "X509:<SHA1-PUKEY>", "", "Kerberos:ann@CORP.EXAMPLE.TEST"] {
+        assert !c.is_mapped_by(weak)
+    }
+    // An authority can be limited to some purposes.
+    let a = Certificate { der: [] }
+    assert a.allows(c)
+    a.purposes = [FOR_SERVER]
+    assert !a.allows(c)
+    a.purposes = [FOR_SERVER, FOR_CARD_SIGN_IN]
+    assert a.allows(c)
+    a.purposes = ["2.5.29.37.0"]
+    assert a.allows(c)
+    c.key_id = []
+    assert !c.is_mapped_by("X509:<SKI>")
+    c.purposes = []
+    assert !c.may_sign_in()
+    c.purposes = [FOR_SERVER]
+    assert !c.may_sign_in()
+    c.purposes = [FOR_KERBEROS_CLIENT]
+    c.usage = .Some(0x20)
+    assert !c.may_sign_in()
+}
+
+test "a revocation list names what was taken back" {
+    let c = open_signed(decoded(RSA_MESSAGE), AUTH_DATA)?.signer
+    let l = read_revocation_list(decoded(LIST))?
+    assert l.count() == 1 && l.names(c.serial) && !l.names([1]) && l.issuer == c.issuer && l.until - l.from == 30 * 86400
+    assert l.how == How { scheme: .Ecdsa, digest: .Sha256 }
+}
+
+test "damaged certificates and messages are refused, not trusted" (seed: u64) {
+    let sources = [RSA_MESSAGE, PSS_MESSAGE, LIST]
+    let m = decoded(sources[seed % 3])
+    let at = (seed / 3) % m.len()
+    m[at] = m[at] ^ ((seed >> 40) % 255 + 1).to_u8()
+    let _ = try open_signed(m, AUTH_DATA)
+    let _ = try read_revocation_list(m)
+    let _ = try read_certificate(m)
+    let _ = try read_auth_pack(m)
+    m.truncate(at)
+    let _ = try open_signed(m, AUTH_DATA)
+    let _ = try read_revocation_list(m)
+}
+
+test "a controller's certificate reads back" {
+    let i = Issue { serial: [0x90, 1], issuer: [0x30, 0], issuer_key_id: [4, 1], from: 1800000000, until: 2600000000, point: same(65, 4), host: "dc1.corp.example.test", domain: "corp.example.test" }
+    let c = read_certificate(encode_certificate(encode_controller(i), [1, 2, 3]))?
+    assert c.serial == [0x90u8, 1] && c.issuer == [0x30u8, 0] && c.until == 2600000000 && c.key_bits == same(65, 4)
+    assert c.host_names == ["dc1.corp.example.test", "corp.example.test"] && c.purposes.contains(FOR_KDC) && c.may_sign_in()
+    // What it signs opens again.
+    let m = encode_signed(b"abc", KEY_DATA, c, [9])
+    let s = open_signed(m, KEY_DATA)?
+    assert s.content == b"abc".to_vec() && s.covered == to_sign(b"abc", KEY_DATA) && s.signature == [9u8] && s.how.scheme is .Ecdsa
+}

@@ -20,7 +20,7 @@ priv const ENC_BITS: [(i64, i32); 5] = [(0x10, 18), (0x8, 17), (0x80, 20), (0x40
 priv const PREFERENCE: [i32; 5] = [18, 17, 20, 19, 23]
 
 /// Answer one Kerberos message. An empty result means there is nothing sensible to say.
-pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, std.sys.Random } {
+pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, PublicKeys, std.sys.Random } {
     let q = krb.decode_kdc_request(request) catch { _ => return [] }
     q.wire = request.to_vec()
     match (try c.answer(mut q)) {
@@ -40,7 +40,7 @@ pub fn Core.kdc(mut c: Core, request: [u8]) -> Vec<u8> needs { Store, std.sys.Ra
 }
 
 /// Take off any armor, which leaves the real request in `q`, and answer it.
-priv fn Core.answer(mut c: Core, mut q: krb.KdcRequest) -> Vec<u8> needs { Store, std.sys.Random } fails { Deny } {
+priv fn Core.answer(mut c: Core, mut q: krb.KdcRequest) -> Vec<u8> needs { Store, PublicKeys, std.sys.Random } fails { Deny } {
     if q.kind == krb.AS_REQ {
         c.unwrap_sign_in(mut q)?
         return c.authenticate(q)?
@@ -62,6 +62,7 @@ priv fn refusal_error(r: dir.Refusal) -> Deny {
         .AccountExpired => (krb.E_CLIENT_REVOKED, 0xc000_0193)
         .MustChange => (krb.E_KEY_EXPIRED, 0xc000_0224)
         .LockedOut => (krb.E_CLIENT_REVOKED, 0xc000_0234)
+        .CardOnly => (krb.E_POLICY, 0xc000_02fa)
     }
     Deny { code: pair.0, data: if pair.1 == 0 { [] } else { status_data(pair.1) } }
 }
@@ -140,7 +141,7 @@ priv fn Core.may_be_delegated(c: Core, o: dir.Obj) -> bool {
 }
 
 /// The initial exchange: prove a password, get a ticket.
-priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, std.sys.Random } fails { Deny } {
+priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Store, PublicKeys, std.sys.Random } fails { Deny } {
     let now = c.dit.now
     let realm = c.dit.realm()
     if std.text.upper(q.realm) != realm && dir.fold(q.realm) != dir.fold(c.dit.netbios_name()) { fail deny(krb.E_WRONG_REALM) }
@@ -164,21 +165,38 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
         if reply_key.is_some() || (e == crypt.RC4_HMAC && (!c.config.allow_rc4 || protected)) { continue }
         reply_key = account_key(client, e, .None)
     }
-    let .Some(mine) = reply_key else { fail deny(krb.E_ETYPE_NOSUPP) }
-    let salt = client.generations()[0].salt.clone()
-    let hint: Vec<(i32, str)> = [(mine.0.etype, salt)]
-
     let uac = client.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0
+    // A client that shows a certificate needs no key of the account's.
+    let cards = c.takes_certificates()
+    let shown: Option<Vec<u8>> = if cards { krb.find_typed(q.padata, krb.PA_PK_AS_REQ) } else { .None }
+    let by_card = shown.is_some()
+    let card_only = uac & dir.UAC_SMARTCARD != 0
+    if reply_key.is_none() && !cards { fail deny(krb.E_ETYPE_NOSUPP) }
+    let hint: Vec<(i32, str)> = []
+    if reply_key is .Some(k) { hint.push((k.0.etype, client.generations()[0].salt.clone())) }
+
     if q.options & krb.F_POSTDATED != 0 { fail deny(krb.E_CANNOT_POSTDATE) }
     let flags = krb.F_INITIAL
-    let hints: Vec<krb.Typed> = [krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }]
-    if q.armor is .Some(_) { hints.push(krb.Typed { kind: krb.PA_ENCRYPTED_CHALLENGE, data: [] }) }
+    let hints: Vec<krb.Typed> = []
+    if hint.len() > 0 { hints.push(krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }) }
+    if q.armor is .Some(_) && !card_only { hints.push(krb.Typed { kind: krb.PA_ENCRYPTED_CHALLENGE, data: [] }) }
     if c.config.armoring is .Required && q.armor.is_none() && !c.dit.is_a(client, "computer") {
         fail Deny { code: krb.E_POLICY, text: "This domain only takes sign-ins inside FAST armor" }
     }
     // Inside armor there is a proof that also tells the client that the server knows its password.
     let proof = krb.find_typed(q.padata, if q.armor.is_some() { krb.PA_ENCRYPTED_CHALLENGE } else { krb.PA_ENC_TIMESTAMP })
-    if proof is .Some(p) {
+    if card_only && proof.is_some() && !by_card {
+        fail refusal_error(.CardOnly)
+    }
+    // A stolen card must not be able to set a password, which would outlive the card.
+    if by_card && is_change { fail Deny { code: krb.E_POLICY, text: "Changing a password takes the old one, not a certificate" } }
+    let card: Option<CardProof> = .None
+    if shown is .Some(p) {
+        // Unlike a password, a certificate cannot be guessed, so a failure counts towards nothing.
+        card = .Some(c.check_card_sign_in(client, q, p)?)
+        flags = flags | krb.F_PRE_AUTHENT
+    } else if proof is .Some(p) {
+        let .Some(mine) = reply_key else { fail deny(krb.E_ETYPE_NOSUPP) }
         let sealed = krb.decode_sealed(p) catch { _ => fail deny(krb.E_PREAUTH_FAILED) }
         let key = mine.0.clone()
         let usage = krb.U_PA_TIMESTAMP
@@ -199,28 +217,35 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
         let at = krb.decode_timestamp(plain) catch { _ => fail deny(krb.E_PREAUTH_FAILED) }
         if at > now + c.config.max_skew || at < now - c.config.max_skew { fail deny(krb.E_SKEW) }
         flags = flags | krb.F_PRE_AUTHENT
-    } else if uac & dir.UAC_NO_PREAUTH == 0 {
+    } else if uac & dir.UAC_NO_PREAUTH == 0 || card_only {
+        if cards { for h in c.card_hints(q)? { hints.push(h.clone()) } }
         if q.armor.is_none() {
-            hints.push(krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: [] })
+            if !card_only { hints.push(krb.Typed { kind: krb.PA_ENC_TIMESTAMP, data: [] }) }
             if !(c.config.armoring is .Off) { hints.push(krb.Typed { kind: krb.PA_FX_FAST, data: [] }) }
         }
         fail Deny { code: krb.E_PREAUTH_REQUIRED, hints }
     }
     // A password that has run out still works for changing it.
-    if !is_change {
+    if !is_change && !by_card {
         if c.dit.sign_in_refusal(client, true) is .Some(r) {
             if proof.is_some() && r is .PasswordExpired | .MustChange { c.doubt_or_count(Doubt { account: client_id, count: false }) }
             fail refusal_error(r)
         }
     }
-    if proof.is_some() { c.note_sign_in(client_id, true) }
+    if proof.is_some() || by_card { c.note_sign_in(client_id, true) }
+    // What seals the reply: the key that both sides have just agreed on, or else the account's.
+    let mine: (crypt.Key, Option<u32>) = if card is .Some(k) { (k.key.clone(), .None) } else {
+        let .Some(k) = reply_key else { fail deny(krb.E_ETYPE_NOSUPP) }
+        (k.0.clone(), .Some(k.1))
+    }
 
     let service: dir.Obj = c.dit.edit(service_id) catch { _ => fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
     let types = c.service_types(service)
     let .Some(tk) = first_key(service, types) else { fail deny(krb.E_ETYPE_NOSUPP) }
     let .Some(st) = c.session_type(q.etypes, types) else { fail deny(krb.E_ETYPE_NOSUPP) }
     let life = if protected { 14400 } else if is_change { 120 } else { c.config.ticket_life }
-    let end = if q.till <= 0 { now + life } else { std.num.min(q.till, now + life) }
+    let last = if card is .Some(k) { k.until } else { std.i64.MAX }
+    let end = std.num.min(last, if q.till <= 0 { now + life } else { std.num.min(q.till, now + life) })
     if end <= now { fail deny(krb.E_NEVER_VALID) }
     if q.options & krb.F_FORWARDABLE != 0 && is_tgt && c.may_be_delegated(client) { flags = flags | krb.F_FORWARDABLE }
     if q.options & krb.F_PROXIABLE != 0 && is_tgt && c.may_be_delegated(client) { flags = flags | krb.F_PROXIABLE }
@@ -229,7 +254,7 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     if wants_renew && is_tgt && !protected {
         flags = flags | krb.F_RENEWABLE
         let ask = q.renew ?? q.till
-        renew_till = .Some(std.num.min(if ask <= 0 { now + c.config.renew_life } else { ask }, now + c.config.renew_life))
+        renew_till = .Some(std.num.min(last, std.num.min(if ask <= 0 { now + c.config.renew_life } else { ask }, now + c.config.renew_life)))
     }
     // Answer with the account's own name when asked to, or when the client used an alias.
     let name = if q.options & krb.O_CANONICALIZE != 0 || cname.kind == krb.NT_ENTERPRISE {
@@ -245,11 +270,12 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
     let ticket = c.issue(body, client, service, tk, served, is_tgt, wants_pac)?
     let reply = krb.ReplyBody {
         kind: krb.AS_REP, key: body.key.clone(), nonce: q.nonce, flags, auth_time: now, start: now, end, renew_till, srealm: realm.clone(), sname: served.clone(),
-        key_expires: expiry(c.dit.password_expiry(client)),
+        key_expires: if by_card { .None } else { expiry(c.dit.password_expiry(client)) },
     }
-    let out = Envelope { key: mine.0.clone(), padata: [krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) }], crealm: realm.clone(), cname: name.clone() }
+    let told = if card is .Some(k) { k.padata.clone() } else { krb.Typed { kind: krb.PA_ETYPE_INFO2, data: krb.encode_etype_info2(hint) } }
+    let out = Envelope { key: mine.0.clone(), padata: [told], crealm: realm.clone(), cname: name.clone() }
     if q.armor is .Some(a) {
-        if proof.is_some() { out.padata.push(krb.Typed { kind: krb.PA_ENCRYPTED_CHALLENGE, data: kdc_challenge(a.key, mine.0, now)? }) }
+        if proof.is_some() && !by_card { out.padata.push(krb.Typed { kind: krb.PA_ENCRYPTED_CHALLENGE, data: kdc_challenge(a.key, mine.0, now)? }) }
         out.wrap(a, ticket, q.nonce, now)?
     }
     if wants_proof {
@@ -257,8 +283,8 @@ priv fn Core.authenticate(mut c: Core, q: krb.KdcRequest) -> Vec<u8> needs { Sto
         reply.padata.push(krb.Typed { kind: krb.PA_REQ_ENC_PA_REP, data: krb.encode_checksum(krb.Typed { kind: crypt.checksum_type(out.key.etype) ?? 0, data: sum }) })
         if !(c.config.armoring is .Off) { reply.padata.push(krb.Typed { kind: krb.PA_FX_FAST, data: [] }) }
     }
-    let sealed = seal(out.key, krb.U_AS_REP, krb.encode_reply_body(reply), .Some(mine.1))?
-    c.log("ticket for '${name.text()}' to '${served.text()}'")
+    let sealed = seal(out.key, krb.U_AS_REP, krb.encode_reply_body(reply), mine.1)?
+    c.log("ticket for '${name.text()}' to '${served.text()}'${if by_card { ", with a certificate" } else { "" }}")
     krb.encode_kdc_reply(krb.AS_REP, out.padata, out.crealm, out.cname, ticket, sealed)
 }
 

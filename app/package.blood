@@ -9,7 +9,9 @@ Package {
         Dep { name: "dc", caps: [] }
         Dep { name: "dir", caps: [] }
         Dep { name: "dns", caps: [] }
+        Dep { name: "krb", caps: [] }
         Dep { name: "ldap", caps: [] }
+        Dep { name: "pki", caps: [] }
         Dep { name: "sec", caps: [] }
         Dep { name: "kv", source: .Blood, caps: [.Fs] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }

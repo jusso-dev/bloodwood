@@ -1,0 +1,248 @@
+/// Kerberos sign-in with a certificate, such as one on a smart card (RFC 4556, MS-PKCA).
+///
+/// Three things have to be true. An authority that this forest trusts for sign-in issued the
+/// certificate and has not taken it back. The client holds its key and signed this very request.
+/// And the certificate belongs to the account beyond doubt: by security identifier, or because an
+/// administrator tied exactly this certificate or key to it. A name alone is never enough, since
+/// names can be asked for.
+namespace dc
+
+/// What a stricter reader says about a certificate and the authority that should have issued it.
+@derive(Copy, Eq, Show)
+pub enum Vouched {
+    Yes
+    /// Not a proper certificate, or it demands something that is not understood.
+    Unreadable
+    /// The authority did not issue it, or is not allowed to.
+    NotIssued
+    /// Too early or too late, for either of them.
+    OutOfDate
+}
+
+/// Work with public keys, which the server program does. The private key stays there.
+pub service PublicKeys {
+    fn vouched(certificate: Vec<u8>, authority: Vec<u8>, now: i64) -> Vouched;
+    /// Whether the holder of a certificate signed a message.
+    fn signed(certificate: Vec<u8>, how: pki.How, message: Vec<u8>, signature: Vec<u8>) -> bool;
+    /// Whether an authority signed a list of revoked certificates.
+    fn signed_list(authority: Vec<u8>, how: pki.How, message: Vec<u8>, signature: Vec<u8>) -> bool;
+    /// Sign with this server's key: ECDSA on P-256 with SHA-256.
+    fn sign(message: Vec<u8>) -> Vec<u8>;
+    /// The public point for a secret, and the secret shared with another point, on P-256.
+    fn exchange(secret: Vec<u8>, theirs: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)>;
+}
+
+/// Takes no certificate at all, for requests that are only about a password.
+pub layer NoPublicKeys: PublicKeys {
+    fn vouched(_certificate: Vec<u8>, _authority: Vec<u8>, _now: i64) -> Vouched { .Unreadable }
+    fn signed(_certificate: Vec<u8>, _how: pki.How, _message: Vec<u8>, _signature: Vec<u8>) -> bool { false }
+    fn signed_list(_authority: Vec<u8>, _how: pki.How, _message: Vec<u8>, _signature: Vec<u8>) -> bool { false }
+    fn sign(_message: Vec<u8>) -> Vec<u8> { [] }
+    fn exchange(_secret: Vec<u8>, _theirs: Vec<u8>) -> Option<(Vec<u8>, Vec<u8>)> { .None }
+}
+
+/// A sign-in that a certificate has proved.
+pub struct CardProof {
+    /// What seals the reply.
+    pub key: crypt.Key
+    pub padata: krb.Typed
+    /// When the certificate ends. Tickets must not outlive it.
+    pub until: i64
+}
+
+priv fn card_refusal(code: i32, text: str) -> Deny { Deny { code, text: text.clone() } }
+
+/// An object below the forest's container for public keys.
+priv fn Core.key_services(c: Core, name: str) -> Option<u64> {
+    let d = c.dit
+    let .Some(s) = d.child_named(d.heads.config, "Services") else { return .None }
+    let .Some(p) = d.child_named(s, "Public Key Services") else { return .None }
+    d.child_named(p, name)
+}
+
+/// Certificates of the authorities whose certificates can be used to sign in. In a forest without
+/// any, sign-in with a certificate is off.
+priv fn Core.sign_in_authorities(c: Core) -> Vec<Vec<u8>> {
+    let .Some(id) = c.key_services("NTAuthCertificates") else { return [] }
+    let .Some(attr) = c.dit.schema.attr_id("cACertificate") else { return [] }
+    let .Some(o) = c.dit.get(id) else { return [] }
+    // Before the first authority is added, the attribute can hold a single zero byte.
+    let out: Vec<Vec<u8>> = []
+    for v in o.values(attr) { if v.len() > 1 { out.push(v.clone()) } }
+    out
+}
+
+pub fn Core.takes_certificates(c: Core) -> bool { c.config.certificate.len() > 0 && c.sign_in_authorities().len() > 0 }
+
+/// Every published list of revoked certificates.
+priv fn Core.published_lists(c: Core) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let .Some(top) = c.key_services("CDP") else { return out }
+    let .Some(attr) = c.dit.schema.attr_id("certificateRevocationList") else { return out }
+    let left: Vec<u64> = [top]
+    while left.len() > 0 {
+        let id = left.pop() ?? top
+        for k in c.dit.child_ids(id) { left.push(k) }
+        let .Some(o) = c.dit.get(id) else { continue }
+        for v in o.values(attr) { if v.len() > 1 { out.push(v.clone()) } }
+    }
+    out
+}
+
+/// Ask what the authority itself says. Refuse a certificate that it has taken back. An authority that publishes a list has to
+/// keep it current: when the last one has run out, nobody can tell any more.
+priv fn Core.check_authority(c: Core, card: pki.Certificate, authority: Vec<u8>) needs { PublicKeys } fails { Deny } {
+    let by = pki.read_certificate(authority) catch { _ => fail card_refusal(krb.E_CLIENT_NOT_TRUSTED, "The authority's certificate is damaged") }
+    if !by.allows(card) { fail card_refusal(krb.E_KEY_PURPOSE, "The authority may not issue certificates for signing in") }
+    let published = false
+    let current = false
+    for der in c.published_lists() {
+        let l = pki.read_revocation_list(der) catch { _ => {
+            // Whose it is cannot be told, so it might be this one's.
+            published = true
+            continue
+        } }
+        if l.issuer != card.issuer { continue }
+        published = true
+        if by.usage is .Some(u) { if u & pki.MAY_SIGN_LISTS == 0 { continue } }
+        if !PublicKeys.signed_list(authority, l.how, l.covered, l.signature) { continue }
+        if l.names(card.serial) { fail card_refusal(krb.E_REVOKED_CERTIFICATE, "The certificate has been revoked") }
+        if l.from <= c.dit.now + c.config.max_skew && l.until >= c.dit.now { current = true }
+    }
+    if published && !current { fail card_refusal(krb.E_REVOCATION_UNKNOWN, "There is no current revocation list from the certificate's authority") }
+}
+
+/// Check the certificate itself: who issued it, when it is valid and what it is for. Returns the
+/// authority's certificate.
+priv fn Core.check_card(c: Core, card: pki.Certificate) -> Vec<u8> needs { PublicKeys } fails { Deny } {
+    let worst: Vouched = .NotIssued
+    for a in c.sign_in_authorities() {
+        let v = PublicKeys.vouched(card.der, a, c.dit.now)
+        if v is .Yes {
+            if !card.may_sign_in() { fail card_refusal(krb.E_KEY_PURPOSE, "The certificate is not for signing in") }
+            return a.clone()
+        }
+        if !(v is .NotIssued) { worst = v }
+    }
+    match worst {
+        .Unreadable => fail card_refusal(krb.E_INVALID_CERTIFICATE, "The certificate is not acceptable")
+        .OutOfDate => fail card_refusal(krb.E_INVALID_CERTIFICATE, "The certificate or its authority's is out of date")
+        _ => fail card_refusal(krb.E_CLIENT_NOT_TRUSTED, "The certificate does not come from an authority that this forest trusts for sign-in")
+    }
+}
+
+/// Make sure that a certificate belongs to an account.
+priv fn Core.check_owner(c: Core, card: pki.Certificate, client: dir.Obj) fails { Deny } {
+    // An administrator's own word comes first.
+    for v in client.values(dir.A_ALT_SECURITY_IDENTITIES) {
+        let text = std.text.from_utf8_slice(v) catch { _ => continue }
+        if card.is_mapped_by(text) { return }
+    }
+    let mine = if client.sid() is .Some(s) { s.text() } else { "" }
+    if card.sids.is_empty() || mine.is_empty() { fail card_refusal(krb.E_CERTIFICATE_MISMATCH, "Nothing ties the certificate to the account beyond its name") }
+    if card.sids.any({ s => s != mine }) { fail card_refusal(krb.E_CERTIFICATE_MISMATCH, "The certificate names another account's security identifier") }
+    // A name in it that belongs to somebody else is a contradiction.
+    for n in card.user_names {
+        if c.dit.find_account(n) is .Some(id) { if id != client.id { fail card_refusal(krb.E_CLIENT_NAME_MISMATCH, "The certificate names another account") } }
+    }
+}
+
+/// A token that shows how fresh a signature is (RFC 8070). It is the time, sealed with a key that
+/// every domain controller has.
+priv fn Core.freshness_key(c: Core) -> crypt.Key fails { Deny } {
+    let .Some(id) = c.krbtgt() else { fail deny(krb.E_GENERIC) }
+    let .Some(o) = c.dit.get(id) else { fail deny(krb.E_GENERIC) }
+    let .Some(k) = account_key(o, crypt.AES256_SHA1, .None) else { fail deny(krb.E_GENERIC) }
+    k.0
+}
+
+priv const U_FRESHNESS: u32 = 1070
+
+priv fn Core.freshness_token(c: Core) -> Vec<u8> fails { Deny } {
+    let out: Vec<u8> = []
+    out.push_u64_be(c.dit.now.to_u64())
+    let sum = crypt.checksum(c.freshness_key()?, U_FRESHNESS, out) catch { _ => fail deny(krb.E_GENERIC) }
+    out.push_bytes(sum)
+    out
+}
+
+priv fn Core.is_fresh(c: Core, token: Vec<u8>) -> bool fails { Deny } {
+    if token.len() <= 8 { return false }
+    if (try crypt.verify_checksum(c.freshness_key()?, U_FRESHNESS, token[..8], token[8..])).is_err() { return false }
+    let at: u64 = 0
+    for i in 0u64..8 { at = (at << 8) | token[i].to_u64() }
+    at.to_i64() <= c.dit.now + c.config.max_skew && at.to_i64() >= c.dit.now - c.config.max_skew
+}
+
+/// What to tell a client about certificates when it has yet to prove itself.
+pub fn Core.card_hints(c: Core, q: krb.KdcRequest) -> Vec<krb.Typed> fails { Deny } {
+    let out: Vec<krb.Typed> = [krb.Typed { kind: krb.PA_PK_AS_REQ, data: [] }]
+    if krb.find_typed(q.padata, krb.PA_AS_FRESHNESS).is_some() { out.push(krb.Typed { kind: krb.PA_AS_FRESHNESS, data: c.freshness_token()? }) }
+    out
+}
+
+/// Check a certificate and the signature made with it, and agree on a key for the reply.
+pub fn Core.check_card_sign_in(mut c: Core, client: dir.Obj, q: krb.KdcRequest, asked: Vec<u8>) -> CardProof needs { PublicKeys, std.sys.Random } fails { Deny } {
+    let cms = pki.signed_part(asked) catch { _ => fail deny(krb.E_PREAUTH_FAILED) }
+    let s = pki.open_signed(cms, pki.AUTH_DATA) catch {
+        pki.SignedFault.Weak => fail card_refusal(krb.E_WEAK_SIGNED_DIGEST, "The request is signed with a hash or a method that is not accepted")
+        pki.SignedFault.Changed => fail card_refusal(krb.E_INVALID_SIG, "The signature is for something else")
+        pki.SignedFault.NoCertificate => fail card_refusal(krb.E_CLIENT_NOT_TRUSTED, "The certificate is missing")
+        pki.SignedFault.Damaged => fail deny(krb.E_PREAUTH_FAILED)
+    }
+    let card = s.signer.clone()
+    let authority = c.check_card(card)?
+    if !PublicKeys.signed(card.der, s.how, s.covered, s.signature) { fail card_refusal(krb.E_INVALID_SIG, "The signature is wrong") }
+    // Certificates are public, so this costly part waits until the client has shown that it has the key.
+    c.check_authority(card, authority)?
+    let p = pki.read_auth_pack(s.content) catch { _ => fail deny(krb.E_PREAUTH_FAILED) }
+    // The signature has to be for this request, and new.
+    match p.covers(q.body) {
+        .Yes => {}
+        .No => fail deny(krb.E_MODIFIED)
+        .Unsaid => fail card_refusal(krb.E_CHECKSUM_MISSING, "The signature does not cover the request")
+        .Unknown => fail card_refusal(krb.E_WEAK_SIGNED_DIGEST, "The request's checksum uses a hash that is not accepted")
+    }
+    if p.time > c.dit.now + c.config.max_skew || p.time < c.dit.now - c.config.max_skew { fail deny(krb.E_SKEW) }
+    if p.freshness is .Some(t) { if !c.is_fresh(t)? { fail Deny { code: krb.E_PREAUTH_EXPIRED, hints: c.card_hints(q)? } } }
+    c.check_owner(card, client)?
+
+    // The key does not come from the account, so any strong type that the client knows will do.
+    let etype: i32 = 0
+    for e in q.etypes { if etype == 0 && e != crypt.RC4_HMAC && (try crypt.key_len(e)).is_ok() { etype = e } }
+    if etype == 0 { fail deny(krb.E_ETYPE_NOSUPP) }
+    let len = crypt.key_len(etype) ?? 32
+    let kdf: Option<str> = .None
+    if p.kdfs is .Some(l) {
+        kdf = pki.pick_kdf(l)
+        if kdf.is_none() { fail card_refusal(krb.E_NO_KDF, "The client offers no known way to derive a key") }
+    }
+    let .Some(half) = p.half.clone() else { fail card_refusal(krb.E_KEY_TRANSPORT, "Sending a key to an RSA key is not supported") }
+    let bad_group = Deny { code: krb.E_DH_PARAMETERS, data: pki.encode_groups(), text: "Use P-256 or the 2048-bit group 14" }
+    let mine: pki.Half = .Other
+    let shared: Vec<u8> = []
+    match half {
+        .P256 { point } => {
+            let .Some(x) = PublicKeys.exchange(random_bytes(32)?, point) else { fail bad_group }
+            mine = .P256 { point: x.0.clone() }
+            shared = x.1.clone()
+        }
+        .Group14 { value } => {
+            let secret = random_bytes(40)?
+            let .Some(x) = pki.group_shared(secret, value) else { fail bad_group }
+            mine = .Group14 { value: pki.group_public(secret) }
+            shared = x
+        }
+        .Other => fail bad_group
+    }
+    let me = pki.read_certificate(c.config.certificate) catch { _ => fail deny(krb.E_GENERIC) }
+    let content = pki.encode_kdc_half(mine, p.nonce)
+    let signed = pki.encode_signed(content, pki.KEY_DATA, me, PublicKeys.sign(pki.to_sign(content, pki.KEY_DATA)))
+    let reply = pki.encode_reply(signed, kdf)
+    let key = if kdf is .Some(k) {
+        let .Some(from) = q.cname.clone() else { fail deny(krb.E_C_PRINCIPAL_UNKNOWN) }
+        let .Some(to) = q.sname.clone() else { fail deny(krb.E_S_PRINCIPAL_UNKNOWN) }
+        pki.derive_bound(k, shared, pki.Exchange { realm: q.realm.clone(), client: from, server: to, etype, request: q.wire.clone(), reply: reply.clone() }, len)
+    } else { pki.derive_plain(shared, len) }
+    CardProof { key: crypt.Key { etype, bytes: key }, padata: krb.Typed { kind: krb.PA_PK_AS_REP, data: reply }, until: card.until }
+}

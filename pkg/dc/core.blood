@@ -30,6 +30,9 @@ pub struct Config {
     pub ldaps_port: u16 = 636
     /// Where the RPC interfaces listen. The endpoint mapper tells clients.
     pub rpc_port: u16 = 49152
+    /// This server's own certificate, if it is one for a KDC. Without it nobody can sign in with a
+    /// certificate here.
+    pub certificate: Vec<u8> = []
     /// Active Directory Web Services are on offer.
     pub web_services: bool = true
 }

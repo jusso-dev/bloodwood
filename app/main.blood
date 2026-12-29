@@ -36,6 +36,12 @@ Administer a running server:
             add DOMAIN --netbios NAME --sid SID [--direction two-way|incoming|outgoing]
             Both sides need the same password. 'list' on each side shows what to type on the other.
             Incoming lets users of this domain use the partner's services.
+  certificate                    Sign-in with certificates, such as those on smart cards.
+            list | trust FILE | untrust FINGERPRINT
+            Choose the authorities whose certificates can be used to sign in.
+            publish FILE         Publish an authority's list of revoked certificates.
+            map NAME FILE | unmap NAME FILE
+            Tie a certificate to an account, when it does not carry the account's SID.
   roles                          Show which server holds each operations master role.
             take ROLE... [--seize]
             Move roles to this server: schema, naming, pdc, rid, infrastructure, or all.
@@ -242,9 +248,12 @@ priv fn run(home: str)
             core.dit.files_whole = std.sys.Fs.exists("$home/$WHOLE") ?? false
             let server = load_tls(home, core.host_name())?
             defer server.close()
+            let own = load_kdc_identity(home)
+            core.config.certificate = own.certificate.clone()
+            if own.certificate.is_empty() { core.log("the certificate in tls is not one for a KDC on P-256, so nobody can sign in with a certificate at this server") }
             let watcher = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
             defer { watcher.close() ?? () }
-            provide { DiskStore(shared), SysvolFiles("$home/sysvol") } { serve(move core, s, server, home, machine, partners, watcher)? }
+            provide { DiskStore(shared), SysvolFiles("$home/sysvol") } { serve(move core, s, server, own.secret, home, machine, partners, watcher)? }
         }
     }
     std.sync.Shared.release_mutex_with(move shared) { move d => d.close() }

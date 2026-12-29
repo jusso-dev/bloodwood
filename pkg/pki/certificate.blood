@@ -1,0 +1,387 @@
+/// What a sign-in needs to know from a certificate (RFC 5280 section 4).
+///
+/// This reads names and extensions only. Whether a certificate is well formed, current and signed
+/// by somebody is for a stricter reader, which has to agree first.
+namespace pki
+
+/// Input that is not what it should be.
+@derive(Copy, Show)
+pub struct Bad { at: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Digest {
+    Sha256
+    Sha384
+    Sha512
+}
+
+pub fn Digest.of(d: Digest, data: [u8]) -> Vec<u8> {
+    match d {
+        .Sha256 => std.crypto.sha256(data).to_vec()
+        .Sha384 => std.crypto.sha384(data).to_vec()
+        .Sha512 => std.crypto.sha512(data).to_vec()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Scheme {
+    Pkcs1
+    Pss
+    Ecdsa
+}
+
+/// How something was signed.
+@derive(Copy, Eq, Show)
+pub struct How {
+    pub scheme: Scheme
+    pub digest: Digest
+}
+
+// Purposes a certificate can be for.
+pub const FOR_SERVER: str = "1.3.6.1.5.5.7.3.1"
+pub const FOR_CLIENT: str = "1.3.6.1.5.5.7.3.2"
+pub const FOR_CARD_SIGN_IN: str = "1.3.6.1.4.1.311.20.2.2"
+pub const FOR_KERBEROS_CLIENT: str = "1.3.6.1.5.2.3.4"
+pub const FOR_KDC: str = "1.3.6.1.5.2.3.5"
+
+// Key usage bits.
+pub const MAY_SIGN: u8 = 0x80
+pub const MAY_SIGN_LISTS: u8 = 0x02
+
+priv const UPN: str = "1.3.6.1.4.1.311.20.2.3"
+priv const SID_NAME: str = "1.3.6.1.4.1.311.25.2.1"
+/// The same in a place that every certificate authority can write (MS-PKCA section 3.1.5.2.1.6).
+priv const SID_URL: str = "tag:microsoft.com,2022-09-14:sid:"
+
+pub struct Certificate {
+    pub der: Vec<u8>
+    /// The number's bytes, biggest first.
+    pub serial: Vec<u8> = []
+    /// Whole encoded names.
+    pub issuer: Vec<u8> = []
+    pub subject: Vec<u8> = []
+    pub until: i64 = 0
+    /// The public key with its algorithm, and the bare key.
+    pub key: Vec<u8> = []
+    pub key_bits: Vec<u8> = []
+    pub key_id: Vec<u8> = []
+    /// Purposes, as object identifiers. Empty when the certificate does not say.
+    pub purposes: Vec<str> = []
+    /// The first byte of the key usage, if there is one.
+    pub usage: Option<u8> = .None
+    pub user_names: Vec<str> = []
+    pub host_names: Vec<str> = []
+    /// Security identifiers of its owner, from either place.
+    pub sids: Vec<str> = []
+}
+
+/// What an algorithm identifier names, and its parameters.
+priv fn algorithm(mut r: asn1.Reader) -> (str, Vec<u8>) fails { asn1.Bad } {
+    let s = r.open(asn1.SEQ)?
+    let oid = asn1.oid_decode(s.bytes(asn1.OID)?)?
+    (oid, s.rest().to_vec())
+}
+
+/// A bit string of whole bytes.
+priv fn whole_bits(mut r: asn1.Reader) -> Vec<u8> fails { asn1.Bad } {
+    let b = r.bytes(asn1.BITS)?
+    if b.len() == 0 || b[0] != 0 { fail asn1.Bad { at: 0 } }
+    b[1..].to_vec()
+}
+
+priv const UTC_TIME: u8 = 0x17
+
+/// `Time`: two-digit years are 1950 to 2049.
+priv fn moment(mut r: asn1.Reader) -> i64 fails { asn1.Bad } {
+    if r.peek() == asn1.GENERAL_TIME { return krb.parse_time(r.text(asn1.GENERAL_TIME)?)? }
+    let t = r.text(UTC_TIME)?
+    if t.len() != 13 { fail asn1.Bad { at: 0 } }
+    krb.parse_time("${if t.byte(0) >= '5' { "19" } else { "20" }}$t")?
+}
+
+pub fn read_certificate(der: [u8]) -> Certificate fails { Bad } { certificate(der) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn certificate(der: [u8]) -> Certificate fails { asn1.Bad } {
+    let top = asn1.Reader.new(der)
+    let c = top.open(asn1.SEQ)?
+    if !top.done() { fail asn1.Bad { at: 0 } }
+    let t = c.open(asn1.SEQ)?
+    let out = Certificate { der: der.to_vec() }
+    let _ = t.open_opt(asn1.ctx(0))?
+    out.serial = t.bytes(asn1.INT)?.to_vec()
+    // A leading zero only says that the number is not negative.
+    if out.serial.len() > 1 && out.serial[0] == 0 { out.serial = out.serial.slice(1, out.serial.len()) }
+    let _ = t.bytes(asn1.SEQ)?
+    out.issuer = t.whole()?.to_vec()
+    let v = t.open(asn1.SEQ)?
+    let _ = moment(mut v)?
+    out.until = moment(mut v)?
+    out.subject = t.whole()?.to_vec()
+    out.key = t.whole()?.to_vec()
+    let kr = asn1.Reader.new(out.key)
+    let k = kr.open(asn1.SEQ)?
+    let _ = k.bytes(asn1.SEQ)?
+    out.key_bits = whole_bits(mut k)?
+    while !t.done() && t.peek() != asn1.ctx(3) { let _ = t.any()? }
+    if t.open_opt(asn1.ctx(3))? is .Some(x) {
+        let list = x.open(asn1.SEQ)?
+        while !list.done() {
+            let e = list.open(asn1.SEQ)?
+            let id = asn1.oid_decode(e.bytes(asn1.OID)?)?
+            if e.peek() == asn1.BOOL { let _ = e.boolean(asn1.BOOL)? }
+            out.extension(id, e.bytes(asn1.OCTETS)?)?
+        }
+    }
+    out
+}
+
+priv fn Certificate.extension(mut c: Certificate, id: str, value: [u8]) fails { asn1.Bad } {
+    let r = asn1.Reader.new(value)
+    match id {
+        "2.5.29.14" => c.key_id = r.bytes(asn1.OCTETS)?.to_vec()
+        "2.5.29.15" => {
+            let b = r.bytes(asn1.BITS)?
+            c.usage = .Some(if b.len() > 1 { b[1] } else { 0 })
+        }
+        "2.5.29.37" => {
+            let l = r.open(asn1.SEQ)?
+            while !l.done() { c.purposes.push(asn1.oid_decode(l.bytes(asn1.OID)?)?) }
+        }
+        "2.5.29.17" => {
+            let l = r.open(asn1.SEQ)?
+            while !l.done() {
+                let e = l.any()?
+                if e.tag == asn1.ctx_prim(2) {
+                    c.host_names.push(std.text.from_utf8_slice(e.body) catch { _ => fail asn1.Bad { at: 0 } })
+                } else if e.tag == asn1.ctx_prim(6) {
+                    let url = std.text.from_utf8_slice(e.body) catch { _ => fail asn1.Bad { at: 0 } }
+                    if url.starts_with(SID_URL) { c.sids.push(url[SID_URL.len()..].clone()) }
+                } else if e.tag == asn1.ctx(0) {
+                    let o = asn1.Reader.new(e.body)
+                    if asn1.oid_decode(o.bytes(asn1.OID)?)? != UPN { continue }
+                    let v = o.open(asn1.ctx(0))?
+                    c.user_names.push(v.text(asn1.UTF8)?)
+                }
+            }
+        }
+        // The owner's security identifier, which Microsoft's certificate authority adds.
+        "1.3.6.1.4.1.311.25.2" => {
+            let l = r.open(asn1.SEQ)?
+            while !l.done() {
+                let o = l.open(asn1.ctx(0))?
+                if asn1.oid_decode(o.bytes(asn1.OID)?)? != SID_NAME { continue }
+                let v = o.open(asn1.ctx(0))?
+                c.sids.push(v.text(asn1.OCTETS)?)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Short names for the parts of a distinguished name, as Windows writes them.
+priv const NAME_PARTS: [(str, str); 12] = [
+    ("2.5.4.3", "CN"), ("2.5.4.4", "SN"), ("2.5.4.5", "SERIALNUMBER"), ("2.5.4.6", "C"), ("2.5.4.7", "L"), ("2.5.4.8", "S"), ("2.5.4.9", "STREET"),
+    ("2.5.4.10", "O"), ("2.5.4.11", "OU"), ("2.5.4.12", "T"), ("1.2.840.113549.1.9.1", "E"), ("0.9.2342.19200300.100.1.25", "DC"),
+]
+
+/// An encoded name as Windows writes it in altSecurityIdentities: in the order it is encoded, with
+/// quotes around anything that could be read as more than one part.
+pub fn name_text(name: [u8]) -> str fails { Bad } { text_of_name(name) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn text_of_name(name: [u8]) -> str fails { asn1.Bad } {
+    let top = asn1.Reader.new(name)
+    let list = top.open(asn1.SEQ)?
+    let out: str = ""
+    while !list.done() {
+        let set = list.open(asn1.SET)?
+        let first = true
+        while !set.done() {
+            let p = set.open(asn1.SEQ)?
+            let id = asn1.oid_decode(p.bytes(asn1.OID)?)?
+            let e = p.any()?
+            let kind: str = "OID.$id"
+            for n in NAME_PARTS { if n.0 == id { kind = n.1.clone() } }
+            if !first { out.push(" + ") } else if !out.is_empty() { out.push(",") }
+            first = false
+            out.push("$kind=${quoted(characters(e.tag, e.body)?)}")
+        }
+    }
+    out
+}
+
+priv fn quoted(s: str) -> str {
+    let plain = !s.is_empty() && !s.starts_with(" ") && !s.ends_with(" ")
+    for c in [",", "+", "=", "\"", "\n", "\r", "<", ">", "#", ";"] { if s.contains(c) { plain = false } }
+    if plain { return s.clone() }
+    "\"${s.replace("\"", "\"\"").replace("\r", ",").replace("\n", ",")}\""
+}
+
+/// The text of a directory string.
+priv fn characters(tag: u8, b: [u8]) -> str fails { asn1.Bad } {
+    match tag {
+        0x0c => std.text.from_utf8_slice(b) catch { _ => fail asn1.Bad { at: 0 } }
+        // Numeric, printable, Teletex and IA5 strings, as far as they are plain ASCII.
+        0x12 | 0x13 | 0x14 | 0x16 => {
+            if b.any({ x => x >= 0x80 }) { fail asn1.Bad { at: 0 } }
+            std.text.from_utf8_slice(b) catch { _ => fail asn1.Bad { at: 0 } }
+        }
+        0x1e => {
+            // Two bytes a character, biggest first.
+            if b.len() % 2 != 0 { fail asn1.Bad { at: 0 } }
+            let out: Vec<u8> = []
+            for i in 0..b.len() / 2 {
+                let c = (b[2 * i].to_u32() << 8) | b[2 * i + 1].to_u32()
+                if c >= 0xd800 && c < 0xe000 { fail asn1.Bad { at: i } }
+                if c < 0x80 {
+                    out.push(c.to_u8())
+                } else if c < 0x800 {
+                    out.push((0xc0 | (c >> 6)).to_u8())
+                    out.push((0x80 | (c & 0x3f)).to_u8())
+                } else {
+                    out.push((0xe0 | (c >> 12)).to_u8())
+                    out.push((0x80 | ((c >> 6) & 0x3f)).to_u8())
+                    out.push((0x80 | (c & 0x3f)).to_u8())
+                }
+            }
+            std.text.from_utf8_slice(out) catch { _ => fail asn1.Bad { at: 0 } }
+        }
+        _ => fail asn1.Bad { at: 0 }
+    }
+}
+
+/// The certificate's exact mapping for altSecurityIdentities: issuer and serial number, with the
+/// number's bytes the other way round (MS-PKCA section 3.1.5.2.1.3).
+pub fn Certificate.mapping(c: Certificate) -> str fails { Bad } {
+    let back: Vec<u8> = []
+    for i in 0..c.serial.len() { back.push(c.serial[c.serial.len() - 1 - i]) }
+    "X509:<I>${name_text(c.issuer)?}<SR>${std.enc.hex_str(back)}"
+}
+
+/// Whether an altSecurityIdentities value names exactly this certificate or its key. The forms that
+/// only compare names prove too little, and never match.
+pub fn Certificate.is_mapped_by(c: Certificate, value: str) -> bool {
+    let v = std.text.ascii_lower_str(value.clone())
+    if (try c.mapping()).ok() is .Some(m) { if v == std.text.ascii_lower_str(m) { return true } }
+    if v.starts_with("x509:<ski>") { return c.key_id.len() > 0 && v[10..] == std.enc.hex_str(c.key_id) }
+    if v.starts_with("x509:<sha1-pukey>") {
+        return v[17..] == std.enc.hex_str(std.crypto.sha1(c.key_bits)) || v[17..] == std.enc.hex_str(std.crypto.sha1(c.key))
+    }
+    false
+}
+
+/// Whether the certificate may be used to sign in to Kerberos. It has to say so itself.
+pub fn Certificate.may_sign_in(c: Certificate) -> bool {
+    if c.usage is .Some(u) { if u & MAY_SIGN == 0 { return false } }
+    c.purposes.any({ p => p == FOR_CARD_SIGN_IN || p == FOR_KERBEROS_CLIENT || p == FOR_CLIENT })
+}
+
+/// Whether an authority's own certificate lets it issue this one for signing in. An authority can be
+/// limited to some purposes.
+pub fn Certificate.allows(authority: Certificate, c: Certificate) -> bool {
+    if authority.purposes.is_empty() || authority.purposes.contains("2.5.29.37.0") { return true }
+    authority.purposes.any({ p => (p == FOR_CARD_SIGN_IN || p == FOR_KERBEROS_CLIENT || p == FOR_CLIENT) && c.purposes.contains(p) })
+}
+
+/// Object identifiers of signatures that name their own hash.
+priv const SIGNATURES: [(str, Scheme, Digest); 6] = [
+    ("1.2.840.113549.1.1.11", .Pkcs1, .Sha256), ("1.2.840.113549.1.1.12", .Pkcs1, .Sha384), ("1.2.840.113549.1.1.13", .Pkcs1, .Sha512),
+    ("1.2.840.10045.4.3.2", .Ecdsa, .Sha256), ("1.2.840.10045.4.3.3", .Ecdsa, .Sha384), ("1.2.840.10045.4.3.4", .Ecdsa, .Sha512),
+]
+priv const DIGESTS: [(str, Digest); 3] = [("2.16.840.1.101.3.4.2.1", .Sha256), ("2.16.840.1.101.3.4.2.2", .Sha384), ("2.16.840.1.101.3.4.2.3", .Sha512)]
+priv const RSA: str = "1.2.840.113549.1.1.1"
+priv const RSA_PSS: str = "1.2.840.113549.1.1.10"
+priv const MASK_MGF1: str = "1.2.840.113549.1.1.8"
+
+priv fn digest_named(oid: str) -> Option<Digest> {
+    for d in DIGESTS { if d.0 == oid { return .Some(d.1) } }
+    .None
+}
+
+/// Read a signature algorithm. `digest` is the hash that was named beside it, if any was, and has to
+/// be the same. Returns nothing for anything weak or unknown.
+priv fn signature_kind(oid: str, params: [u8], digest: Option<Digest>) -> Option<How> fails { asn1.Bad } {
+    let found: Option<How> = .None
+    for s in SIGNATURES { if s.0 == oid { found = .Some(How { scheme: s.1, digest: s.2 }) } }
+    if oid == RSA { if digest is .Some(d) { found = .Some(How { scheme: .Pkcs1, digest: d }) } }
+    if oid == RSA_PSS {
+        let r = asn1.Reader.new(params)
+        let p = r.open(asn1.SEQ)?
+        // Left out, these mean SHA-1.
+        let .Some(h) = p.open_opt(asn1.ctx(0))? else { return .None }
+        let .Some(d) = digest_named(algorithm(mut h)?.0) else { return .None }
+        let .Some(m) = p.open_opt(asn1.ctx(1))? else { return .None }
+        let mask = algorithm(mut m)?
+        let inner = asn1.Reader.new(mask.1)
+        if mask.0 != MASK_MGF1 || digest_named(algorithm(mut inner)?.0) != .Some(d) { return .None }
+        let .Some(salt) = p.open_opt(asn1.ctx(2))? else { return .None }
+        if salt.int(asn1.INT)? != d.of([]).len().to_i64() { return .None }
+        if p.open_opt(asn1.ctx(3))? is .Some(t) { if t.int(asn1.INT)? != 1 { return .None } }
+        found = .Some(How { scheme: .Pss, digest: d })
+    }
+    if digest is .Some(d) { if found is .Some(f) { if f.digest != d { return .None } } }
+    found
+}
+
+/// A list of certificates that an authority has taken back (RFC 5280 section 5).
+pub struct RevocationList {
+    pub issuer: Vec<u8>
+    pub from: i64
+    pub until: i64
+    pub how: How
+    /// The bytes that are signed.
+    pub covered: Vec<u8>
+    pub signature: Vec<u8>
+    priv serials: Vec<Vec<u8>>
+}
+
+/// Read a complete list. One that is only part of the story, or that says something this does not
+/// understand and has to, is refused.
+pub fn read_revocation_list(der: [u8]) -> RevocationList fails { Bad } { revocation_list(der) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn revocation_list(der: [u8]) -> RevocationList fails { asn1.Bad } {
+    let top = asn1.Reader.new(der)
+    let c = top.open(asn1.SEQ)?
+    if !top.done() { fail asn1.Bad { at: 0 } }
+    let covered = c.whole()?.to_vec()
+    let alg = algorithm(mut c)?
+    let .Some(how) = signature_kind(alg.0, alg.1, .None)? else { fail asn1.Bad { at: 1 } }
+    let signature = whole_bits(mut c)?
+    let tr = asn1.Reader.new(covered)
+    let t = tr.open(asn1.SEQ)?
+    if t.peek() == asn1.INT { let _ = t.int(asn1.INT)? }
+    let inner = algorithm(mut t)?
+    if inner.0 != alg.0 || inner.1 != alg.1 { fail asn1.Bad { at: 2 } }
+    let issuer = t.whole()?.to_vec()
+    let from = moment(mut t)?
+    // Without an end nobody could tell that it is out of date.
+    let until = moment(mut t)?
+    let serials: Vec<Vec<u8>> = []
+    if t.open_opt(asn1.SEQ)? is .Some(list) {
+        while !list.done() {
+            let e = list.open(asn1.SEQ)?
+            let n = e.bytes(asn1.INT)?
+            serials.push(if n.len() > 1 && n[0] == 0 { n[1..].to_vec() } else { n.to_vec() })
+            let _ = moment(mut e)?
+            if e.open_opt(asn1.SEQ)? is .Some(x) { no_demands(mut x)? }
+        }
+    }
+    if t.open_opt(asn1.ctx(0))? is .Some(x) {
+        let l = x.open(asn1.SEQ)?
+        no_demands(mut l)?
+    }
+    if !t.done() { fail asn1.Bad { at: 3 } }
+    RevocationList { issuer, from, until, how, covered, signature, serials }
+}
+
+/// Refuse extensions that must not be ignored. A list of changes only is marked with one.
+priv fn no_demands(mut list: asn1.Reader) fails { asn1.Bad } {
+    while !list.done() {
+        let e = list.open(asn1.SEQ)?
+        let _ = e.bytes(asn1.OID)?
+        if e.peek() == asn1.BOOL { if e.boolean(asn1.BOOL)? { fail asn1.Bad { at: 4 } } }
+    }
+}
+
+pub fn RevocationList.names(l: RevocationList, serial: Vec<u8>) -> bool { l.serials.any({ s => s == serial }) }
+
+pub fn RevocationList.count(l: RevocationList) -> u64 { l.serials.len() }

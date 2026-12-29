@@ -14,6 +14,7 @@ Package {
         Dep { name: "krb", caps: [] }
         Dep { name: "ldap", caps: [] }
         Dep { name: "ndr", caps: [] }
+        Dep { name: "pki", caps: [] }
         Dep { name: "rpc", caps: [] }
         Dep { name: "sec", caps: [] }
         Dep { name: "smb", caps: [] }

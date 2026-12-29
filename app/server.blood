@@ -116,6 +116,8 @@ pub struct Loop {
     pulls: Vec<Pull>
     home: str
     machine_password: str
+    /// The key of this server's certificate, when it can be used for sign-in with certificates.
+    secret: Vec<u8> = []
     /// How other servers reach this one.
     me: Option<dc.Partner> = .None
     interval: i64
@@ -198,7 +200,7 @@ priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_pa
 }
 
 /// Serve until SIGINT or SIGTERM.
-pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, machine_password: str, partners: Vec<dc.Partner>, signals: std.sys.SignalWatcher)
+pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec<u8>, home: str, machine_password: str, partners: Vec<dc.Partner>, signals: std.sys.SignalWatcher)
     needs { dc.Store, dc.Files, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals }
     fails { Failure }
 {
@@ -206,7 +208,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, home: str, 
     let local_path = "$home/ldapi"
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
     let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), max_conns: MAX_CONNS, max_asks: 256,
-        pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), interval: s.replicate_seconds }
+        pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), secret: secret.clone(), interval: s.replicate_seconds }
     if (try l.open(mut poller, s, local_path)) is .Err(why) {
         l.close(mut poller)
         fail why
@@ -808,7 +810,10 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
 
 priv fn Loop.answer(mut l: Loop, kind: Kind, q: [u8], max: u64) -> Vec<u8> needs { dc.Store, dc.Files, std.sys.Random } {
     match kind {
-        .Kerberos => l.core.kdc(q)
+        .Kerberos => {
+            let secret = l.secret.clone()
+            provide { ServerKey(secret) } { l.core.kdc(q) }
+        }
         .Kpasswd => l.core.kpasswd(q, l.address)
         .Dns => l.core.dns(mut l.keys, q, max)
         _ => []

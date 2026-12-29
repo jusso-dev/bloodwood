@@ -1,0 +1,198 @@
+/// Signed messages (RFC 5652 section 5): one signer, always with signed attributes.
+namespace pki
+
+pub const AUTH_DATA: str = "1.3.6.1.5.2.3.1"
+pub const KEY_DATA: str = "1.3.6.1.5.2.3.2"
+
+priv const SIGNED_DATA: str = "1.2.840.113549.1.7.2"
+priv const CONTENT_TYPE: str = "1.2.840.113549.1.9.3"
+priv const MESSAGE_DIGEST: str = "1.2.840.113549.1.9.4"
+
+pub const MAX_MESSAGE: u64 = 65536
+
+pub struct Signed {
+    pub content: Vec<u8>
+    /// The signer's certificate, which came with the message.
+    pub signer: Certificate
+    pub how: How
+    /// The bytes that are signed. The digest in them has been compared with the content.
+    pub covered: Vec<u8>
+    pub signature: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum SignedFault {
+    Damaged
+    /// Signed with a hash or a method that is too weak, or not known here.
+    Weak
+    /// The content is not what was signed.
+    Changed
+    /// The signer's certificate is not in the message.
+    NoCertificate
+}
+
+/// Open a signed message that must hold this kind of content. The signature itself is still to be
+/// checked.
+pub fn open_signed(message: [u8], kind: str) -> Signed fails { SignedFault } {
+    // A sign-in with a chain of certificates takes a few thousand bytes.
+    if message.len() > MAX_MESSAGE { fail SignedFault.Damaged }
+    let r = signed(message, kind) catch { _ => fail SignedFault.Damaged }
+    match r {
+        .Ok(s) => s
+        .Err(f) => fail f
+    }
+}
+
+priv fn signed(message: [u8], kind: str) -> Result<Signed, SignedFault> fails { asn1.Bad } {
+    let top = asn1.Reader.new(message)
+    let info = top.open(asn1.SEQ)?
+    if !top.done() || asn1.oid_decode(info.bytes(asn1.OID)?)? != SIGNED_DATA { return .Err(.Damaged) }
+    let outer = info.open(asn1.ctx(0))?
+    let d = outer.open(asn1.SEQ)?
+    let _ = d.int(asn1.INT)?
+    let _ = d.bytes(asn1.SET)?
+    let inside = d.open(asn1.SEQ)?
+    if asn1.oid_decode(inside.bytes(asn1.OID)?)? != kind { return .Err(.Damaged) }
+    let holder = inside.open(asn1.ctx(0))?
+    let content = holder.bytes(asn1.OCTETS)?.to_vec()
+    let certificates: Vec<Vec<u8>> = []
+    if d.open_opt(asn1.ctx(0))? is .Some(l) {
+        // Other kinds of certificate have other tags.
+        while !l.done() { if l.peek() == asn1.SEQ { certificates.push(l.whole()?.to_vec()) } else { let _ = l.any()? } }
+    }
+    if d.peek() == asn1.ctx(1) { let _ = d.any()? }
+    let signers = d.open(asn1.SET)?
+    let s = signers.open(asn1.SEQ)?
+    if !signers.done() { return .Err(.Damaged) }
+    let _ = s.int(asn1.INT)?
+    // Who signed: an issuer with a serial number, or a key identifier.
+    let issuer: Vec<u8> = []
+    let serial: Vec<u8> = []
+    let key_id: Vec<u8> = []
+    if s.peek() == asn1.ctx_prim(0) {
+        key_id = s.bytes(asn1.ctx_prim(0))?.to_vec()
+    } else {
+        let n = s.open(asn1.SEQ)?
+        issuer = n.whole()?.to_vec()
+        serial = n.bytes(asn1.INT)?.to_vec()
+        if serial.len() > 1 && serial[0] == 0 { serial = serial.slice(1, serial.len()) }
+    }
+    let hash = digest_named(algorithm(mut s)?.0)
+    let attributes = s.bytes(asn1.ctx(0))?.to_vec()
+    let alg = algorithm(mut s)?
+    let signature = s.bytes(asn1.OCTETS)?.to_vec()
+    let .Some(digest) = hash else { return .Err(.Weak) }
+    let .Some(how) = signature_kind(alg.0, alg.1, .Some(digest))? else { return .Err(.Weak) }
+    // The attributes have to say what kind of content this is and carry its digest, once each.
+    let kinds: u64 = 0
+    let sums: u64 = 0
+    let sum = digest.of(content)
+    let ar = asn1.Reader.new(attributes)
+    while !ar.done() {
+        let a = ar.open(asn1.SEQ)?
+        let id = asn1.oid_decode(a.bytes(asn1.OID)?)?
+        let v = a.open(asn1.SET)?
+        if id == CONTENT_TYPE {
+            kinds += 1
+            if asn1.oid_decode(v.bytes(asn1.OID)?)? != kind || !v.done() { return .Err(.Changed) }
+        } else if id == MESSAGE_DIGEST {
+            sums += 1
+            if !std.crypto.ct_eq(v.bytes(asn1.OCTETS)?, sum) || !v.done() { return .Err(.Changed) }
+        }
+    }
+    if kinds != 1 || sums != 1 { return .Err(.Changed) }
+    for der in certificates {
+        let c = read_certificate(der) catch { _ => continue }
+        let is_it = if key_id.len() > 0 { c.key_id == key_id } else { c.issuer == issuer && c.serial == serial }
+        if is_it { return .Ok(Signed { content, signer: c, how, covered: as_set(attributes), signature }) }
+    }
+    .Err(.NoCertificate)
+}
+
+/// Attributes are signed as the set they are, not with the tag that they travel under.
+priv fn as_set(attributes: [u8]) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    w.bytes(asn1.SET, attributes)
+    w.finish()
+}
+
+priv fn put_oid(mut w: asn1.Writer, dotted: str) { w.bytes(asn1.OID, asn1.oid_encode(dotted) ?? []) }
+
+priv fn put_algorithm(mut w: asn1.Writer, dotted: str) {
+    let s = w.open(asn1.SEQ)
+    put_oid(mut w, dotted)
+    w.close(s)
+}
+
+priv fn put_bits(mut w: asn1.Writer, b: [u8]) {
+    let all: Vec<u8> = [0]
+    all.push_bytes(b)
+    w.bytes(asn1.BITS, all)
+}
+
+/// What has to be signed to send this content: attributes, in the order that DER wants.
+pub fn to_sign(content: [u8], kind: str) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let set = w.open(asn1.SET)
+    let a = w.open(asn1.SEQ)
+    put_oid(mut w, CONTENT_TYPE)
+    let av = w.open(asn1.SET)
+    put_oid(mut w, kind)
+    w.close(av)
+    w.close(a)
+    let b = w.open(asn1.SEQ)
+    put_oid(mut w, MESSAGE_DIGEST)
+    let bv = w.open(asn1.SET)
+    w.bytes(asn1.OCTETS, std.crypto.sha256(content))
+    w.close(bv)
+    w.close(b)
+    w.close(set)
+    w.finish()
+}
+
+/// A signed message. `signature` is ECDSA with SHA-256 over what [[to_sign]] returned.
+pub fn encode_signed(content: [u8], kind: str, signer: Certificate, signature: [u8]) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let info = w.open(asn1.SEQ)
+    put_oid(mut w, SIGNED_DATA)
+    let outer = w.open(asn1.ctx(0))
+    let d = w.open(asn1.SEQ)
+    // Version 3, because the content is not plain data.
+    w.int(asn1.INT, 3)
+    let digests = w.open(asn1.SET)
+    put_algorithm(mut w, DIGESTS[0].0)
+    w.close(digests)
+    let inside = w.open(asn1.SEQ)
+    put_oid(mut w, kind)
+    w.ctx_octets(0, content)
+    w.close(inside)
+    w.bytes(asn1.ctx(0), signer.der)
+    let signers = w.open(asn1.SET)
+    let s = w.open(asn1.SEQ)
+    w.int(asn1.INT, 1)
+    let who = w.open(asn1.SEQ)
+    w.raw(signer.issuer)
+    put_serial(mut w, signer.serial)
+    w.close(who)
+    put_algorithm(mut w, DIGESTS[0].0)
+    let attributes = asn1.Reader.new([])
+    let raw = to_sign(content, kind)
+    attributes = asn1.Reader.new(raw)
+    w.bytes(asn1.ctx(0), attributes.bytes(asn1.SET) ?? raw[..0])
+    put_algorithm(mut w, SIGNATURES[3].0)
+    w.bytes(asn1.OCTETS, signature)
+    w.close(s)
+    w.close(signers)
+    w.close(d)
+    w.close(outer)
+    w.close(info)
+    w.finish()
+}
+
+/// A number from its bytes, which must not come out negative.
+priv fn put_serial(mut w: asn1.Writer, serial: [u8]) {
+    let b: Vec<u8> = []
+    if serial.len() == 0 || serial[0] >= 0x80 { b.push(0) }
+    b.push_bytes(serial)
+    w.bytes(asn1.INT, b)
+}

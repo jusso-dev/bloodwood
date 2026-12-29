@@ -1,0 +1,283 @@
+/// The messages of a Kerberos sign-in with a certificate (RFC 4556, RFC 5349, RFC 8070, RFC 8636).
+///
+/// Only the ways that agree on a fresh key are here. Sending a key to the client's RSA key would let
+/// anyone who gets that key later read everything back.
+namespace pki
+
+pub const KDF_SHA256: str = "1.3.6.1.5.2.3.6.2"
+pub const KDF_SHA512: str = "1.3.6.1.5.2.3.6.3"
+pub const KDF_SHA384: str = "1.3.6.1.5.2.3.6.4"
+
+priv const EC_KEY: str = "1.2.840.10045.2.1"
+priv const P256: str = "1.2.840.10045.3.1.7"
+priv const DH_KEY: str = "1.2.840.10046.2.1"
+
+/// The client's half of a key agreement.
+pub enum Half {
+    /// An uncompressed point on P-256.
+    P256 { point: Vec<u8> }
+    /// A number in group 14, filled up to the size of the prime.
+    Group14 { value: Vec<u8> }
+    /// Something this does not do.
+    Other
+}
+
+pub struct AuthPack {
+    pub time: i64
+    pub nonce: i64
+    /// SHA-1 of the request, which the protocol insists on.
+    priv checksum: Option<Vec<u8>> = .None
+    /// The same with a hash that the client chose, by object identifier.
+    priv other_checksum: Option<(str, Vec<u8>)> = .None
+    pub freshness: Option<Vec<u8>> = .None
+    pub half: Option<Half> = .None
+    /// Ways to derive the key that the client offers, when it knows about them at all.
+    pub kdfs: Option<Vec<str>> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Covers {
+    Yes
+    /// It is for another request.
+    No
+    /// It does not say.
+    Unsaid
+    /// It says so with a hash that is not known here.
+    Unknown
+}
+
+priv const SHA1: str = "1.3.14.3.2.26"
+
+/// Whether a sign-in is for the request with this body. SHA-1 has to be there. Newer clients add a
+/// better hash beside it, or SHA-1 once more (MS-PKCA section 2.2.3).
+pub fn AuthPack.covers(p: AuthPack, body: [u8]) -> Covers {
+    let .Some(sum) = p.checksum.clone() else { return .Unsaid }
+    let plain = std.crypto.sha1(body).to_vec()
+    if !std.crypto.ct_eq(sum, plain) { return .No }
+    let .Some(o) = p.other_checksum.clone() else { return .Yes }
+    let want = if o.0 == SHA1 { plain } else {
+        let .Some(d) = digest_named(o.0) else { return .Unknown }
+        d.of(body)
+    }
+    if std.crypto.ct_eq(o.1, want) { .Yes } else { .No }
+}
+
+/// Take the signed part out of a PA-PK-AS-REQ.
+pub fn signed_part(d: [u8]) -> Vec<u8> fails { Bad } {
+    let r = asn1.Reader.new(d)
+    try {
+        let s = r.open(asn1.SEQ)?
+        s.bytes(asn1.ctx_prim(0))?.to_vec()
+    } catch { asn1.Bad { at } => fail Bad { at } }
+}
+
+pub fn read_auth_pack(d: [u8]) -> AuthPack fails { Bad } { auth_pack(d) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn auth_pack(d: [u8]) -> AuthPack fails { asn1.Bad } {
+    let r = asn1.Reader.new(d)
+    let s = r.open(asn1.SEQ)?
+    let holder = s.open(asn1.ctx(0))?
+    let a = holder.open(asn1.SEQ)?
+    let _ = krb.get_int(mut a, 0)?
+    let out = AuthPack { time: krb.get_time(mut a, 1)?, nonce: krb.get_int(mut a, 2)? }
+    if a.peek() == asn1.ctx(3) { out.checksum = .Some(krb.get_octets(mut a, 3)?) }
+    if a.peek() == asn1.ctx(4) { out.freshness = .Some(krb.get_octets(mut a, 4)?) }
+    if a.open_opt(asn1.ctx(5))? is .Some(c) {
+        let p = c.open(asn1.SEQ)?
+        let sum = krb.get_octets(mut p, 0)?
+        let h = p.open(asn1.ctx(1))?
+        out.other_checksum = .Some((algorithm(mut h)?.0, sum))
+    }
+    if s.open_opt(asn1.ctx(1))? is .Some(k) { out.half = .Some(half(mut k)?) }
+    if s.peek() == asn1.ctx(2) { let _ = s.any()? }
+    if s.peek() == asn1.ctx(3) { let _ = s.any()? }
+    if s.open_opt(asn1.ctx(4))? is .Some(l) {
+        let list: Vec<str> = []
+        let q = l.open(asn1.SEQ)?
+        while !q.done() {
+            let e = q.open(asn1.SEQ)?
+            let id = e.open(asn1.ctx(0))?
+            list.push(asn1.oid_decode(id.bytes(asn1.OID)?)?)
+        }
+        out.kdfs = .Some(list)
+    }
+    out
+}
+
+priv fn half(mut r: asn1.Reader) -> Half fails { asn1.Bad } {
+    let k = r.open(asn1.SEQ)?
+    let alg = algorithm(mut k)?
+    let bits = whole_bits(mut k)?
+    let p = asn1.Reader.new(alg.1)
+    if alg.0 == EC_KEY {
+        // A curve that is spelled out instead of named is not taken.
+        if p.peek() != asn1.OID { return .Other }
+        return if asn1.oid_decode(p.bytes(asn1.OID)?)? == P256 { Half.P256 { point: bits } } else { .Other }
+    }
+    if alg.0 != DH_KEY { return .Other }
+    let g = p.open(asn1.SEQ)?
+    let prime = g.bytes(asn1.INT)?
+    // The rest of the parameters follow from these two.
+    if prime.len() != GROUP_BYTES + 1 || prime[0] != 0 { return .Other }
+    if !std.slice.eq(prime[1..], PRIME) || g.int(asn1.INT)? != 2 { return .Other }
+    let vr = asn1.Reader.new(bits)
+    let v = vr.bytes(asn1.INT)?
+    if v.len() > 1 && v[0] == 0 { v = v[1..] }
+    if v.len() == 0 || v.len() > GROUP_BYTES { return .Other }
+    let value: Vec<u8> = Vec.filled(GROUP_BYTES - v.len(), 0)
+    value.push_bytes(v)
+    .Group14 { value }
+}
+
+/// TYPED-DATA that tells the client which groups it can use instead, the best one first.
+pub fn encode_groups() -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let list = w.open(asn1.SEQ)
+    let ec = w.open(asn1.SEQ)
+    put_oid(mut w, EC_KEY)
+    put_oid(mut w, P256)
+    w.close(ec)
+    let dh = w.open(asn1.SEQ)
+    put_oid(mut w, DH_KEY)
+    let p = w.open(asn1.SEQ)
+    put_serial(mut w, PRIME)
+    w.int(asn1.INT, 2)
+    // The order of the group: half of the prime less one.
+    let q: Vec<u8> = []
+    let carry: u8 = 0
+    for b in PRIME {
+        q.push((b >> 1) | (carry << 7))
+        carry = b & 1
+    }
+    put_serial(mut w, q)
+    w.close(p)
+    w.close(dh)
+    w.close(list)
+    typed_data(TD_DH_PARAMETERS, w.finish())
+}
+
+priv const TD_DH_PARAMETERS: i32 = 109
+
+priv fn typed_data(kind: i32, data: [u8]) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let list = w.open(asn1.SEQ)
+    let e = w.open(asn1.SEQ)
+    w.ctx_int(0, kind.to_i64())
+    w.ctx_octets(1, data)
+    w.close(e)
+    w.close(list)
+    w.finish()
+}
+
+/// The KDC's half with the client's nonce, ready to be signed.
+pub fn encode_kdc_half(half: Half, nonce: i64) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    let k = w.open(asn1.ctx(0))
+    match half {
+        .P256 { point } => put_bits(mut w, point)
+        .Group14 { value } => {
+            let n = asn1.Writer.new()
+            // The shortest form of the number.
+            let from: u64 = 0
+            while from + 1 < value.len() && value[from] == 0 { from += 1 }
+            put_serial(mut n, value[from..])
+            put_bits(mut w, n.finish())
+        }
+        .Other => {}
+    }
+    w.close(k)
+    w.ctx_int(1, nonce)
+    w.close(s)
+    w.finish()
+}
+
+/// PA-PK-AS-REP with a signed half, and the way to derive the key when the client offered some.
+pub fn encode_reply(signed: [u8], kdf: Option<str>) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let choice = w.open(asn1.ctx(0))
+    let s = w.open(asn1.SEQ)
+    w.bytes(asn1.ctx_prim(0), signed)
+    if kdf is .Some(id) {
+        let k = w.open(asn1.ctx(2))
+        let i = w.open(asn1.SEQ)
+        let o = w.open(asn1.ctx(0))
+        put_oid(mut w, id)
+        w.close(o)
+        w.close(i)
+        w.close(k)
+    }
+    w.close(s)
+    w.close(choice)
+    w.finish()
+}
+
+/// Pick a way to derive the key. Returns nothing when the client offers only unknown ones.
+pub fn pick_kdf(offered: Vec<str>) -> Option<str> {
+    for k in [KDF_SHA256, KDF_SHA512, KDF_SHA384] { if offered.contains(k) { return .Some(k.clone()) } }
+    .None
+}
+
+/// The key for clients that offer no choice (RFC 4556 section 3.2.3.1). Its hash is SHA-1, which is
+/// good enough for this use, where nobody gains from two inputs with one hash.
+pub fn derive_plain(shared: [u8], len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u8 = 0
+    while out.len() < len {
+        let one: Vec<u8> = [n]
+        one.push_bytes(shared)
+        out.push_bytes(std.crypto.sha1(one))
+        n += 1
+    }
+    out.truncate(len)
+    out
+}
+
+/// What the key is bound to: who asked whom, and both messages (RFC 8636 section 6).
+pub struct Exchange {
+    pub realm: str
+    pub client: krb.Name
+    pub server: krb.Name
+    pub etype: i32
+    pub request: Vec<u8>
+    pub reply: Vec<u8>
+}
+
+priv fn principal(realm: str, name: krb.Name) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    krb.put_text(mut w, 0, realm)
+    krb.put_name(mut w, 1, name)
+    w.close(s)
+    w.finish()
+}
+
+pub fn derive_bound(kdf: str, shared: [u8], x: Exchange, len: u64) -> Vec<u8> {
+    let digest: Digest = if kdf == KDF_SHA512 { .Sha512 } else if kdf == KDF_SHA384 { .Sha384 } else { .Sha256 }
+    let i = asn1.Writer.new()
+    let is = i.open(asn1.SEQ)
+    i.ctx_int(0, x.etype.to_i64())
+    i.ctx_octets(1, x.request)
+    i.ctx_octets(2, x.reply)
+    i.close(is)
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    put_algorithm(mut w, kdf)
+    w.ctx_octets(0, principal(x.realm, x.client))
+    w.ctx_octets(1, principal(x.realm, x.server))
+    w.ctx_octets(2, i.finish())
+    w.close(s)
+    let info = w.finish()
+    let out: Vec<u8> = []
+    let n: u32 = 1
+    while out.len() < len {
+        let one: Vec<u8> = []
+        one.push_u32_be(n)
+        one.push_bytes(shared)
+        one.push_bytes(info)
+        out.push_bytes(digest.of(one))
+        n += 1
+    }
+    out.truncate(len)
+    out
+}

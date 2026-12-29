@@ -30,6 +30,7 @@ Everything here has been used by software that Bloodwood did not write.
 | Signed and encrypted LDAP with Kerberos (GSSAPI, SPNEGO) | OpenLDAP, `adcli`, SSSD, Impacket |
 | Kerberos tickets with AES-256 and AES-128 | MIT Kerberos, macOS Heimdal |
 | Kerberos armoring (FAST), which hides sign-ins and can be required | MIT Kerberos |
+| Sign-in with certificates, such as those on smart cards (PKINIT), over P-256 or the 2048-bit group | MIT Kerberos, with OpenSSL as the authority |
 | Following changes with DirSync and change notifications | ldap3 |
 | PAC with user, group and signature data | Samba `net ads kerberos pac dump` |
 | Constrained and resource-based delegation, and protocol transition | MIT `kvno` |
@@ -59,10 +60,10 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, a recycle bin that restores group membership, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,342 items, about 860 work and
-have tests, about 600 are partial, and **the rest are not started**. The large
+with sources and an honest status for each. Of 6,342 items, about 890 work and
+have tests, about 610 are partial, and **the rest are not started**. The large
 missing pieces are trusts with Windows domains, replication with Windows servers,
-NTLM, certificate sign-in, and the AD LDS, AD CS, AD FS and AD RMS roles.
+NTLM, issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
 ## Tested with real Windows
 

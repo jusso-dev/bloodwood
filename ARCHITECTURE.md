@@ -11,7 +11,7 @@ owns the sockets, the clock and the disk.
                     dc
    LDAP, KDC, kpasswd, DNS, locator, SMB, RPC, web services
      |        |       |       |        |        |
-   ldap      krb     gss     dns   smb rpc ndr  web   wire formats
+   ldap    krb pki   gss     dns   smb rpc ndr  web   wire formats
      |        |       |       |        |        |
      +--------+--- asn1 ------+--------+--------+
                     |
@@ -118,6 +118,14 @@ library does not expose the AES block cipher that Kerberos needs, so
 so that memory access does not depend on secrets. MD4, RC4 and HMAC-MD5 exist
 for old clients and stay unused unless `allow_rc4` is on. The exception is the
 S4U2Self request checksum, which MS-SFU fixes as HMAC-MD5.
+
+## Sign-in with certificates (`pkg/pki`, `pkg/dc/certificates.blood`)
+
+`pkg/pki` reads and writes certificates, signed messages and revocation lists, and holds the
+2048-bit Diffie-Hellman group. `pkg/dc` decides who a certificate belongs to. Neither touches a
+private key: the program checks and makes signatures with Blood's `tls` package, behind a small
+service called `PublicKeys`. A certificate has to pass that package's stricter parser before
+anything read from it counts. [docs/certificates.md](docs/certificates.md) has the rules.
 
 ## File sharing and remote procedure calls (`pkg/dc/smb_session.blood`, `rpc_*.blood`)
 

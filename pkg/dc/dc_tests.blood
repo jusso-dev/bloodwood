@@ -175,7 +175,7 @@ priv fn proof_for(password: str, etype: i32, at: i64) -> krb.Sealed fails { cryp
 }
 
 test "the KDC asks for proof, checks it, and refuses stale or wrong ones" {
-    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, NoPublicKeys } {
         let c = lab()?
         let tgt = "krbtgt/$REALM"
         assert error_code(c.kdc(as_request("administrator", tgt, [18], .None))) == 25
@@ -188,6 +188,32 @@ test "the KDC asks for proof, checks it, and refuses stale or wrong ones" {
         for e in [17i32, 18, 19, 20] {
             let r = c.kdc(as_request("administrator", tgt, [e], .Some(proof_for(PW, e, 1800000000)?)))
             assert error_code(r) == 0 && r[0] == 0x6b
+        }
+    }
+}
+
+/// The ticket in the KDC's answer to a sign-in.
+priv fn ticket_in(reply: Vec<u8>) -> krb.Ticket fails { asn1.Bad } {
+    let r = asn1.Reader.new(reply)
+    let a = r.open(asn1.app(11))?
+    let s = a.open(asn1.SEQ)?
+    while s.peek() != asn1.ctx(5) { let _ = s.any()? }
+    let t = s.open(asn1.ctx(5))?
+    krb.get_ticket(mut t)?
+}
+
+test "a ticket for changing a password is not a ticket-granting one, whatever it is called" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, NoPublicKeys } {
+        let c = lab()?
+        let owner = c.krbtgt() ?? 0
+        let admin = c.dit.find_account("administrator")
+        let names = ["krbtgt/$REALM", "kadmin/changepw"]
+        for i in 0u64..2 {
+            let t = ticket_in(c.kdc(as_request("administrator", names[i], [18], .Some(proof_for(PW, 18, 1800000000)?))))?
+            let body = c.open_ticket(owner, t)?
+            assert c.ticket_account(body, t, owner) == admin
+            t.sname = krb.Name.new(krb.NT_SRV_INST, names[1 - i])
+            assert c.ticket_account(body, t, owner) is .None
         }
     }
 }
@@ -212,7 +238,7 @@ test "DNS answers for its zones only, and refuses unsigned updates" {
 }
 
 test "damaged input never stops a service" (seed: u64) {
-    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, NoPublicKeys } {
         let c = lab()?
         let keys = DnsKeys.new()
         let good: Vec<Vec<u8>> = [
@@ -827,5 +853,22 @@ test "a second opinion is for domain controllers, and only a newer password make
         old.push_str("New-Gum-Leaf-99")
         let _ = c.check_password(ann, "New-Gum-Leaf-99")
         assert (c.try_again(d, old, []) ?? ([], .None)).1 == .Some(.BadPassword) && c.waiting.len() == 0
+
+        // The new password is right and has to be changed, which is the reason that comes back.
+        let fresh = c.question(2, ann)
+        fresh.push_str("Third-Gum-Leaf-1")
+        let _ = c.check_password(ann, "Third-Gum-Leaf-1")
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), ann, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"Third-Gum-Leaf-1\"")] },
+            dir.Mod { kind: .Replace, attr: "pwdLastSet", values: [b"0"] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert (c.try_again(d, fresh, []) ?? ([], .None)).1 == .Some(.MustChange)
+
+        // An account that needs a certificate has no use for a password, even a right one.
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), ann, [dir.Mod { kind: .Replace, attr: "userAccountControl", values: [dir.text_bytes("${512 | dir.UAC_SMARTCARD}")] }], dir.How { is_private: true })?
+        c.dit.modify(dir.Viewer.system(), ann, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"Fourth-Gum-Leaf-1\"")] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert c.check_password(ann, "Fourth-Gum-Leaf-1") == .Some(.CardOnly)
     }
 }

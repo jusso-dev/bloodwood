@@ -63,6 +63,13 @@ pub fn Reader.any(mut r: Reader) -> Element from { r } fails { Bad } {
     Element { tag: r.d[from], body: r.d[h.body..h.body + h.len] }
 }
 
+/// Read the next element together with its tag and length.
+pub fn Reader.whole(mut r: Reader) -> [u8] from { r } fails { Bad } {
+    let from = r.at
+    let _ = r.any()?
+    r.d[from..r.at]
+}
+
 /// Read the next element, which must have this tag, and open it.
 pub fn Reader.open(mut r: Reader, tag: u8) -> Reader from { r } fails { Bad } {
     Reader { d: r.bytes(tag)?, at: 0 }
