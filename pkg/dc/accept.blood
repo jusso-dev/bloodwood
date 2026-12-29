@@ -17,7 +17,17 @@ pub struct Accepted {
 }
 
 /// Find the account that owns a service principal name (MS-KILE section 3.3.5.1.1).
+/// The KDC's own account answers to its two proper names only. Any other would lead to a ticket under
+/// its key that is neither for getting tickets nor for changing a password.
 pub fn Core.find_service(c: Core, name: krb.Name) -> Option<u64> {
+    let id = c.service_named(name)
+    if id.is_none() || id != c.krbtgt() { return id }
+    let text = dir.fold(name.text())
+    let proper = text == "krbtgt" || text == "kadmin/changepw" || (name.parts.len() == 2 && text.starts_with("krbtgt/"))
+    if proper { id } else { .None }
+}
+
+priv fn Core.service_named(c: Core, name: krb.Name) -> Option<u64> {
     let d = c.dit
     let text = name.text()
     if name.parts.len() == 2 && dir.fold(name.parts[0]) == "krbtgt" { return c.krbtgt() }
@@ -37,7 +47,6 @@ pub fn Core.krbtgt(c: Core) -> Option<u64> { c.dit.by_sid(c.dit.sid_realm().doma
 /// The key that opens a ticket, from the key version it names.
 pub fn Core.ticket_key(c: Core, owner: u64, sealed: krb.Sealed) -> crypt.Key fails { Refused } {
     let .Some(o) = c.dit.get(owner) else { fail Refused { code: krb.E_NOT_US } }
-    if sealed.etype == crypt.RC4_HMAC && !c.config.allow_rc4 { fail Refused { code: krb.E_ETYPE_NOSUPP } }
     let .Some(k) = account_key(o, sealed.etype, sealed.kvno) else { fail Refused { code: krb.E_BADKEYVER } }
     k.0.clone()
 }
