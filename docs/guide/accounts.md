@@ -6,7 +6,7 @@ Units (OUs) are folders that policies and [permissions](permissions.md) can be s
 [The console](../console.md) does all of this in a window. The commands below do it from a terminal.
 
 **Who may:** the commands act as the administrator. In the console it depends on the account: by
-default Domain Admins and Administrators, and whoever a job was handed to.
+default Domain Admins, Administrators and Account Operators, and whoever a job was handed to.
 
 ## Users
 
@@ -44,7 +44,7 @@ bloodwood user unlock ann
 | `sensitive-not-delegated` | No service may act for this user towards another |
 | `no-preauth` | Kerberos asks for no proof first, so anyone can try passwords offline. Leave it off |
 | `trusted-for-delegation` | The service may act for its users towards **every** service. Prefer the narrower forms |
-| `trusted-to-auth-for-delegation` | The service may ask for tickets to itself in a user's name |
+| `trusted-to-auth-for-delegation` | A ticket that the service made for itself in a user's name can be used towards the services that it [may go to](sign-in.md#let-a-service-act-for-its-users) |
 | `no-auth-data` | Its tickets carry no group list |
 
 All start off.
@@ -106,10 +106,14 @@ The server sets the permissions of administrators and of the groups that give po
 template, `CN=AdminSDHolder,CN=System`, every hour. So a job handed over on a folder never reaches an
 administrator who is in it, and a permission set on such an account does not last.
 
+Somebody who leaves those groups keeps the template. Open the account's Access page in the console and
+press **Inherit again**, so that it follows its folder like everybody else's.
+
 ## The recycle bin
 
 It starts off, as in Active Directory, and cannot be turned off again. With it, a deleted object can be
-brought back with its attributes and its groups. Without it, only its name and SID are kept.
+brought back with its attributes and its groups. Without it, it comes back as little more than its name
+and SID: no groups, no password, and disabled.
 
 ```sh
 bloodwood feature enable recycle-bin
@@ -132,7 +136,8 @@ what was in it.
 | `'x' matches 2 accounts` | Use the distinguished name |
 | An account cannot sign in | `bloodwood user show NAME` says if it is disabled, locked or expired |
 
-**Limits:** no home folders or profile paths are made on file servers. Logon hours and allowed
-workstations can be stored, and `user show` does not print them.
+**Limits:** no home folders or profile paths are made on file servers. Logon hours count, and
+have to be set with Microsoft's tools or an LDAP program. Allowed workstations (`userWorkstations`) are
+stored and **not enforced**.
 
 **Roadmap:** [administration](../roadmap/administration.md), [directory](../roadmap/directory.md).

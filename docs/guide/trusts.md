@@ -39,8 +39,22 @@ Say `corp.example.test` and `wattle.example.test` should trust each other.
 | `--sid` | none, required | The partner's SID |
 | `--direction` | `two-way` | `incoming`: people from **here** may use services **there**. `outgoing`: people from there may use services here. The other side takes the opposite |
 
-Give them access by putting them in a **domain local** group. Global and universal groups refuse people
-from outside.
+The password needs at least 14 characters.
+
+Give them access by putting them in a **domain local** group, by their SID. The other side finds it with
+`bloodwood search '(sAMAccountName=ann)' objectSid`. Then, signed in as an administrator:
+
+```sh skip
+ldapmodify -H ldaps://dc1.wattle.example.test:10636 -D administrator@wattle.example.test -W <<LDIF
+dn: CN=Project files,OU=Groups,DC=wattle,DC=example,DC=test
+changetype: modify
+add: member
+member: <SID=S-1-5-21-1111111111-2222222222-3333333333-1103>
+LDIF
+```
+
+`bloodwood group add-member` cannot name them yet. Use domain local groups only. A global or universal
+group refuses somebody who is new here, but not somebody who is in another group here already.
 
 ## Change the password, or end it
 
@@ -49,7 +63,8 @@ echo 'New-Handshake-Words-2' | bloodwood trust password wattle.example.test
 bloodwood trust delete wattle.example.test
 ```
 
-Do both on both sides. While only one side has the new password, the old one still works.
+Do both on both sides, one right after the other. Between the two, people of the side that changed first
+cannot get to the other.
 
 ## What a partner can and cannot do
 

@@ -3,10 +3,11 @@
 A **member** is a machine with an account in the domain. It lets domain users sign in to it. A
 **client** only talks to the directory.
 
-Members look for the standard ports, and for the domain in DNS. On a lab network, set the ports to the
-standard ones ([list](setup.md#every-setting)) and give machines this server as their DNS server.
+Members look for the standard ports, and for the domain in DNS. Create the server
+[for other machines](setup.md#a-server-for-other-machines), and give those machines its address as their
+DNS server.
 
-**Who may join a machine:** Domain Admins and Administrators, and whoever got the job "Create, delete
+**Who may join a machine:** Domain Admins, Administrators and Account Operators, and whoever got the job "Create, delete
 and manage computers" for the unit. Ordinary users may not, unless `machine-quota` is raised.
 
 ## Linux with SSSD
@@ -69,15 +70,15 @@ bloodwood search '(objectClass=group)' cn | tail -1
 **Changes with a condition.** A program that reads, thinks and writes can send the assertion control
 (RFC 4528), so that nothing is changed if the object is different by then. With OpenLDAP:
 `ldapmodify -e '!assert=(description=old text)'`. It works for changes, renames and deletions. When the
-condition is false the answer is `assertionFailed` (122). On a search or an addition the control is
-refused if it is marked critical. A condition on something that the caller may not read is never true.
+condition is false the answer is `assertionFailed` (122). On a search or an addition the request is
+refused. A condition on something that the caller may not read is never true.
 
 ## Follow what changes
 
 | Way | Good for |
 |---|---|
 | **DirSync** (`1.2.840.113556.1.4.841`) | A program that copies accounts elsewhere. Each answer has a cookie, and the next search with it returns only what changed since |
-| **Change notification** (`1.2.840.113556.1.4.528`) | A program that waits: the search stays open and reports each change. At most five on a connection |
+| **Change notification** (`1.2.840.113556.1.4.528`) | A program that waits: the search stays open and reports each change. It takes the filter `(objectClass=*)` only |
 | `uSNChanged` | Simple programs: search for a higher number than last time. The numbers belong to one server |
 
 DirSync over the whole domain needs the right "Replicating Directory Changes", which administrators
@@ -85,8 +86,8 @@ have. With the flag "object security" any account can use it, and sees what it m
 
 ## Microsoft's PowerShell module
 
-Active Directory Web Services are on by default, on port 19389. The module only looks at 9389, so set
-`web_port = 9389`. Every message is encrypted, with Kerberos. Microsoft's WCF libraries work with it.
+Active Directory Web Services are on by default, on port 19389. The module only looks at 9389,
+which is where a server with the standard ports has them. Every message is encrypted, with Kerberos. Microsoft's WCF libraries work with it.
 The module itself (`Get-ADUser` and the rest) has **not been run** against it yet. `web_services = false`
 turns them off.
 

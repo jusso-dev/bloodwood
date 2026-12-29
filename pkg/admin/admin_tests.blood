@@ -1257,19 +1257,46 @@ test "an inherited entry is traced to the folder that it was set on" {
     assert said(.User, list, names) == ["Reset the password | This object | top"]
 }
 
+test "a user that is cut off does not list what only counts for folders" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        hand_over(mut d, mut core, "Service desk", "Change who is in groups")
+        does(mut d, mut core, .OpenDn("CN=Ann Lee,OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        let before = d.console.access.grants.len()
+        does(mut d, mut core, .Inheritance)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert d.console.access.cut_off && grants_of(d, "Service desk").is_empty()
+        assert d.console.access.grants.len() <= before && d.console.access.inside > 0
+    }
+}
+
 test "a refusal from above that would win once cut off is pointed out" {
     let desk = sec.builtin(551)
     let deny = entry_for(sec.DENY, sec.CONTAINER_INHERIT, sec.WRITE_PROPERTY, .None, .None, desk)
     let allow = entry_for(sec.ALLOW, 0, sec.WRITE_PROPERTY, .None, .None, desk)
     let t = sec.Token { sids: [desk.clone()] }
-    let list: Vec<Holder> = [holder("OU=a", CLASS_OU, [allow.clone()]), holder("DC=top", CLASS_OU, [deny])]
+    let list: Vec<Holder> = [holder("OU=a", CLASS_OU, [allow.clone()]), holder("DC=top", CLASS_OU, [deny.clone()])]
     settle(mut list)
     assert sec.allowed(list[0].descriptor, t, .None, sec.WRITE_PROPERTY, [])
-    assert refusal_would_win(list[0])
+    assert refusal_would_win(list[0], true, Names.new())
     assert !sec.allowed(outcome_of(cut_off_list(list[0]), list), t, .None, sec.WRITE_PROPERTY, [])
     let calm: Vec<Holder> = [holder("OU=a", CLASS_OU, [allow]), holder("DC=top", CLASS_OU, [])]
     settle(mut calm)
-    assert !refusal_would_win(calm[0])
+    assert !refusal_would_win(calm[0], true, Names.new())
+    // Both from above, and the nearer one allows.
+    let far: Vec<Holder> = [holder("OU=a", CLASS_OU, []), holder("OU=near", CLASS_OU, [entry_for(sec.ALLOW, sec.CONTAINER_INHERIT, sec.WRITE_PROPERTY, .None, .None, desk)]), holder("DC=top", CLASS_OU, [deny])]
+    settle(mut far)
+    assert refusal_would_win(far[0], true, Names.new())
+    // A refusal about something else takes nothing away.
+    let other: Vec<Holder> = [holder("OU=a", CLASS_OU, [entry_for(sec.ALLOW_OBJECT, 0, sec.WRITE_PROPERTY, .Some(ATTR_TITLE), .None, desk)]),
+        holder("DC=top", CLASS_OU, [entry_for(sec.DENY_OBJECT, sec.CONTAINER_INHERIT, sec.WRITE_PROPERTY, .Some(ATTR_MEMBER), .None, desk)])]
+    settle(mut other)
+    assert !refusal_would_win(other[0], true, Names.new())
 }
 
 test "what cannot be known is not answered" {

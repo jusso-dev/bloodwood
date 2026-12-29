@@ -173,7 +173,13 @@ pub fn Console.names_came(mut c: Console, d: Done) {
     c.access.cut_off = h.descriptor.control & sec.DACL_PROTECTED != 0
     c.access.grants = describe(c.open.kind, c.access.holders, c.access.names, c.access.defaults)
     c.access.odd = 0
-    if h.descriptor.dacl is .Some(l) { for a in l { if !is_plain(a) { c.access.odd += 1 } } }
+    c.access.inside = 0
+    if h.descriptor.dacl is .Some(l) {
+        for a in l {
+            if !is_plain(a) { c.access.odd += 1 }
+            else if !c.open.kind.holds_objects() && a.flags & (sec.INHERIT_ONLY | sec.INHERITED) == sec.INHERIT_ONLY { c.access.inside += 1 }
+        }
+    }
     c.access.loaded = true
 }
 
@@ -212,7 +218,7 @@ priv fn Console.locks_out(c: Console, next: sec.Descriptor) -> bool {
 
 pub const LOCKS_OUT: str = "YOU LOSE THE RIGHT to change permissions here, so you could not undo this."
 
-pub const REFUSAL_WINS: str = "SOMETHING FORBIDDEN ABOVE is allowed here. Cut off, the refusal wins, and those people lose it."
+pub const REFUSAL_WINS: str = "SOMETHING FORBIDDEN further up is allowed nearer by. Once this is cut off the refusal wins, for whoever both are about."
 
 pub fn Console.may_change_access(c: Console) -> bool {
     if !c.access.loaded || !c.access.problem.is_empty() || c.access.holders.is_empty() { return false }
@@ -295,7 +301,7 @@ pub fn Console.switch_inheritance(mut c: Console) {
     } else {
         ["Later changes to the folders above will no longer reach it, or anything inside it.", "What it has from them now is kept, as its own."]
     }
-    if !c.access.cut_off && refusal_would_win(h) { lines.push(REFUSAL_WINS.clone()) }
+    if !c.access.cut_off && refusal_would_win(h, c.open.kind.holds_objects(), c.access.names) { lines.push(REFUSAL_WINS.clone()) }
     if c.locks_out(next) { lines.push(LOCKS_OUT.clone()) }
     let title: str = if c.access.cut_off { "Let $name inherit again?" } else { "Stop $name from inheriting?" }
     let steps: Vec<Step> = []

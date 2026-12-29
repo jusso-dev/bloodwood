@@ -52,7 +52,8 @@ first server within `replicate_seconds` (15).
 | Everything else in the directory | Every `replicate_seconds` |
 | Group Policy files (SYSVOL) | From the PDC emulator to the others, at the same pace |
 
-When two people change the same attribute on two servers, the later change wins everywhere. Two objects
+When two people change the same attribute on two servers before those have spoken, one value wins
+everywhere: the one that was changed more times, and if that is equal, the later one. Two objects
 with one name are both kept, and one gets `CNF:` in its name. An object whose folder was deleted
 meanwhile goes to `CN=LostAndFound`.
 
@@ -84,7 +85,8 @@ two servers never act in one role.
 2. Remove it from the directory, so that nobody waits for it:
    `ldapdelete -r "CN=DC2,CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,DC=corp,DC=example,DC=test"`,
    signed in as an administrator.
-3. **Never start it again.** It may still think that it holds the roles. Join a fresh one instead.
+3. Switch its account off, because it may still read every secret: `bloodwood user disable 'DC2$'`.
+4. **Never start it again.** It may still think that it holds the roles. Join a fresh one instead.
 
 A server that holds roles and starts while it cannot reach any other does not act in them until it has
 heard from one, because they may have been seized meanwhile. `roles take … --seize` tells it to go ahead.
@@ -97,7 +99,7 @@ heard from one, because they may have been seized meanwhile. `roles take … --s
 | `join` refuses the name | `--server` needs the full name, as in the certificate |
 | `repl` does not say `in step` | It gives the reason. Both have to reach each other's LDAPS port |
 | The others connect to the wrong address | Set `replication_address`, if something forwards the port |
-| The clocks differ | Set them right. The later change wins by the clock |
+| The clocks differ | Set them right. Kerberos refuses clients that are off, and the later of two changes wins by the clock |
 
 **Limits:** all servers belong to one domain. There are no read-only ones, no child domains, no
 schedules, and sites do not change who pulls from whom: every server pulls from every other.

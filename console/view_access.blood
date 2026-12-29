@@ -85,6 +85,7 @@ pub fn access_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         let parts = wrap_words(mut v, "$text of a kind that this console cannot put in words, such as a conditional one. Changes made here leave them as they are.", INNER, 12.0, 4)
         v.col("odd", ui.Box { gap: 2.0 }) { mut v => for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "o", parts[i], l.warn, 12.0) } } }
     }
+    if a.inside > 0 { say(mut v, "inside", "${a.inside} more only count for objects inside this one.", l.muted, 12.0) }
     let from = sources(a)
     for s in 0u64..from.len() {
         let whole_domain = admin.same_dn(from[s], c.domain_dn)

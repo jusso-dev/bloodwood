@@ -23,13 +23,13 @@ bloodwood policy set min-length=16 max-age=none
 | `history` | 24 | How many old passwords cannot be used again |
 | `max-age` | 365 days | After this the password has to be changed. `none` for never |
 | `min-age` | 1 day | How long a user waits before changing it again |
-| `lockout-threshold` | 10 | Wrong passwords that lock an account. `0` for never |
+| `lockout-threshold` | 10 | Wrong passwords that lock an account. `0` for never. The built-in Administrator is never locked, so that a lab cannot lose its only way in: give it a long password |
 | `lockout-window` | 15 minutes | Wrong passwords further apart than this are not counted together |
 | `lockout-duration` | 15 minutes | How long the lock lasts. `none`: until an administrator unlocks the account |
 | `machine-quota` | 0 | Computers that an ordinary user may add. Not a password rule, but it is kept in the same place |
 
 A user who changes their own password has to follow every rule. When an administrator **resets** it,
-only length and complexity count. Computers follow the length only.
+only length and complexity count. Computers follow length and history.
 
 A new policy does not look at old passwords. It counts from the next change, except for the ages and
 the lockout, which count at once.
@@ -61,7 +61,8 @@ It says `domain` when no fine-grained policy reaches the account.
 `pso add` takes the domain settings above as options, without `machine-quota`, and these defaults:
 `precedence` 10, `min-length` 14, `history` 24, `complexity` on, `max-age` none, `min-age` 1 day, and
 lockout after 10 for 15 minutes. `pso unapply NAME WHO` and `pso delete NAME` take it back. To change
-one that exists, use `bloodwood set` with the attribute, or the console's Attributes page.
+one that exists, delete it and add it again. Do not type an age into the attribute by hand: it is a
+negative count of 100-nanosecond units, and a plain `90` there means "never".
 
 ## Which policy applies, and why
 

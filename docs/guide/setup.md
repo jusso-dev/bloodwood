@@ -41,6 +41,19 @@ echo 'Red-Gum-Sap-2027' | bloodwood init --domain corp.example.test
 The password is the one of `Administrator`. It needs 14 characters of three kinds. If anything fails,
 `init` leaves nothing behind.
 
+### A server for other machines
+
+The defaults suit one machine that talks to itself. Other machines look for the standard ports, which are
+exactly 10000 lower. So give the offset and the machine's own address when you create the forest, because
+the server writes both into its [DNS](dns.md) then:
+
+```sh
+echo 'Red-Gum-Sap-2027' | bloodwood init --domain corp.example.test --address 10.1.0.10 --port-offset -10000 --home standard
+```
+
+Ports below 1024 need permission from the system: `sudo`, or on Linux
+`setcap cap_net_bind_service=+ep build/bloodwood`.
+
 ## Run it
 
 ```sh background
@@ -58,15 +71,16 @@ bloodwood policy show
 
 ## Who may do what
 
-Whoever can read the home folder owns the domain: the key that opens the stored secrets is in it. The
-folder can only be read by the user who made it, and the admin commands only work for that user. Over
+Whoever can read the home folder owns the domain: the key that opens the stored secrets is in it. A
+folder that `init` makes can only be read by the user who ran it. One that was there already keeps its
+permissions, so check them. The admin commands only work for the user that runs the server. Over
 the network the server checks a client's sign-in and its [permissions](permissions.md).
 
 ## Every setting
 
 Settings are in `bloodwood.conf` in the home folder, one `name = value` to a line. The server reads them
 when it starts, so restart it after a change. It refuses to start on a name or value that it does not
-know, and says which line.
+know, and says which. A changed port or address also has to be corrected in [DNS](dns.md).
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -92,8 +106,7 @@ know, and says which line.
 | `allow_netlogon` | `false` | Netlogon secure channels, which Windows and Samba members need. Keeps an MD4 hash of each computer's password |
 | `netlogon_kerberos` | `false` | The same channel set up with Kerberos, with no hash. Tested with Samba 4.22 only |
 
-Clients expect the standard ports: 53, 88, 135, 389, 445, 464, 636, 3268, 3269 and 9389. Ports below
-1024 need permission from the system, such as `sudo` or `setcap cap_net_bind_service` on Linux.
+Clients expect the standard ports: 53, 88, 135, 389, 445, 464, 636, 3268, 3269 and 9389.
 
 ## What is in the home folder
 

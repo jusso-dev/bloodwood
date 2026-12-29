@@ -7,8 +7,8 @@ from the SYSVOL share.
 Bloodwood keeps the policies, their links and their files, and protects them. It does not edit what is
 **in** a policy: use Microsoft's Group Policy Management console from a member, or `samba-tool gpo`.
 
-**Who may:** Domain Admins and Administrators. Members of Group Policy Creator Owners can make policies
-and edit their own. The job "Link Group Policy" on the [Access page](permissions.md) lets somebody
+**Who may:** Domain Admins and Administrators. The group Group Policy Creator
+Owners has no power here yet. The job "Link Group Policy" on the [Access page](permissions.md) lets somebody
 choose the links of one unit.
 
 ## Create, link, unlink
@@ -72,13 +72,13 @@ and copied to the rest. See [Several servers](servers.md).
 
 | What happens | Look at |
 |---|---|
-| A policy does not arrive | `gpresult /r` on Windows, or `samba-gpupdate --rsop`. Then `bloodwood gpo links`: is it linked, and is a unit blocking it? |
+| A policy does not arrive | `gpresult /r` on Windows, or `samba-gpupdate --rsop`. Then `bloodwood gpo links`: is it linked? Which units block is in `bloodwood search '(gPOptions=1)' gPOptions` |
 | It arrives on some machines only | Which unit is each machine's account in? `bloodwood computer list`, then the console |
 | A policy is there and has no effect | A later one sets the same thing |
 | `There is no such policy` | `gpo link` takes the ID with its braces, in quotes, and not the name |
 | A file cannot be changed on the second server | It is changed on the PDC emulator only |
 
-**Limits:** the links of a site can be set with `gpo link`, and are not listed by `gpo links`. WMI
+**Limits:** the links of a site can be set with `gpo link`, and are not listed by `gpo links`. It shows blocking only for units that have a link themselves. WMI
 filters are not evaluated by the server. The console does not show or edit links yet.
 
 **Tested with** `samba-tool gpo`, `samba-gpupdate`, and Windows Server 2025

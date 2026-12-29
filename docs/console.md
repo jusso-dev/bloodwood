@@ -92,7 +92,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | New user | Right-click a folder, **New**, **User** | **New user** or ⌘N. It goes in the folder on screen | One form, not three steps. The domain's password rules stand under the boxes. No copying of a user |
 | Name, telephone, office, e-mail | **General** tab | **General** page | Mobile is here too, not on a Telephones tab |
 | Address, job title, manager | **Address** and **Organization** tabs | **Organisation** page | Direct reports are on the Attributes page |
-| Sign-in name, expiry, options | **Account** tab | **Account** page | No logon hours or "Log On To": the first is honoured by the server, and is set as an attribute. A date is typed, like `2027-03-31` |
+| Sign-in name, expiry, options | **Account** tab | **Account** page | No logon hours or "Log On To". The server follows logon hours that another program set. A date is typed, like `2027-03-31` |
 | Reset a password | Right-click, **Reset Password** | **Reset password** | It can unlock at the same time |
 | Unlock | **Account** tab, tick **Unlock account** | **Unlock**, on the object or above the list | The list shows who is locked out |
 | Enable, disable | Right-click | **Enable**, **Disable** | |
@@ -105,13 +105,13 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | New group | **New**, **Group** | **New group** or ⌘G | |
 | Members | **Members** tab | **Members** page | It also shows who is in through another group, at every depth |
 | Member of | **Member Of** tab | **Member of** page | The same. The primary group cannot be changed here |
-| Add several to a group | Select, right-click, **Add to a group** | Tick rows, **Add to groups** | |
+| Add several to a group | Select, right-click, **Add to a group** | Tick rows, **Add to group** | |
 | Turn a group into another kind | **General** tab | Attributes page, `groupType` | No buttons for scope and type once it exists |
 | New computer | **New**, **Computer** | Not here: `bloodwood computer add` or [joining](guide/clients.md) makes it | Contacts, printers and shared folders cannot be made here either |
 | New unit | **New**, **Organizational Unit** | **New OU** or ⇧⌘N | No tick against accidental deletion. The console counts what is inside and asks |
 | Move | Drag, or right-click, **Move** | **Move** | No drag and drop |
 | Rename, delete | F2, Delete | F2, ⌘⌫, or the buttons | Before a folder is deleted you see how much is in it |
-| Restore something deleted | Not there (Administrative Center) | **Recycle bin**, at the foot of the tree | Needs the [recycle bin](guide/accounts.md#the-recycle-bin) to be on |
+| Restore something deleted | Not there (Administrative Center) | **Recycle bin**, at the foot of the tree | Turn the [recycle bin](guide/accounts.md#the-recycle-bin) on first. Without it an object comes back without its groups and password |
 
 **Rights and everything else**
 
@@ -122,7 +122,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Effective access | **Advanced**, **Effective Access** | **Check someone…** | |
 | Any attribute | **Attribute Editor** tab | Attributes page, **Edit** beside it. For one with no value, type its name in the filter | Binary ones are shown and not edited |
 | Another domain controller | **Change Domain Controller** | Sign out, and sign in to that server | |
-| Raise the functional level, move roles | Right-click the domain | Not here: `bloodwood policy`, [`bloodwood roles`](guide/servers.md) | |
+| Move roles | Right-click the domain, **Operations Masters** | Not here: [`bloodwood roles`](guide/servers.md) | The functional level is fixed at 2016 |
 | Group Policy links | Group Policy Management | Not here yet: [`bloodwood gpo`](guide/group-policy.md) | |
 | Password policies | Administrative Center | Not here yet: [`bloodwood policy` and `pso`](guide/passwords.md) | |
 

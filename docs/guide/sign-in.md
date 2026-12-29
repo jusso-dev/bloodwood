@@ -3,7 +3,7 @@
 People and machines sign in with Kerberos and get a ticket. With the ticket they reach every service in
 the domain without typing the password again. NTLM does not exist here.
 
-**Who may:** everybody with an account that is enabled, not locked and not expired. The settings on this
+**Who may:** everybody with an account that is enabled, not locked, not expired and within its logon hours. The settings on this
 page are lines in `bloodwood.conf` and need a restart, so only whoever runs the server can change them.
 
 ## What a client needs
@@ -96,7 +96,7 @@ The flag `sensitive-not-delegated` on a user, or membership of Protected Users, 
 |---|---|
 | `Client not found in Kerberos database` | No such account, or the wrong realm |
 | `Preauthentication failed` | Wrong password |
-| `Client's credentials have been revoked` | The account is disabled, locked or expired |
+| `Client's credentials have been revoked` | The account is disabled, locked or expired, or it is outside of its logon hours |
 | `Password has expired` | It has to be changed. `kinit` asks for a new one |
 | `Clock skew too great` | The clocks differ by more than `clock_skew_minutes` |
 | `KDC policy rejects request` | Armor is required and the client sent none, or a certificate is |

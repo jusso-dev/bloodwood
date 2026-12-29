@@ -4,7 +4,8 @@ Clients find the domain through DNS. Bloodwood answers for its own zones, keeps 
 and writes the records that clients look for by itself.
 
 **Who may:** the commands act as the administrator. Machines that have joined may update their own
-records, with a signed update. Unsigned updates are refused.
+records, with a signed update. So may any account that has signed in, for a name that nobody has yet.
+Unsigned updates are refused.
 
 ## Zones and records
 
@@ -21,8 +22,11 @@ bloodwood dns remove lab.example.test printer A 10.1.0.30
 ```
 
 `@` is the zone itself. Types are A, AAAA, CNAME, NS, PTR, TXT, MX (`PREFERENCE HOST`) and SRV
-(`PRIORITY WEIGHT PORT TARGET`). Every record lives an hour in caches. The names that start with `_` are
-the server's own: it writes them again when it starts.
+(`PRIORITY WEIGHT PORT TARGET`). A record made here may stay an hour in caches.
+
+The server writes its own records, such as its address and the names that start with `_`, **once**: when
+it is created or joins. After a change of `addresses` or of a port in the settings, correct them here
+with `dns remove` and `dns add`.
 
 Ask it:
 
@@ -63,10 +67,10 @@ An address in no subnet counts as being in the server's own site. A site can als
 
 | What happens | Do this |
 |---|---|
-| A client cannot find the domain | Its DNS server has to be this one, on port 53: set `dns_port = 53` |
-| It finds the name and cannot connect | DNS gives out what `addresses` in the settings says. On a network it cannot be `127.0.0.1` |
+| A client cannot find the domain | Its DNS server has to be this one, on port 53. See [a server for other machines](setup.md#a-server-for-other-machines) |
+| It finds the name and cannot connect | `bloodwood dns list` shows which address and ports it was told. They are the ones from when the server was created |
 | `There is no zone called 'x'` | `bloodwood dns zones` lists them |
-| `That zone has records of its own, so it is not a forwarder` | Delete such a zone with `bloodwood delete` and its name |
+| `That zone has records of its own, so it is not a forwarder` | Take out its records with `dns remove`. A whole zone can only be deleted with another LDAP program, such as `ldapdelete -r` with its distinguished name |
 
 **Limits:** no zone transfers, no DNSSEC, no stub zones, no ageing of old records. Microsoft's DNS
 console does not work with it, because the protocol it uses is not there.

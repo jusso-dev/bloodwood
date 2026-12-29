@@ -160,6 +160,8 @@ pub struct Access {
     pub cut_off: bool = false
     /// How many entries are of a kind that cannot be put in words, such as conditional ones.
     pub odd: u64 = 0
+    /// How many of its own entries only count for objects inside it, on something that is no folder.
+    pub inside: u64 = 0
     /// Entries that every new object of its class gets.
     pub defaults: Vec<sec.Ace> = []
     pub show_standard: bool = false
@@ -275,7 +277,7 @@ priv fn applies_to(a: sec.Ace, folder: bool, names: Names) -> str {
     if !folder {
         // A computer can hold objects as well, such as the keys of its disks.
         if a.flags & sec.INHERITED != 0 || !goes_down { return "This object" }
-        return if a.flags & sec.INHERIT_ONLY != 0 { "Only what is inside this object" } else { "This object and what is inside it" }
+        return "This object and what is inside it"
     }
     if !goes_down { return "This folder only" }
     let far: str = if a.flags & sec.NO_PROPAGATE != 0 { "directly in this folder" } else { "in this folder and below" }
@@ -417,10 +419,10 @@ pub fn describe(kind: Kind, holders: Vec<Holder>, names: Names, defaults: Vec<se
     let from: Vec<str> = []
     let passed = passed_down(holders)
     for a in list { from.push(if a.flags & sec.INHERITED != 0 { source_of(a, holders, passed) } else { "" }) }
-    // What says nothing about this object: handed down to it for things that it does not hold.
-    // The kinds that cannot be put in words are counted apart (`Access.odd`).
+    // What says nothing about this object: meant for things inside it, such as a computer's disk keys.
+    // Those and the kinds that cannot be put in words are counted apart (`Access.inside`, `Access.odd`).
     for i in 0u64..list.len() {
-        if !is_plain(list[i]) || (!folder && list[i].flags & sec.INHERIT_ONLY != 0 && list[i].flags & sec.INHERITED != 0) { let _ = used.insert(i) }
+        if !is_plain(list[i]) || (!folder && list[i].flags & sec.INHERIT_ONLY != 0) { let _ = used.insert(i) }
     }
     let all_jobs = jobs_for(kind)
     all_jobs.sort_by({ a, b => if a.entries.len() > b.entries.len() { .Less } else if a.entries.len() < b.entries.len() { .Greater } else { .Equal } })
@@ -555,17 +557,28 @@ pub fn outcome_of(next: sec.Descriptor, holders: Vec<Holder>) -> sec.Descriptor 
     sec.with_inheritance(base, up, guid(holders[0].class), holders[0].descriptor.owner ?? sec.system(), holders[0].descriptor.group ?? sec.system())
 }
 
-/// Whether something is refused from above and allowed here. Here wins, until the refusal becomes
-/// one of the object's own entries.
-pub fn refusal_would_win(h: Holder) -> bool {
+/// Whether cutting an object off could take something away. The first entry that fits decides, and
+/// what is set nearer comes first, so an allowance can stand before a refusal from further up. As the
+/// object's own entries, all refusals come before all allowances.
+pub fn refusal_would_win(h: Holder, folder: bool, names: Names) -> bool {
     let .Some(list) = h.descriptor.dacl else { return false }
-    for d in list {
-        if !is_deny(d) || d.flags & sec.INHERITED == 0 { continue }
-        for a in list {
-            if a.flags & sec.INHERITED == 0 && is_plain(a) && !is_deny(a) && sec.map_generic(a.mask) & sec.map_generic(d.mask) != 0 { return true }
+    for j in 0u64..list.len() {
+        let d = list[j]
+        if !is_deny(d) || (!folder && d.flags & sec.INHERIT_ONLY != 0) { continue }
+        for i in 0u64..j {
+            let a = list[i]
+            if !is_plain(a) || is_deny(a) || (!folder && a.flags & sec.INHERIT_ONLY != 0) { continue }
+            if sec.map_generic(a.mask) & sec.map_generic(d.mask) != 0 && meet(a.object, d.object, names) && meet(a.inherits, d.inherits, names) { return true }
         }
     }
     false
+}
+
+/// Whether two entries can be about the same thing. A set of attributes may hold any one of them.
+priv fn meet(a: Option<sec.Guid>, b: Option<sec.Guid>, names: Names) -> bool {
+    let .Some(x) = a else { return true }
+    let .Some(y) = b else { return true }
+    x == y || names.guid_label(x).means == .PropertySet || names.guid_label(y).means == .PropertySet
 }
 
 // What one person can do.

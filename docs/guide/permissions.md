@@ -6,7 +6,8 @@ in [the console](../console.md), on the **Access** page of any object.
 
 **Who may:** to see the list, an account needs the right to read permissions, which everybody who has
 signed in has by default. To change it, the right to change permissions: Domain Admins, Administrators,
-the owner of the object, and whoever got "Full control". The server checks each time. The console only
+Account Operators for users, groups and computers, the owner of the object, and whoever got "Full
+control". The server checks each time. The console only
 hides buttons that would be refused.
 
 ## Worked example: let the service desk reset passwords in one unit
@@ -17,7 +18,8 @@ reset forgotten passwords there, and nowhere else.
 ![Handing jobs over: the service desk is given password resets and unlocking for the folder People](../assets/console/give-access.png)
 
 1. Sign in to the console as an administrator.
-2. Select **People** in the tree, then press **Folder properties** above the list.
+2. Select **People** in the tree, then press **Folder properties** above the list. If the window is too
+   narrow to show that button, widen it or close the open object.
 3. Open the **Access** page and press **Give access…**.
 4. Tick **Reset passwords**. Tick **Unlock accounts** too, since the two belong together.
 5. Type `service` under "Who gets it" and choose **Service desk**. Choose a group and not a person, so
@@ -41,7 +43,8 @@ outside of People the same question says No.
 Tom was signed in while being added to the group, they have to sign in again.
 
 **Take it back.** Open the Access page of People and press **Take away** beside the line. It asks first
-and says what goes. On Zara's page there is no such button, because the right is not set there.
+and says what goes. Whoever could **create** objects owns the ones they made, and the owner can still
+change the permissions of those. On Zara's page there is no such button, because the right is not set there.
 **Open it** leads to the folder where it is.
 
 ## The jobs
@@ -77,8 +80,9 @@ On a single user, group or computer the smaller jobs of its kind are offered, wi
 | "more entries are of a kind that this console cannot put in words" | Such as conditional ones. Changes made here leave them alone |
 | "Unknown account S-1-5-…" | Usually a deleted account. The line can be taken away |
 
-**Stop inheriting** cuts an object off from the folders above. What it had from them is copied, so that
-nothing changes at first. Later changes above no longer reach it. **Inherit again** joins it to them,
+**Stop inheriting** cuts an object off from the folders above. What it had from them is copied. One
+thing can change at once: if something was forbidden higher up and allowed nearer by, the refusal now
+wins. The console says so before you agree. Later changes above no longer reach it. **Inherit again** joins it to them,
 and keeps what is set on it.
 
 In **Check someone** a question mark means that your own account may not read what the answer hangs on.
