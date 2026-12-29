@@ -38,8 +38,15 @@ touch "$C/.interop-lab"
 sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 1/" "$C/bloodwood.conf"
 serve "$B"
 serve "$C"
-# In the container the second server is at 127.0.0.2, so that is what DNS should say.
-$bw dns add corp.example.test dc2 A 127.0.0.2 --home "$A" > /dev/null && $bw dns remove corp.example.test dc2 A 127.0.0.1 --home "$A" > /dev/null
+# In the container the second server is at 127.0.0.2, so that is what DNS should say. The second server
+# wrote its own address while it joined. Another record made in the same second on the first server would
+# be a tie, which either can win, so wait until that one has arrived and change it.
+dc2_is() { [ "$(dig @127.0.0.1 -p $((10053 + OA)) +short dc2.corp.example.test A)" = "$1" ]; }
+export OA; export -f dc2_is
+expect "the second server's address arrives" soon dc2_is 127.0.0.1
+$bw dns add corp.example.test dc2 A 127.0.0.2 --home "$A" > /dev/null
+expect "it can be changed" $bw dns remove corp.example.test dc2 A 127.0.0.1 --home "$A"
+expect "and is" dc2_is 127.0.0.2
 expect "the first server holds every role" holds "$A" DC1 5
 expect "both servers know it" soon holds "$B" DC1 5
 
