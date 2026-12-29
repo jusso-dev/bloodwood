@@ -104,9 +104,7 @@ pub fn Console.disconnected(mut c: Console, why: str) {
     if c.phase == .SignedOut || c.phase == .Lost { return }
     let working = c.phase != .Ready
     let lost: Option<str> = if c.has_job { c.job.current() } else { .None }
-    let all = c.job.steps.len()
-    let refused = c.job.refused.len()
-    let done = c.job.at - std.num.min(refused, c.job.at)
+    let (done, all) = c.job.changes(c.job.at)
     let failures = c.job.failures.clone()
     c.link = Link.new()
     c.proving = .None
@@ -131,7 +129,7 @@ pub fn Console.disconnected(mut c: Console, why: str) {
         c.lost_while = what.clone()
         let said = lost_while(what)
         if all > 1 && done > 0 { said.push(" Before that, $done of $all were done.") }
-        if refused > 0 { said.push(" ${std.text.join(failures, " ")}") }
+        if failures.len() > 0 { said.push(" ${std.text.join(failures, " ")}") }
         c.complain(said)
         // The question, if one was up, is about a change that must be looked at again.
         c.close_question()

@@ -334,7 +334,7 @@ pub fn Console.ask_restore(mut c: Console) {
     // The folders on the way to each.
     for r in wanted.clone() {
         let next = gone_above(names, r)
-        for _step in 0u64..64 {
+        for _step in 0u64..rows.len() + 1 {
             let .Some(i) = next else { break }
             next = gone_above(names, rows[i])
             if !have.insert(rows[i].dn.clone()) { continue }
@@ -370,7 +370,7 @@ pub fn Console.ask_restore(mut c: Console) {
 /// Whether a deleted object was inside another one, at any depth.
 priv fn was_inside(rows: Vec<Row>, names: Map<str, u64>, r: Row, dn: str) -> bool {
     let next = gone_above(names, r)
-    for _step in 0u64..64 {
+    for _step in 0u64..rows.len() + 1 {
         let .Some(i) = next else { return false }
         if rows[i].dn == dn { return true }
         next = gone_above(names, rows[i])
@@ -460,9 +460,9 @@ priv fn new_names(s: Sheet) -> Vec<dir.Mod> {
     if t.kind != .User { return out }
     for x in [("givenName", t.first.clone(), s.first.clone()), ("sn", t.last.clone(), s.last.clone()), ("sAMAccountName", t.account.clone(), s.account.clone()), ("userPrincipalName", t.upn.clone(), s.upn.clone())] {
         // A box that nobody touched changes nothing, whatever odd spaces are in it.
-        if x.2 == typed(x.1) { continue }
-        let next = tidy(x.2)
-        if next != x.1 { out.push(dir.Mod { kind: .Replace, attr: x.0.clone(), values: if next.is_empty() { [] } else { [dir.text_bytes(next)] } }) }
+        let again = s.sent.contains(x.0)
+        let next = if x.2 == typed(x.1) { x.1.clone() } else { tidy(x.2) }
+        if next != x.1 || again { out.push(dir.Mod { kind: .Replace, attr: x.0.clone(), values: if next.is_empty() { [] } else { [dir.text_bytes(next)] } }) }
     }
     out
 }
@@ -525,6 +525,7 @@ pub fn Console.submit(mut c: Console) {
                     let t = c.sheet.targets[0].clone()
                     let same = c.sheet.name == typed(rdn_value(t.dn)) || name == rdn_value(t.dn)
                     let mods = new_names(c.sheet)
+                    for m in mods { if !c.sheet.sent.contains(m.attr) { c.sheet.sent.push(m.attr.clone()) } }
                     // The names around it first: if one of them is taken, nothing has changed yet, and the form can be sent
                     // again. If the rename itself fails, sending them twice does no harm.
                     if !mods.is_empty() { steps.push(Step { what: "change the names of ${shown(t.name)}", op: .Modify { dn: t.dn.clone(), mods } }) }

@@ -116,7 +116,7 @@ pub fn Dit.sync(d: Dit, v: Viewer, base: str, filter: Filter, attrs: Vec<str>, v
         let always = ask.extended && fold(n).ends_with(ALWAYS)
         for p in d.pick_attrs([n.clone()]).list {
             if always { picks.always.insert(p.id) }
-            picks.list.push(Pick { id: p.id, label: p.label.clone(), range: .None })
+            picks.list.push(Pick { id: p.id, label: p.label.clone(), range: .None, change: p.change })
         }
     }
     // An asterisk next to other names counts for nothing.
@@ -227,7 +227,7 @@ priv fn Dit.changed_entry(d: Dit, mut v: Viewer, id: u64, node: Node, picks: Syn
             continue
         }
         let n = out.len()
-        d.show_attr(mut v, o, Pick { id: attr, label: label.clone(), range: .None }, view, mut out)?
+        d.show_attr(mut v, o, Pick { id: attr, label: label.clone(), range: .None, change: picks.list.any({ p => p.id == attr && p.change }) }, view, mut out)?
         // No values left is news too. Values that the caller may not read are not.
         if out.len() == n && o.find(attr).is_some() && o.values(attr).is_empty() { out.push((label, [])) }
     }

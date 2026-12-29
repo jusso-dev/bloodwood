@@ -571,6 +571,17 @@ test "a taken name keeps back only what needs it, and the bin is read to its end
     }
 }
 
+test "something very deep in what was deleted is found, and entries that point at each other end" {
+    let rows: Vec<Row> = []
+    for i in 0u64..90 {
+        rows.push(Row { dn: "OU=n$i\\0ADEL:$i,CN=Deleted Objects,$DOMAIN", name: "n$i", kind: .Ou, was_rdn: "n$i", was_in: if i == 0 { DOMAIN.clone() } else { "OU=n${i - 1}\\0ADEL:${i - 1},CN=Deleted Objects,$DOMAIN" } })
+    }
+    let place = old_place(rows, gone_names(rows), rows[89])
+    assert place.starts_with("OU=n88,OU=n87,") && place.ends_with(",OU=n1,OU=n0,$DOMAIN")
+    rows[0].was_in = rows[1].dn.clone()
+    assert old_place(rows, gone_names(rows), rows[1]).is_empty()
+}
+
 test "a new name replaces whole words, and leaves alone what it does not know" {
     assert renamed("Freya Jensen", ("Freya", "Jensen"), ("Freya", "Lindqvist")) == "Freya Lindqvist"
     assert renamed("Lee, Ann (Sales)", ("Ann", "Lee"), ("Ann", "Berg")) == "Berg, Ann (Sales)"
@@ -596,6 +607,13 @@ test "a connection that goes during a long job tells what was done and what was 
         while d.console.job.at < 2 { step_once(mut d, mut core) }
         d.console.disconnected("The connection was closed.")
         if d.console.notice is .Some(n) { assert n.text.contains("1 of 4 were done") && n.text.contains("no longer exists") } else { assert false }
+        // Looking first is not doing.
+        let f = admin_desk(mut core)
+        let look = Step { what: "compare", op: .Compare { dn: DOMAIN.clone(), attr: "dc", value: dir.text_bytes("corp") } }
+        f.console.start("done", [look.clone(), look.clone(), step.clone()], .Reload, "")
+        while f.console.job.at < 2 { step_once(mut f, mut core) }
+        f.console.disconnected("The connection was closed.")
+        if f.console.notice is .Some(n) { assert !n.text.contains("were done") && n.text.contains("may or may not") } else { assert false }
         // Without a job there is nothing to say, and nothing old is left on show.
         let e = admin_desk(mut core)
         e.console.notice = .Some(Notice { text: "Created something", bad: true })
@@ -949,7 +967,7 @@ test "somebody with a new name gets it everywhere, in one go" {
         does(mut d, mut core, .Rename)
         does(mut d, mut core, .Type { which: .Last, text: "Lindqvist " })
         assert d.console.sheet.name == "Freya Lindqvist" && d.console.sheet.account == "freya.jensen" && d.console.typed_form()
-        does(mut d, mut core, .Type { which: .Account, text: "bob.tan" })
+        does(mut d, mut core, .Type { which: .Account, text: " bob.tan " })
         assert d.console.sheet.upn == "bob.tan@corp.example.test"
         // Somebody has that name, so nothing at all is changed, and the form can be sent again.
         does(mut d, mut core, .Submit)
@@ -967,6 +985,14 @@ test "somebody with a new name gets it everywhere, in one go" {
         does(mut d, mut core, .Type { which: .First, text: "Freyja" })
         does(mut d, mut core, .Submit)
         assert d.console.has_sheet && d.console.sheet.problem.contains("already there") && d.console.sheet.name == "Bob Tan"
+        // Second thoughts about the first name: what the first try has changed already is put back.
+        does(mut d, mut core, .Type { which: .First, text: "Freya" })
+        does(mut d, mut core, .Type { which: .Name, text: "Freya L" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert d.console.open.entry.name() == "Freya L" && d.console.open.entry.text("givenName") == "Freya"
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .First, text: "Freyja" })
         does(mut d, mut core, .Type { which: .Name, text: "Freyja Lindqvist" })
         does(mut d, mut core, .Submit)
         expect_quiet(d)

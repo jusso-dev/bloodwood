@@ -122,8 +122,8 @@ pub fn admin(mut c: Client, home: str, a: Args) -> bool needs { std.sys.Net, std
         "app" => {
             c.applications(p, verb, a)?
             // Easily forgotten, and the application only shows an error.
-            let conf = std.sys.Fs.read_text("$home/bloodwood.conf") ?? ""
-            if verb == "add" && !conf.lines().any({ l => l.trim().replace(" ", "").starts_with("openid=true") }) { say("Nobody can sign in with it yet: set passkeys = true and openid = true in $home/bloodwood.conf, and start the server again") }
+            let on = if (try read_settings(std.sys.Fs.read_text("$home/bloodwood.conf") ?? "")) is .Ok(s) { s.openid && s.passkeys } else { true }
+            if verb == "add" && !on { say("Nobody can sign in with it yet: set passkeys = true and openid = true in $home/bloodwood.conf, and start the server again") }
         }
         "server" => c.servers(p, home, verb, a)?
         "roles" => if verb == "take" { c.take_roles(a)? } else { c.roles(p.base, p.config)? }
@@ -679,7 +679,8 @@ priv fn gone_above(names: Map<str, u64>, r: Row) -> Option<u64> { names.get_clon
 priv fn old_name(rows: Vec<Row>, names: Map<str, u64>, r: Row) -> str {
     let out: str = ""
     let at = r.clone()
-    for _step in 0u64..64 {
+    // Never longer than all of them, should damaged entries point at each other.
+    for _step in 0u64..rows.len() + 1 {
         out.push("${at.dn[..at.dn.find("=") ?? 2]}=${dir.escape_rdn(at.text("msDS-LastKnownRDN"))},")
         let .Some(i) = gone_above(names, at) else { break }
         at = rows[i].clone()
@@ -722,7 +723,7 @@ priv fn Client.trash(mut c: Client, p: Place, verb: str, a: Args) needs { std.sy
                 for r in rows {
                     if gone_when(r).1 != by { continue }
                     let next = gone_above(names, r)
-                    for _step in 0u64..64 {
+                    for _step in 0u64..rows.len() + 1 {
                         let .Some(i) = next else { break }
                         if rows[i].dn == one.dn {
                             all.push(r.clone())

@@ -392,6 +392,46 @@ test "a DirSync cookie carries on at another server without a gap" {
     }
 }
 
+test "what one request deleted says so, on every server and whatever happens to it later" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = servers(2)?
+        let d: Dit = l[0].clone()
+        let sys = Viewer.system()
+        d.begin()
+        let folder = make(mut d, "OU=crew,DC=corp,DC=example,DC=test", "organizationalUnit", 0, "")?
+        let ann = make(mut d, "CN=ann,OU=crew,DC=corp,DC=example,DC=test", "user", 5001, "ann")?
+        let bob = make(mut d, "CN=bob,OU=crew,DC=corp,DC=example,DC=test", "user", 5002, "bob")?
+        d.modify(sys, bob, set_text(.Replace, "manager", d.dn(ann)), How {})?
+        let _ = d.commit()
+        d.begin()
+        d.delete(sys, bob, How {})?
+        let _ = d.commit()
+        d.now += 100
+        d.begin()
+        d.delete(sys, folder, How { tree_delete: true })?
+        let _ = d.commit()
+        l[0] = d
+        l[1].now += 500
+        pull(mut l, 1, 0)?
+        let marks: Vec<str> = []
+        for s in l {
+            for id in [folder, ann, bob] {
+                let .Some(o) = s.by_guid(if l[0].get(id) is .Some(x) { x.guid } else { sec.Guid { b: [0; 16] } }) else { assert false; return }
+                let .Some(x) = s.get(o) else { assert false; return }
+                let e = s.show(mut sys, x, s.pick_attrs(["isDeleted;x-change", "description;x-change"]), View {})?
+                assert e.attrs.len() == 1 && e.attrs[0].0 == "isDeleted;x-change"
+                marks.push(bytes_text(e.attrs[0].1[0]))
+            }
+        }
+        assert marks[0] == marks[1] && marks[0] != marks[2] && marks.slice(0, 3) == marks.slice(3, 6)
+        // A search for changes gives the same when it is asked for it.
+        let out = l[1].sync(sys, "DC=corp,DC=example,DC=test", .Present("objectClass"), ["isDeleted;x-change"], View {}, 1000, ask_from([]))?
+        let with_folder = out.entries.filter({ e => e.attrs.any({ a => a.0 == "isDeleted;x-change" && bytes_text(a.1[0]) == marks[0] }) })
+        // The container of deleted objects is marked as deleted itself.
+        assert out.entries.len() == 4 && with_folder.len() == 2
+    }
+}
+
 /// A forest with a second server that has joined it.
 priv fn joined() -> Vec<Dit> needs { std.sys.Random, std.sys.Fs } fails { Fault, Corrupt, std.sys.IoError, std.Malformed } {
     let first = forest()?

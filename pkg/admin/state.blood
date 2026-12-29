@@ -88,6 +88,8 @@ pub struct Sheet {
     pub account_typed: bool = false
     pub name_typed: bool = false
     pub upn_typed: bool = false
+    /// The names that an earlier try has sent. Nobody knows what they are now, so they are sent again.
+    pub sent: Vec<str> = []
     pub enabled: bool = true
     pub must_change: bool = true
     pub unlock: bool = false

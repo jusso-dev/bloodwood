@@ -45,6 +45,18 @@ pub struct Job {
     pub show: str = ""
 }
 
+/// How many of the first `n` steps have changed something, and how many are meant to. Comparisons change nothing.
+fn Job.changes(j: Job, n: u64) -> (u64, u64) {
+    let done: u64 = 0
+    let all: u64 = 0
+    for i in 0u64..j.steps.len() {
+        if j.steps[i].op is .Compare { .. } { continue }
+        all += 1
+        if i < n && !j.refused.contains(i) { done += 1 }
+    }
+    (done, all)
+}
+
 pub fn Job.current(j: Job) -> Option<str> {
     if j.at < j.steps.len() { .Some(j.steps[j.at].what.clone()) } else { .None }
 }

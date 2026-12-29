@@ -336,12 +336,12 @@ priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
             .Account => {
                 c.sheet.account = typed(text)
                 c.sheet.account_typed = true
-                if c.sheet.kind == .NewUser && !c.sheet.upn_typed { c.sheet.upn = "${c.sheet.account}@$suffix" }
+                if c.sheet.kind == .NewUser && !c.sheet.upn_typed { c.sheet.upn = "${tidy(c.sheet.account)}@$suffix" }
                 // The sign-in name goes along when it was made from the account name.
                 if c.sheet.kind == .Rename && !c.sheet.upn_typed && c.sheet.targets.len() > 0 {
                     let t = c.sheet.targets[0]
                     let was = "${t.account}@"
-                    if !t.account.is_empty() && folded(t.upn).starts_with(folded(was)) { c.sheet.upn = "${c.sheet.account}@${t.upn[was.len()..]}" }
+                    if !t.account.is_empty() && folded(t.upn).starts_with(folded(was)) { c.sheet.upn = "${tidy(c.sheet.account)}@${t.upn[was.len()..]}" }
                 }
             }
             .Upn => {

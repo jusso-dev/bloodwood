@@ -193,6 +193,12 @@ pub fn Core.files_arrived(mut c: Core, look: u64) needs { Store, std.sys.Random 
     let _ = try c.finish(done)
 }
 
+/// Whether there is any file here, or something that cannot be read and may be one.
+pub fn has_files() -> bool needs { Files } {
+    let items: Vec<Item> = []
+    !walk("", mut items) || items.any({ i => !i.is_dir })
+}
+
 /// What the SYSVOL files here look like, if they can all be read.
 pub fn files_look() -> Option<u64> needs { Files } { if mirror_list() is .Some(l) { .Some(look_of(l)) } else { .None } }
 

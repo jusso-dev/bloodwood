@@ -129,7 +129,8 @@ fn old_place(rows: Vec<Row>, names: Map<str, u64>, r: Row) -> str {
     let front: str = ""
     let was_in = r.was_in.clone()
     let next = gone_above(names, r)
-    for _step in 0u64..64 {
+    // Never longer than all of them, should damaged entries point at each other.
+    for _step in 0u64..rows.len() + 1 {
         let .Some(i) = next else { break }
         front.push("${rows[i].own_rdn()},")
         was_in = rows[i].was_in.clone()

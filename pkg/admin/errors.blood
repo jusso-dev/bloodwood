@@ -53,7 +53,7 @@ pub fn refusal(what: str, code: u32, text: str) -> str {
     if !words.is_empty() {
         out.push(" The server said: ")
         out.push(words)
-        if !words.ends_with(".") { out.push(".") }
+        if !(words.ends_with(".") || words.ends_with("!") || words.ends_with("?")) { out.push(".") }
     }
     out
 }

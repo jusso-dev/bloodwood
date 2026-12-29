@@ -353,13 +353,7 @@ priv fn Console.finish(mut c: Console) {
     c.has_job = false
     let failed = job.failures.len()
     // Comparisons change nothing, so they do not count as something done.
-    let worked: u64 = 0
-    let changes: u64 = 0
-    for i in 0u64..job.steps.len() {
-        if job.steps[i].op is .Compare { .. } { continue }
-        changes += 1
-        if !job.refused.contains(i) { worked += 1 }
-    }
+    let (worked, changes) = job.changes(job.steps.len())
     let message: str = if failed == 0 { job.done_text.clone() }
         else if changes == 1 { job.failures[0].clone() }
         else if worked == 0 { "Nothing was changed. ${job.failures[0]}" }
