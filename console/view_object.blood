@@ -1,7 +1,7 @@
 /// The pane for one object: its pages, its actions and the bar that saves.
 namespace console
 
-priv const INNER: f32 = 420.0 - 36.0
+priv const INNER: f32 = 450.0 - 36.0
 
 priv fn row_box() -> ui.Box { ui.Box { h: .Hug, gap: 8.0, align: .Center } }
 
@@ -46,18 +46,9 @@ priv fn field_row(mut v: ui.View<admin.Msg>, at: u64, f: admin.Field, l: Look) {
     }
 }
 
-/// A text box for one attribute. It is the box of [[input]] with the attribute in its message.
+/// A text box for one attribute. It is [[input]] with the attribute in its message.
 priv fn field_input(mut v: ui.View<admin.Msg>, label: str, value: str, hint: str, l: Look, attr: str) {
-    let boxed = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 7.0 })
-    v.stack("input", ui.Box { h: .Fixed { pt: 32.0 }, style: boxed }) { mut v =>
-        if value.is_empty() && !hint.is_empty() {
-            v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v => say(mut v, "h", hint, l.faint, 12.5) }
-        }
-        v.row("line", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(l.clear), color: .Some(l.text), border_w: 0.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0), caret_ink: .Some(l.accent) })
-            v.field("in", label, value, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }, { move s => admin.Msg.Field { attr: attr.clone(), text: s.clone() } })
-        }
-    }
+    input(mut v, "input", label, value, if hint.is_empty() { "Not set" } else { hint }, .Fill, l, { move s => admin.Msg.Field { attr: attr.clone(), text: s.clone() } })
 }
 
 priv fn fields_of(mut v: ui.View<admin.Msg>, o: admin.Inspector, page: admin.Page, l: Look) {
@@ -181,7 +172,8 @@ priv fn attributes_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     for n in 0u64..names.len() {
         let a = names[n].1
         let attr = o.entry.attrs[a].0.clone()
-        if std.text.lower(attr) == "distinguishedname" { continue }
+        // The name is above. The other is the console's own question about what may be written.
+        if std.text.lower(attr) == "distinguishedname" || std.text.lower(attr) == "allowedattributeseffective" { continue }
         v.col_ix(n + 100, ui.Box { gap: 1.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
             say(mut v, "attr", admin.shown(attr), l.muted, 11.0)
             let count = o.entry.attrs[a].1.len()
@@ -260,7 +252,7 @@ pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         return
     }
     actions(mut v, c, l)
-    v.row("pages", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+    v.row("pages", ui.Box { h: .Hug, gap: 1.0, pad: ui.Insets.xy(10.0, 10.0) }) { mut v =>
         let pages = admin.pages_for(o.kind)
         for i in 0u64..pages.len() {
             let p = pages[i]

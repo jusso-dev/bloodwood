@@ -24,7 +24,7 @@ pub fn Page.label(p: Page) -> str {
         .Organisation => "Organisation"
         .MemberOf => "Member of"
         .Members => "Members"
-        .Attributes => "All attributes"
+        .Attributes => "Attributes"
     }
 }
 

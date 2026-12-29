@@ -168,6 +168,8 @@ test "signing in shows the domain, the account and its folders" {
         assert folders.contains("Users")
         assert folders.contains("Domain Controllers")
         assert !folders.contains("System")
+        // Nothing from inside a hidden folder may show up elsewhere.
+        assert !folders.contains("AdminSDHolder")
         assert names(d).contains("Users")
         // No password is left in the console once it has been sent.
         assert d.console.secret_len(.SignIn) == 0
@@ -605,6 +607,21 @@ test "search finds people by name, account and e-mail" {
         later(mut d, mut core)
         assert names(d).is_empty()
     }
+}
+
+test "what is inside a system folder is hidden with it" {
+    let deep = Entry { dn: "CN=Machine,CN={31B2},CN=Policies,CN=System,$DOMAIN", attrs: [] }
+    assert deep.advanced()
+    assert !(Entry { dn: "CN=Ann,OU=System,OU=People,$DOMAIN", attrs: [] }).advanced()
+    assert !(Entry { dn: "CN=Ann,CN=Users,$DOMAIN", attrs: [] }).advanced()
+}
+
+test "a new password that must be changed is not called expired" {
+    let made = Entry { dn: "CN=Ann,$DOMAIN", attrs: [
+        ("objectClass", [dir.text_bytes("user")]), ("userAccountControl", [dir.text_bytes("512")]),
+        ("msDS-User-Account-Control-Computed", [dir.text_bytes("8388608")]), ("pwdLastSet", [dir.text_bytes("0")]),
+    ] }
+    assert made.status() == .MustChange
 }
 
 test "ten thousand objects are filtered, sorted and paged through" {

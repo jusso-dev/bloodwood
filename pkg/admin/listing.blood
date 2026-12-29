@@ -24,7 +24,7 @@ pub struct Row {
 pub fn list_attrs() -> Vec<str> {
     ["objectClass", "name", "sAMAccountName", "userPrincipalName", "displayName", "mail", "description", "title", "department",
         "userAccountControl", "msDS-User-Account-Control-Computed", "groupType", "showInAdvancedViewOnly", "memberOf",
-        "primaryGroupID", "objectSid"]
+        "primaryGroupID", "objectSid", "pwdLastSet"]
 }
 
 pub fn row_of(e: Entry) -> Row {
@@ -174,8 +174,9 @@ priv fn status_rank(s: Status) -> u64 {
         .Locked => 0
         .Disabled => 1
         .Expired => 2
-        .Enabled => 3
-        .Plain => 4
+        .MustChange => 3
+        .Enabled => 4
+        .Plain => 5
     }
 }
 

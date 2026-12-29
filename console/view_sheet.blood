@@ -101,9 +101,8 @@ priv fn picker(mut v: ui.View<admin.Msg>, s: admin.Sheet, hint: str, l: Look) {
 priv fn destinations(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet, l: Look) {
     say(mut v, "label", "Move to", l.muted, 11.5)
     v.col("folders", ui.Box { gap: 1.0 }) { mut v =>
-        for i in 0u64..c.tree.len() {
+        for i in c.all_folders() {
             let n = c.tree[i]
-            if n.advanced && !c.advanced { continue }
             let here = admin.same_dn(n.dn, s.parent)
             let back = v.style(ui.Style { bg: .Some(if here { l.picked } else { l.clear }), hover_bg: .Some(l.hover), pressed_bg: .Some(l.picked), radius: 6.0 })
             v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: back }) { mut v =>

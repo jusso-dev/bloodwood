@@ -245,13 +245,36 @@ pub fn Console.tree_lines(c: Console) -> Vec<u64> {
     let closed: Option<u64> = .None
     for i in 0u64..c.tree.len() {
         let n = c.tree[i]
-        if n.advanced && !c.advanced { continue }
         if closed is .Some(d) {
             if n.depth > d { continue }
         }
         closed = .None
+        // A hidden folder takes what is under it out of sight as well.
+        if n.advanced && !c.advanced {
+            closed = .Some(n.depth)
+            continue
+        }
         out.push(i)
         if n.has_folders && !c.opened.contains(std.text.lower(n.dn)) { closed = .Some(n.depth) }
+    }
+    out
+}
+
+/// Every folder that may be shown, open in the tree or not.
+pub fn Console.all_folders(c: Console) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let hidden: Option<u64> = .None
+    for i in 0u64..c.tree.len() {
+        let n = c.tree[i]
+        if hidden is .Some(d) {
+            if n.depth > d { continue }
+        }
+        hidden = .None
+        if n.advanced && !c.advanced {
+            hidden = .Some(n.depth)
+            continue
+        }
+        out.push(i)
     }
     out
 }

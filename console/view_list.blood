@@ -1,7 +1,7 @@
 /// The list in the middle: what is in a folder, what a search found, or what was deleted.
 namespace console
 
-priv const STATUS_W: f32 = 112.0
+priv const STATUS_W: f32 = 156.0
 priv const CHECK_W: f32 = 22.0
 
 struct Columns {
@@ -43,7 +43,7 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         v.col("titles", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
             let t = fit(mut v, title, room, 18.0)
             strong(mut v, "title", t, l.text, 18.0)
-            let u = fit(mut v, under, room, 11.5)
+            let u = fit_end(mut v, under, room, 11.5)
             say(mut v, "under", u, l.muted, 11.5)
         }
         match c.place {
@@ -122,7 +122,7 @@ priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns
     let row = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(if picked || open { l.picked } else { l.hover }), pressed_bg: .Some(l.picked) })
     v.row_ix(at, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0), style: row }) { mut v =>
         let square = v.style(ui.Style {
-            bg: .Some(if picked { l.strong } else { l.bg }), color: .Some(l.cream), border_w: 1.2, border: .Some(if picked { l.strong } else { l.line }),
+            bg: .Some(if picked { l.strong } else { l.clear }), color: .Some(l.cream), border_w: 1.2, border: .Some(if picked { l.strong } else { l.faint }),
             radius: 3.5, font: ui.Font.sized(10.0, ui.FACE_BOLD), text_align: .Some(ui.TextAlign.Center),
         })
         v.button_box("pick", if picked { "✓" } else { "" }, .Fixed { pt: 15.0 }, .Fixed { pt: 15.0 }, square, .Mark(at))

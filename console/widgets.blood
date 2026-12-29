@@ -38,6 +38,22 @@ pub fn fit<Msg>(mut v: ui.View<Msg>, s: str, width: f32, size: f32) -> str {
     "${s[0..end]}…"
 }
 
+/// `s` with its beginning cut away until it fits: for paths, where the end says the most.
+pub fn fit_end<Msg>(mut v: ui.View<Msg>, s: str, width: f32, size: f32) -> str {
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    if v.measure_text(s, font) <= width { return s.clone() }
+    let parts = s.split(" / ")
+    for from in 1u64..parts.len() {
+        let tail: str = "…"
+        for i in from..parts.len() {
+            tail.push(" / ")
+            tail.push(parts[i])
+        }
+        if v.measure_text(tail, font) <= width { return tail }
+    }
+    fit(mut v, s, width, size)
+}
+
 @derive(Copy, Eq)
 pub enum Tone { Main, Soft, Quiet, Danger }
 
@@ -84,19 +100,15 @@ pub fn chip(mut v: ui.View<admin.Msg>, key: str, label: str, on: bool, l: Look, 
     v.on_key(.Space, ui.Mods {}, msg.clone())
 }
 
-/// A text box. `hint` shows while it is empty.
+/// A text box. `hint` shows faintly while it is empty, and is what a screen reader calls it; without
+/// one the label does both.
 pub fn input(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, hint: str, width: ui.Sizing, l: Look, send: |move str| -> admin.Msg) {
     let boxed = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 7.0 })
-    v.stack(key, ui.Box { w: width, h: .Fixed { pt: 32.0 }, style: boxed }) { mut v =>
-        if value.is_empty() && !hint.is_empty() {
-            v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
-                say(mut v, "h", hint, l.faint, 12.5)
-            }
-        }
-        v.row("line", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(l.clear), color: .Some(l.text), border_w: 0.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0), caret_ink: .Some(l.accent) })
-            v.field("in", label, value, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }, send)
-        }
+    v.row(key, ui.Box { w: width, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(3.0, 0.0), style: boxed }) { mut v =>
+        // The toolkit writes the hint in the box's own colour, so an empty box takes the faint one.
+        let ink = if value.is_empty() { l.faint } else { l.text }
+        let st = v.style(ui.Style { bg: .Some(l.clear), color: .Some(ink), border_w: 0.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0), caret_ink: .Some(l.accent) })
+        v.field("in", if hint.is_empty() { label } else { hint }, value, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }, send)
     }
 }
 
@@ -167,7 +179,7 @@ pub fn status_color(s: admin.Status, l: Look) -> ui.Color {
         .Enabled => l.good
         .Disabled => l.muted
         .Locked => l.bad
-        .Expired => l.warn
+        .Expired | .MustChange => l.warn
         .Plain => l.muted
     }
 }

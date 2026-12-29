@@ -3,7 +3,7 @@ namespace console
 
 pub const TOP: f32 = 58.0
 pub const SIDE: f32 = 236.0
-pub const PANE: f32 = 420.0
+pub const PANE: f32 = 450.0
 
 /// The height of everything above and below the rows of the list.
 priv const AROUND_ROWS: f32 = 58.0 + 66.0 + 44.0 + 30.0 + 30.0
@@ -190,9 +190,12 @@ priv fn side_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 let open = c.opened.contains(std.text.lower(n.dn))
                 v.row_ix(i, ui.Box { h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
                     v.spacer("indent", .Fixed { pt: n.depth.to_f32() * 13.0 }, .Fixed { pt: 1.0 })
-                    let twist = v.style(ui.Style { color: .Some(l.muted), font: ui.Font.sized(10.0, ui.FACE_REGULAR), bg: .Some(l.clear), hover_bg: .Some(l.hover), radius: 4.0, text_align: .Some(ui.TextAlign.Center) })
                     if n.has_folders {
-                        v.button_box("twist", if open { "▾" } else { "▸" }, .Fixed { pt: 18.0 }, .Fixed { pt: 28.0 }, twist, .Branch(n.dn.clone()))
+                        let twist = v.style(ui.Style { bg: .Some(l.clear), hover_bg: .Some(l.hover), pressed_bg: .Some(l.picked), radius: 4.0 })
+                        v.col("twist", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: twist }) { mut v => chevron(mut v, "c", open, l.muted) }
+                        v.on_click(.Branch(n.dn.clone()))
+                        v.on_key(.Enter, ui.Mods {}, .Branch(n.dn.clone()))
+                        v.on_key(.Space, ui.Mods {}, .Branch(n.dn.clone()))
                     } else {
                         v.spacer("notwist", .Fixed { pt: 18.0 }, .Fixed { pt: 28.0 })
                     }

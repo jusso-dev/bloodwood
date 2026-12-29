@@ -98,7 +98,7 @@ pub const UAC_EXPIRED: i64 = 0x800000
 pub const UAC_TRUSTED_TO_DELEGATE: i64 = 0x1000000
 
 @derive(Copy, Eq, Show)
-pub enum Status { Plain, Enabled, Disabled, Locked, Expired }
+pub enum Status { Plain, Enabled, Disabled, Locked, Expired, MustChange }
 
 /// Whether an account can sign in. Objects that are not accounts are `.Plain`.
 pub fn Entry.status(e: Entry) -> Status {
@@ -107,7 +107,10 @@ pub fn Entry.status(e: Entry) -> Status {
     let now = e.int("msDS-User-Account-Control-Computed")
     if set & UAC_DISABLED != 0 { return .Disabled }
     if now & UAC_LOCKOUT != 0 { return .Locked }
-    if now & UAC_EXPIRED != 0 && e.has_class("user") && !e.has_class("computer") { return .Expired }
+    if now & UAC_EXPIRED != 0 && e.has_class("user") && !e.has_class("computer") {
+        // A password that was never theirs counts as expired, but that is not what happened.
+        return if e.has("pwdLastSet") && e.int("pwdLastSet") == 0 { .MustChange } else { .Expired }
+    }
     .Enabled
 }
 
@@ -118,6 +121,7 @@ pub fn Status.label(s: Status) -> str {
         .Disabled => "Disabled"
         .Locked => "Locked out"
         .Expired => "Password expired"
+        .MustChange => "Must change password"
     }
 }
 
@@ -177,12 +181,18 @@ pub fn dns_of(dn: str) -> str { dir.dn_to_dns(dn) }
 /// Containers that a new domain keeps for itself. Not every server marks them as advanced.
 priv const SYSTEM_FOLDERS: [str; 5] = ["cn=system", "cn=program data", "cn=lostandfound", "cn=ntds quotas", "cn=tpm devices"]
 
-/// Objects that are only shown to someone who asks to see everything.
+/// Objects that are only shown to someone who asks to see everything: those the directory marks,
+/// and whatever is in one of the containers above.
 pub fn Entry.advanced(e: Entry) -> bool {
     if e.text("showInAdvancedViewOnly") == "TRUE" { return true }
     let parts = dir.parse_dn(e.dn) catch { _ => return false }
-    if parts.len() < 2 || std.text.lower(parts[1].attr) != "dc" { return false }
-    let rdn = std.text.lower("${parts[0].attr}=${parts[0].value}")
-    for s in SYSTEM_FOLDERS { if s == rdn { return true } }
+    // The one just below the domain's own parts says which part of the domain this is in.
+    for i in 0u64..parts.len() {
+        if std.text.lower(parts[i].attr) != "dc" { continue }
+        if i == 0 { return false }
+        let top = std.text.lower("${parts[i - 1].attr}=${parts[i - 1].value}")
+        for s in SYSTEM_FOLDERS { if s == top { return true } }
+        return false
+    }
     false
 }

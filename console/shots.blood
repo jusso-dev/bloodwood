@@ -1,5 +1,7 @@
-/// Takes the console's pictures: it runs the real window against a running lab server, does what a
-/// person would do by sending the same messages, and saves what the toolkit drew.
+/// Takes the console's pictures. It runs the console's own loop against a running lab server, does
+/// what a person would do by sending the same messages, and saves what the toolkit drew.
+///
+/// It never opens a window: the same frames are drawn into memory by the toolkit's GPU renderer.
 ///
 ///   tests/console/lab.sh start LAB
 ///   echo PASSWORD | build/bloodwood-shots LAB/tls/ca.pem 30636 OUTPUT_DIR
@@ -19,8 +21,8 @@ priv fn settle(mut s: Studio) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, st
     let quiet: u64 = 0
     let deadline = console.now_ms() + 15_000
     while quiet < 6 && console.now_ms() < deadline {
-        let _ = s.r.events_in(mut s.c, 10)
         s.r.turn(mut s.c)
+        std.sys.Clock.sleep(std.time.millis(10))
         let busy = s.c.link.waiting() > 0 || s.c.wants.connect || s.c.has_job || s.c.waiting_on_time()
         quiet = if busy { 0 } else { quiet + 1 }
     }
@@ -39,7 +41,7 @@ priv fn take(mut s: Studio, name: str)
     for _i in 0..3 {
         s.r.w.invalidate()
         s.r.turn(mut s.c)
-        let _ = s.r.events_in(mut s.c, 30)
+        std.sys.Clock.sleep(std.time.millis(30))
     }
     let path = "${s.out}/$name.png"
     if s.r.sh.screenshot(path) {
@@ -116,6 +118,7 @@ priv fn tour(mut s: Studio, password: str)
     take(mut s, "new-user")
     does(mut s, .Submit)
     take(mut s, "user-created")
+    does(mut s, .Dismiss)
 
     does(mut s, .CloseObject)
     does(mut s, .OpenFolder("OU=Operations,$people"))
@@ -161,7 +164,7 @@ pub fn main() -> u8 {
         let text = std.text.from_utf8_lossy(bytes.view_of()).trim().clone()
         let c = admin.Console.new()
         c.server = admin.Server { host: "dc1.corp.example.test", port: args[1].clone(), address: "127.0.0.1", ca_path: args[0].clone() }
-        let r = console.Runtime.open("Bloodwood Console", c)
+        let r = console.Runtime.open("Bloodwood Console", c, true)
         if !r.sh.is_open() {
             r.close()
             return 2

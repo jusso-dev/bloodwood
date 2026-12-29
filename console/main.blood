@@ -43,15 +43,20 @@ pub struct Runtime {
     pub wire: Wire = .{}
     priv events: buf<ui.engine.HostEvent>
     priv dark: bool = false
+    /// Drawn into memory only: no window, and nothing from the window system to wait for.
+    priv off_screen: bool = false
 }
 
-pub fn Runtime.open(title: str, c: admin.Console) -> Runtime needs { ui.WindowHost } {
+/// `off_screen` draws the same frames into memory without opening a window, for the pictures and
+/// for tests.
+pub fn Runtime.open(title: str, c: admin.Console, off_screen: bool = false) -> Runtime needs { ui.WindowHost } {
     let theme: ui.tokens.Theme = if c.dark { .Dark } else { .Light }
-    let sh = ui.Window.open(WIDE, HIGH, title, theme, ui.SurfaceMode.Standard {})
+    let mode: ui.SurfaceMode = if off_screen { .Headless { scale: .Retina2x } } else { .Standard {} }
+    let sh = ui.Window.open(WIDE, HIGH, title, theme, mode)
     let _ = sh.set_min_size(1000.0, 640.0)
     let w = ui.Scene.open<admin.Msg>(4096, WIDE, HIGH)
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
-    Runtime { sh, w, events: std.buf.filled<ui.engine.HostEvent>(64, none), dark: c.dark }
+    Runtime { sh, w, events: std.buf.filled<ui.engine.HostEvent>(64, none), dark: c.dark, off_screen }
 }
 
 pub fn text_engine() -> ui.OutlineText { ui.OutlineText { advance: 7.0 } }
@@ -68,6 +73,8 @@ pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000
 
 /// Take the events that are waiting. False once the window is to close.
 pub fn Runtime.events_in(mut r: Runtime, mut c: admin.Console, wait_ms: u64) -> bool needs { ui.WindowHost } {
+    // Asking for events reaches the window system, which an off-screen surface must not touch.
+    if r.off_screen { return !c.wants.close }
     let n = {
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut r.events, 0u64, 64u64)
         r.sh.poll_window(wait_ms, mut into, mut r.w, text_engine())
@@ -138,7 +145,8 @@ pub fn Runtime.turn(mut r: Runtime, mut c: admin.Console)
 }
 
 pub fn Runtime.render(mut r: Runtime, c: admin.Console) needs { ui.WindowHost } {
-    let kind = r.w.step_with(c, mut r.sh, text_engine(), draw)
+    // Measured with the fonts that will draw it, so that nothing is cut short.
+    let kind = r.w.step_host_with(c, mut r.sh, draw)
     if !(kind is ui.engine.FrameKind.Idle) { let _ = r.sh.present(mut r.w, kind, r.w.wants_frame()) }
 }
 

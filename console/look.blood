@@ -113,6 +113,20 @@ pub fn paint_kind(mut c: ui.canvas.Ctx, kind: admin.Kind, ink: ui.Color) {
     }
 }
 
+/// The arrow that opens and closes a folder of the tree, in a 10 point square.
+pub fn chevron<Msg>(mut v: ui.View<Msg>, key: str, open: bool, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: 10.0, h: 10.0 }) { mut c, _ =>
+        let st = stroke(ink, 1.5)
+        if open {
+            c.line(pt(2.0, 3.5), pt(5.0, 6.5), st)
+            c.line(pt(5.0, 6.5), pt(8.0, 3.5), st)
+        } else {
+            c.line(pt(3.5, 2.0), pt(6.5, 5.0), st)
+            c.line(pt(6.5, 5.0), pt(3.5, 8.0), st)
+        }
+    }
+}
+
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, kind: admin.Kind, ink: ui.Color) {
     v.canvas(key, ui.Size { w: 18.0, h: 18.0 }) { mut c, _ => paint_kind(mut c, kind, ink) }
 }

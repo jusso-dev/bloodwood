@@ -92,7 +92,7 @@ for who in daniel.kim elena.rossi sam.whitford mei.tanaka jonas.weber ruby.sincl
 for who in omar.haddad chloe.martin noah.petrov; do set_manager $who "Grace Liu" Finance; done
 for who in zara.ahmed ethan.brooks isla.campbell mateo.alvarez hana.suzuki oscar.lind; do set_manager $who "Liam Walker" Operations; done
 for who in lucas.ferreira freya.jensen arjun.sharma; do set_manager $who "Amara Diallo" Sales; done
-for who in asha.menon tom.okafor; do set_manager $who "Morgan Reid" "People team"; done
+for who in asha.menon tom.okafor priya.nair grace.liu liam.walker amara.diallo; do set_manager $who "Morgan Reid" "People team"; done
 $bin user set priya.nair "description=Owns the delivery tracking platform" > /dev/null
 
 $bin user disable nina.kowalski > /dev/null
@@ -162,12 +162,15 @@ cat > "$work/krb5.conf" <<CONF
   dns_canonicalize_hostname = false
   rdns = false
 [realms]
-  CORP.EXAMPLE.TEST = { kdc = 127.0.0.1:$((10088 + offset)) }
+  CORP.EXAMPLE.TEST = {
+    kdc = 127.0.0.1:$((10088 + offset))
+  }
 CONF
 for _ in $(seq 1 11); do
     echo 'not-the-password' | KRB5_CONFIG="$work/krb5.conf" KRB5CCNAME="FILE:$work/cc" "$krb/kinit" ethan.brooks > /dev/null 2>&1 || true
 done
 rm -rf "$work"
+$bin user show ethan.brooks | grep -q 'locked  *yes' || { echo "The lab account that should be locked out is not" >&2; exit 1; }
 
 if [ -n "${BULK:-}" ]; then
     $bin ou add "Bulk" > /dev/null
