@@ -21,6 +21,7 @@ pub struct Settings {
     pub passkey_domain: str = ""
     pub passkey_addresses: Vec<str> = []
     pub synced_passkeys: bool = true
+    pub openid: bool = false
     pub web_services: bool = true
     pub addresses: Vec<[u8; 4]> = [[127, 0, 0, 1]]
     pub encrypted_timestamps: bool = true
@@ -63,6 +64,9 @@ kdc_proxy = false
 passkeys = false
 # The port of both, with TLS.
 https_port = 10443
+# Let web applications sign people in with OpenID Connect. It needs passkeys = true, whose page they see, and
+# the applications have to be added with 'bloodwood app'. docs/guide/web-applications.md explains it.
+openid = false
 # Take passkeys that a person's devices share through their maker's cloud.
 synced_passkeys = true
 # The address that people open, if it is not https:// with this server's name and https_port. Several are
@@ -128,6 +132,7 @@ pub fn read_settings(text: str) -> Settings fails { Failure } {
             "https_port" => s.https_port = port(name, value)?
             "kdc_proxy" => s.kdc_proxy = yes(name, value)?
             "passkeys" => s.passkeys = yes(name, value)?
+            "openid" => s.openid = yes(name, value)?
             "synced_passkeys" => s.synced_passkeys = yes(name, value)?
             "passkey_domain" => s.passkey_domain = std.text.lower(value)
             "passkey_addresses" => {

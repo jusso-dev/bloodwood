@@ -37,6 +37,8 @@ pub struct Config {
     pub passkey_origins: Vec<str> = []
     /// Take passkeys that a person's devices share with each other.
     pub synced_passkeys: bool = true
+    /// Web applications can sign people in here with OpenID Connect. This needs the account site.
+    pub openid: bool = false
     /// Active Directory Web Services are on offer.
     pub web_services: bool = true
 }

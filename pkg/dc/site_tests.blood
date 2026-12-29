@@ -29,9 +29,9 @@ priv fn site_lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Faul
 }
 
 /// A browser: what it keeps, and the page that it shows.
-priv struct Browser { cookie: str = "", origin: str = SITE }
+pub struct Browser { cookie: str = "", origin: str = SITE }
 
-priv fn Browser.send(mut b: Browser, mut c: Core, path: str, body: str) -> (str, str) needs { Store, PublicKeys, std.sys.Random } {
+pub fn Browser.send(mut b: Browser, mut c: Core, path: str, body: str) -> (str, str) needs { Store, PublicKeys, std.sys.Random } {
     let headers: Vec<(str, str)> = [("host", "dc1.corp.example.test:10443"), ("origin", b.origin.clone()), ("content-type", "application/json")]
     if !b.cookie.is_empty() { headers.push(("cookie", "other=1; __Host-bloodwood=${b.cookie}")) }
     let text = dir.bytes_text(c.answer_site(http.Request { method: "POST", path: path.clone(), headers, body: dir.text_bytes(body) }))
@@ -51,7 +51,7 @@ priv fn Browser.send(mut b: Browser, mut c: Core, path: str, body: str) -> (str,
 priv fn in_json(text: str, name: str) -> str { try { std.json.Cursor.new(std.bytes.of_str(text)).field(name)?.as_str()? } catch { std.json.Bad { .. } => "" } }
 
 /// An authenticator with one passkey.
-priv struct Device { seed: [u8; 32], id: Vec<u8>, flags: u8 = 0x05, count: u32 = 0, user: str = "", site: str = "corp.example.test" }
+pub struct Device { seed: [u8; 32], id: Vec<u8>, flags: u8 = 0x05, count: u32 = 0, user: str = "", site: str = "corp.example.test" }
 
 priv fn page_of(kind: str, challenge: str, origin: str) -> str { "{\"type\":\"$kind\",\"challenge\":\"$challenge\",\"origin\":\"$origin\",\"crossOrigin\":false}" }
 
@@ -62,7 +62,7 @@ priv fn Device.front(d: Device, more: u8) -> Vec<u8> {
     b
 }
 
-priv fn Device.make(mut d: Device, question: str, name: str) -> str {
+pub fn Device.make(mut d: Device, question: str, name: str) -> str {
     d.user = in_json(question, "user")
     let data = d.front(0x40)
     let model: [u8; 16] = [0; 16]
@@ -86,14 +86,14 @@ priv fn Device.make(mut d: Device, question: str, name: str) -> str {
     "{\"name\":\"$name\",\"page\":\"${url64(dir.text_bytes(page_of("webauthn.create", in_json(question, "challenge"), SITE)))}\",\"object\":\"${url64(object)}\"}"
 }
 
-priv fn Device.answer(d: Device, question: str, origin: str) -> str {
+pub fn Device.answer(d: Device, question: str, origin: str) -> str {
     let page = dir.text_bytes(page_of("webauthn.get", in_json(question, "challenge"), origin))
     let data = d.front(0)
     let m = passkey.signed_part(page, data)
     "{\"id\":\"${url64(d.id)}\",\"page\":\"${url64(page)}\",\"data\":\"${url64(data)}\",\"signature\":\"${url64(std.crypto.ed25519_sign(d.seed, m))}\",\"user\":\"${d.user}\"}"
 }
 
-priv fn Core.logged(c: Core, words: str) -> bool { c.events.any({ e => e.contains(words) }) }
+pub fn Core.logged(c: Core, words: str) -> bool { c.events.any({ e => e.contains(words) }) }
 
 priv const SIGN_IN: str = "{\"name\":\"administrator\",\"password\":\"Red-Gum-Sap-2027\"}"
 

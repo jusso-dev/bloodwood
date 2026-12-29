@@ -1,0 +1,418 @@
+/// OpenID Connect: web applications sign people in with their account here.
+///
+/// The person's browser comes with an application's request, signs in on the account site's page, and goes
+/// back with a code. The application trades the code for tokens. A code works once, for a minute, for the
+/// application and the return address that asked for it, and only with the secret half of its challenge.
+namespace dc
+
+/// The key that signs tokens, which the server program keeps.
+pub service TokenKey {
+    /// ECDSA on P-256 with SHA-256: both numbers, 32 bytes each. Empty when it did not work.
+    fn seal(message: Vec<u8>) -> Vec<u8>;
+    /// The uncompressed public point, 65 bytes.
+    fn point() -> Vec<u8>;
+}
+
+/// The container under "Services" that holds the applications, and what marks an entry in it.
+pub const APP_FOLDER: str = "OpenID Connect"
+pub const APP_KIND: str = "bloodwood-openid-application"
+
+/// Seconds that a code, an ID token and an access token last.
+priv const CODE_LIFE: i64 = 60
+priv const ID_LIFE: i64 = 300
+priv const ACCESS_LIFE: i64 = 600
+priv const MOST_GRANTS: u64 = 20000
+/// Of these one account can have so many codes, and so many tokens. The oldest give way.
+priv const MOST_EACH: u64 = 50
+priv const MOST_GROUPS: u64 = 500
+
+/// An application, as the directory describes it.
+priv struct App {
+    /// Its client ID.
+    name: str
+    title: str
+    redirects: Vec<str>
+    /// SHA-256 of its secret in hexadecimal. Empty when it cannot keep one, like a program on a computer.
+    secret: str
+    /// Only members of one of these groups may use it. None means everybody.
+    groups: Vec<sec.Sid>
+}
+
+/// What a sign-in gives an application.
+priv struct Grant {
+    app: str
+    account: u64
+    scope: Vec<str>
+    /// When the tokens stop being good.
+    until: i64
+    /// Which password the account had, the visit that this came from, and the passkey that began it.
+    password: str
+    visit: str
+    key: Vec<u8>
+}
+
+priv struct Code {
+    grant: Grant
+    redirect: str
+    challenge: str
+    nonce: str
+    signed_in: i64
+    by_passkey: bool
+    /// The access token that it was traded for. It is taken back when somebody tries the code again.
+    spent: str = ""
+}
+
+/// The query that an application sent the browser with, and when the page was opened with it.
+@derive(std.Json)
+priv struct ForApp { query: str, since: str }
+
+@derive(std.Json)
+priv struct AppShown { app: str, since: str, anew: bool, silent: bool }
+
+@derive(std.Json)
+priv struct Onward { go: str }
+
+pub fn is_openid(path: str) -> bool { path.starts_with("/openid/") || path == "/.well-known/openid-configuration" || path == "/.well-known/oauth-authorization-server" }
+
+priv fn Core.issuer(c: Core) -> str { c.config.passkey_origins.get_cloned(0) ?? "" }
+
+priv fn Core.texts(c: Core, o: dir.Obj, attr: str) -> Vec<str> {
+    let .Some(a) = c.dit.schema.attr_id(attr) else { return [] }
+    o.values(a).map({ v => dir.bytes_text(v) })
+}
+
+/// The application with this client ID.
+priv fn Core.app(c: Core, name: str) -> Option<App> {
+    if name.is_empty() || name.len() > 64 { return .None }
+    let d = c.dit
+    let .Some(services) = d.child_named(d.heads.config, "Services") else { return .None }
+    let .Some(folder) = d.child_named(services, APP_FOLDER) else { return .None }
+    let .Some(id) = d.child_named(folder, name) else { return .None }
+    let .Some(o) = d.get(id) else { return .None }
+    // Names are found in any case, but a client ID has one spelling.
+    if o.is_deleted() || o.rdn != name || c.texts(o, "serviceClassName") != [APP_KIND.clone()] { return .None }
+    let a = App { name: name.clone(), title: o.text(dir.A_DISPLAY_NAME), redirects: c.texts(o, "serviceBindingInformation"), secret: "", groups: [] }
+    if a.title.is_empty() { a.title = name.clone() }
+    // An entry has to say that it is public. One that somebody damaged is no application at all.
+    let open = false
+    for k in c.texts(o, "keywords") {
+        if k == "public" { open = true }
+        if k.starts_with("secret=") && k.len() == 71 { a.secret = k[7..].clone() }
+        if k.starts_with("group=") {
+            // One that cannot be read lets nobody in, rather than everybody.
+            a.groups.push((try sec.Sid.parse(k[6..].clone())).ok() ?? sec.Sid.from_parts(0, [0]))
+        }
+    }
+    if open != a.secret.is_empty() { return .None }
+    .Some(a)
+}
+
+/// Whether an account may use an application.
+priv fn Core.may_use(c: Core, a: App, account: u64) -> bool {
+    if a.groups.is_empty() { return true }
+    for g in c.dit.groups_of(account) { if c.dit.get(g) is .Some(o) { if o.sid() is .Some(s) { if a.groups.contains(s) { return true } } } }
+    false
+}
+
+/// An application and a request, or why the browser cannot be sent back: without a known application and
+/// one of its own addresses, sending it anywhere would help whoever made the link.
+priv fn Core.app_request(c: Core, query: str) -> Result<(App, Vec<(str, str)>), str> {
+    if query.len() > 8000 { return .Err("The request is too long.") }
+    let f = openid.read_form(query) catch { openid.Bad { why } => return .Err("The request cannot be read: $why.") }
+    let .Some(a) = c.app(openid.field(f, "client_id")) else { return .Err("There is no application with this client ID.") }
+    let back = openid.field(f, "redirect_uri")
+    if !a.redirects.any({ r => openid.may_go_back(r, back) }) { return .Err("${a.title} is not registered for the address that it wants you to go back to.") }
+    .Ok((a, f))
+}
+
+/// Where a browser goes back to. The issuer lets an application that knows several providers tell who
+/// answered (RFC 9207).
+priv fn Core.back(c: Core, f: Vec<(str, str)>, more: Vec<(str, str)>) -> Answer {
+    let list: Vec<(str, str)> = more.clone()
+    let state = openid.field(f, "state")
+    if !state.is_empty() { list.push(("state", state)) }
+    list.push(("iss", c.issuer()))
+    Answer { status: 200, body: std.json.encode(Onward { go: openid.with_fields(openid.field(f, "redirect_uri"), list) }) }
+}
+
+priv fn Core.back_with(c: Core, f: Vec<(str, str)>, r: openid.Refusal) -> Answer { c.back(f, [("error", r.code.clone()), ("error_description", r.text.clone())]) }
+
+/// The page was opened for an application. Say which, or send the browser back at once.
+fn Core.ask_for_app(mut c: Core, p: ForApp) -> Answer needs { std.sys.Random } {
+    let (a, f) = match c.app_request(p.query) {
+        .Ok(x) => x.clone()
+        .Err(why) => return no(400, why)
+    }
+    match openid.read_ask(f) {
+        .Err(r) => c.back_with(f, r)
+        .Ok(ask) => {
+            let since = c.site_question("app", 0) catch { _ => return no(503, "The server cannot do this now.") }
+            Answer { status: 200, body: std.json.encode(AppShown { app: a.title.clone(), since: url64(since), anew: ask.anew, silent: ask.silent }) }
+        }
+    }
+}
+
+/// Send the browser back with a code, if the person is signed in as the application wants.
+fn Core.enter_app(mut c: Core, visit: Option<Visit>, visit_name: str, p: ForApp) -> Answer needs { std.sys.Random } {
+    let (a, f) = match c.app_request(p.query) {
+        .Ok(x) => x.clone()
+        .Err(why) => return no(400, why)
+    }
+    let ask = match openid.read_ask(f) {
+        .Err(r) => return c.back_with(f, r)
+        .Ok(x) => x.clone()
+    }
+    let again = Answer { status: 403, body: std.json.encode(Problem { problem: "Sign in again." }) }
+    let opened = from_url64(p.since)
+    if !c.has_asked("app", 0, opened) { return if ask.silent { c.back(f, [("error", "login_required")]) } else { no(403, "That took too long. Go back to ${a.title} and try again.") } }
+    let since = dir.value_id(opened[16..24]).to_i64() - ASK_LIFE
+    // A sign-in since the page was opened is new enough for any application.
+    let good = if visit is .Some(v) { v.since >= since || (!ask.anew && (if ask.max_age is .Some(n) { c.dit.now - v.since <= n } else { true })) } else { false }
+    if good && !ask.person.is_empty() { if visit is .Some(v) { if c.dit.get(v.account) is .Some(o) { good = o.guid.text() == ask.person } } }
+    if !good { return if ask.silent { c.back(f, [("error", "login_required")]) } else { again } }
+    let .Some(v) = visit else { return again }
+    let .Some(o) = c.dit.get(v.account) else { return again }
+    let who = o.text(dir.A_SAM_ACCOUNT_NAME)
+    if !c.may_use(a, v.account) {
+        c.log("'$who' may not use the application '${a.name}'")
+        return c.back(f, [("error", "access_denied"), ("error_description", "This account may not use the application")])
+    }
+    c.forget_grants(v.account)
+    if c.site.codes.len() >= MOST_GRANTS { return no(503, "Too many people are signing in. Try again in a minute.") }
+    let code = url64(std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") })
+    let g = Grant { app: a.name.clone(), account: v.account, scope: ask.scope.clone(), until: c.dit.now + CODE_LIFE, password: v.password.clone(), visit: visit_name.clone(), key: v.key.clone() }
+    let _ = c.site.codes.insert(visit_key(code), Code { grant: g, redirect: ask.redirect.clone(), challenge: ask.challenge.clone(), nonce: ask.nonce.clone(), signed_in: v.since, by_passkey: v.by_passkey })
+    c.log("'$who' signed in to the application '${a.name}'")
+    c.back(f, [("code", code)])
+}
+
+/// Drop what is over, and make room for one more of each for an account.
+priv fn Core.forget_grants(mut c: Core, account: u64) {
+    let now = c.dit.now
+    // A spent code is kept as long as its token, to notice when it comes again.
+    c.site.codes.retain({ _, x => now < x.grant.until + (if x.spent.is_empty() { 0 } else { ACCESS_LIFE }) })
+    c.site.tokens.retain({ _, g => now < g.until })
+    let codes: Vec<(i64, str)> = []
+    for k in c.site.codes.keys() { if c.site.codes.get_cloned(k) is .Some(x) { if x.grant.account == account { codes.push((x.grant.until, k.clone())) } } }
+    for k in oldest(codes) { let _ = c.site.codes.remove(k) }
+    let tokens: Vec<(i64, str)> = []
+    for k in c.site.tokens.keys() { if c.site.tokens.get_cloned(k) is .Some(g) { if g.account == account { tokens.push((g.until, k.clone())) } } }
+    for k in oldest(tokens) { let _ = c.site.tokens.remove(k) }
+}
+
+/// The ones that are too many.
+priv fn oldest(list: Vec<(i64, str)>) -> Vec<str> {
+    if list.len() < MOST_EACH { return [] }
+    let l = list.clone()
+    l.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let out: Vec<str> = []
+    for i in 0u64..l.len() + 1 - MOST_EACH { out.push(l[i].1.clone()) }
+    out
+}
+
+/// Somebody signed out here. What applications got from that visit ends with it.
+fn Core.end_grants(mut c: Core, visit: str) {
+    c.site.codes.retain({ _, x => x.grant.visit != visit })
+    c.site.tokens.retain({ _, g => g.visit != visit })
+}
+
+/// Whether a grant's account may still sign in, with the password and the passkey that it had.
+priv fn Core.still_good(c: Core, g: Grant) -> bool {
+    if c.dit.now >= g.until { return false }
+    if c.dit.get(g.account) is .Some(o) { return c.dit.sign_in_refusal(o, false).is_none() && password_mark(o) == g.password && (g.key.is_empty() || c.passkeys_of(o).any({ k => made_id(k.2) == g.key })) }
+    false
+}
+
+priv fn of(status: u32, text: str) -> Vec<u8> { http.respond_with(status, "application/json", guarded(""), std.bytes.of_str(text)) }
+
+/// No to a request with an access token, in the words of RFC 6750.
+priv fn no_bearer(how: str) -> Vec<u8> {
+    let h = guarded("")
+    h.push(("WWW-Authenticate", how.clone()))
+    http.respond_with(401, "application/json", h, b"{}")
+}
+
+/// Answer one request that is not the page's own.
+pub fn Core.answer_openid(mut c: Core, q: http.Request) -> Vec<u8> needs { Store, TokenKey, std.sys.Random } {
+    if !c.config.openid || !c.config.passkeys { return http.respond_with(404, "", guarded(""), []) }
+    match q.path {
+        "/.well-known/openid-configuration" | "/.well-known/oauth-authorization-server" => if q.method == "GET" { of(200, c.metadata()) } else { of(405, "{}") }
+        "/openid/keys" => {
+            let p = TokenKey.point()
+            if q.method != "GET" || p.len() != 65 { return of(if p.len() == 65 { 405 } else { 503 }, "{}") }
+            of(200, openid.key_set(p))
+        }
+        // The account site's page does the rest, and asks what this is about.
+        "/openid/authorize" => {
+            // An application may also send its request as a form. The page reads it from its address.
+            if q.method == "POST" {
+                let text = std.text.from_utf8_slice(q.body) catch { _ => return of(400, "{}") }
+                let f = openid.read_form(text) catch { _ => return of(400, "{}") }
+                let h = guarded("")
+                h.push(("Location", openid.with_fields("/openid/authorize", f)))
+                return if q.body.len() > 6000 { of(400, "{}") } else { http.respond_with(303, "", h, []) }
+            }
+            if q.method != "GET" { return of(405, "{}") }
+            http.respond_with(200, "text/html; charset=utf-8", guarded(""), std.bytes.of_str(PAGE.replace("{domain}", c.dit.dns_domain())))
+        }
+        "/openid/token" => {
+            if q.method != "POST" { return of(405, "{}") }
+            match c.trade(q) {
+                .Ok(text) => {
+                    let h = guarded("")
+                    h.push(("Pragma", "no-cache"))
+                    http.respond_with(200, "application/json", h, std.bytes.of_str(text))
+                }
+                .Err(r) => {
+                    let m = openid.Members.new()
+                    m.text("error", r.code)
+                    m.text("error_description", r.text)
+                    let h = guarded("")
+                    if r.code == "invalid_client" { h.push(("WWW-Authenticate", "Basic realm=\"openid\"")) }
+                    http.respond_with(if r.code == "invalid_client" { 401 } else { 400 }, "application/json", h, std.bytes.of_str(m.done()))
+                }
+            }
+        }
+        "/openid/userinfo" => c.person_for(q)
+        _ => of(404, "{}")
+    }
+}
+
+/// What applications read to configure themselves (OpenID Connect Discovery 1.0, RFC 8414).
+priv fn Core.metadata(c: Core) -> str {
+    let at = c.issuer()
+    let m = openid.Members.new()
+    m.text("issuer", at)
+    m.text("authorization_endpoint", "$at/openid/authorize")
+    m.text("token_endpoint", "$at/openid/token")
+    m.text("userinfo_endpoint", "$at/openid/userinfo")
+    m.text("jwks_uri", "$at/openid/keys")
+    m.list("scopes_supported", openid.SCOPES.to_vec())
+    m.list("response_types_supported", ["code"])
+    m.list("response_modes_supported", ["query"])
+    m.list("grant_types_supported", ["authorization_code"])
+    m.list("subject_types_supported", ["public"])
+    m.list("id_token_signing_alg_values_supported", ["ES256"])
+    m.list("token_endpoint_auth_methods_supported", ["client_secret_basic", "client_secret_post", "none"])
+    m.list("code_challenge_methods_supported", ["S256"])
+    m.list("prompt_values_supported", ["none", "login", "select_account"])
+    m.list("claims_supported", ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "at_hash", "name", "given_name", "family_name", "preferred_username", "email", "groups"])
+    m.flag("authorization_response_iss_parameter_supported", true)
+    m.flag("claims_parameter_supported", false)
+    m.flag("request_parameter_supported", false)
+    m.flag("request_uri_parameter_supported", false)
+    m.done()
+}
+
+priv fn refusal(code: str, text: str) -> openid.Refusal { openid.Refusal { code: code.clone(), text: text.clone() } }
+
+/// Trade a code for tokens (RFC 6749 section 4.1.3).
+priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> needs { TokenKey, std.sys.Random } {
+    let kind = std.text.lower((q.header("content-type") ?? "").split(";")[0].trim())
+    if kind != "application/x-www-form-urlencoded" || q.body.len() > LONGEST_BODY { return .Err(refusal("invalid_request", "Send a form")) }
+    let text = std.text.from_utf8_slice(q.body) catch { _ => return .Err(refusal("invalid_request", "The form cannot be read")) }
+    let f = openid.read_form(text) catch { openid.Bad { why } => return .Err(refusal("invalid_request", "The form cannot be read: $why")) }
+    // Who asks. A secret comes in one place only.
+    let name = openid.field(f, "client_id")
+    let secret = openid.field(f, "client_secret")
+    if q.header("authorization") is .Some(h) {
+        let .Some(b) = openid.read_basic(h) else { return .Err(refusal("invalid_client", "The Authorization header cannot be read")) }
+        if !secret.is_empty() || (!name.is_empty() && name != b.0) { return .Err(refusal("invalid_request", "Send the client's name and secret once")) }
+        name = b.0.clone()
+        secret = b.1.clone()
+    }
+    let stranger = refusal("invalid_client", "The client ID or the secret is wrong")
+    let .Some(a) = c.app(name) else { return .Err(stranger) }
+    if a.secret.is_empty() {
+        if !secret.is_empty() { return .Err(stranger) }
+    } else if !std.crypto.ct_eq(std.bytes.of_str(visit_key(secret)), std.bytes.of_str(a.secret)) {
+        c.log("the application '${a.name}' sent a wrong secret")
+        return .Err(stranger)
+    }
+    if openid.field(f, "grant_type") != "authorization_code" { return .Err(refusal("unsupported_grant_type", "Only authorization_code is offered")) }
+    // The code. Whatever is wrong with it gets the same answer.
+    let bad = refusal("invalid_grant", "The code is wrong, was used, or is too old")
+    let key = visit_key(openid.field(f, "code"))
+    let .Some(x) = c.site.codes.get_cloned(key) else { return .Err(bad) }
+    if x.grant.app != a.name { return .Err(bad) }
+    if !x.spent.is_empty() {
+        // Somebody has it who should not. Nobody can tell who came first, so the token goes too.
+        let _ = c.site.tokens.remove(x.spent)
+        c.log("a code for the application '${a.name}' CAME TWICE, so its token was taken back")
+        return .Err(bad)
+    }
+    if x.redirect != openid.field(f, "redirect_uri") || !openid.proves(openid.field(f, "code_verifier"), x.challenge) || !c.still_good(x.grant) || !c.may_use(a, x.grant.account) {
+        // One try is all it has.
+        let _ = c.site.codes.remove(key)
+        return .Err(bad)
+    }
+    let .Some(o) = c.dit.get(x.grant.account) else { return .Err(bad) }
+    let sorry = refusal("server_error", "The server cannot do this now")
+    let point = TokenKey.point()
+    c.forget_grants(x.grant.account)
+    if point.len() != 65 || c.site.tokens.len() >= MOST_GRANTS { return .Err(sorry) }
+    let access = url64(std.sys.Random.bytes(32) catch { _ => return .Err(sorry) })
+    let now = c.dit.now
+    let m = openid.Members.new()
+    m.text("iss", c.issuer())
+    m.text("sub", o.guid.text())
+    m.text("aud", a.name)
+    m.number("exp", now + ID_LIFE)
+    m.number("iat", now)
+    m.number("auth_time", x.signed_in)
+    if !x.nonce.is_empty() { m.text("nonce", x.nonce) }
+    // How the person signed in (RFC 8176).
+    m.list("amr", if x.by_passkey { ["pop", "user"] } else { ["pwd"] })
+    m.text("at_hash", openid.half_hash(access))
+    c.put_claims(mut m, o, x.grant.scope)
+    let front = openid.to_sign(point, m.done())
+    let seal = TokenKey.seal(std.bytes.of_str(front))
+    if seal.len() != 64 { return .Err(sorry) }
+    let _ = c.site.tokens.insert(visit_key(access), Grant { until: now + ACCESS_LIFE, ..x.grant.clone() })
+    let _ = c.site.codes.insert(key, Code { spent: visit_key(access), ..x.clone() })
+    let r = openid.Members.new()
+    r.text("access_token", access)
+    r.text("token_type", "Bearer")
+    r.number("expires_in", ACCESS_LIFE)
+    r.text("scope", std.text.join(x.grant.scope, " "))
+    r.text("id_token", openid.signed(front, seal))
+    .Ok(r.done())
+}
+
+/// One attribute, if the person has it.
+priv fn Core.put_claim(c: Core, mut m: openid.Members, o: dir.Obj, name: str, attr: str) { for v in c.texts(o, attr) { if !v.is_empty() { return m.text(name, v) } } }
+
+/// What an application may know about a person, by the scopes it asked for.
+priv fn Core.put_claims(c: Core, mut m: openid.Members, o: dir.Obj, scope: Vec<str>) {
+    if scope.contains("profile") {
+        let account = o.text(dir.A_SAM_ACCOUNT_NAME)
+        m.text("preferred_username", account)
+        m.text("name", if o.text(dir.A_DISPLAY_NAME).is_empty() { account } else { o.text(dir.A_DISPLAY_NAME) })
+        c.put_claim(mut m, o, "given_name", "givenName")
+        c.put_claim(mut m, o, "family_name", "sn")
+    }
+    if scope.contains("email") { c.put_claim(mut m, o, "email", "mail") }
+    if scope.contains("groups") {
+        let names: Vec<str> = []
+        for g in c.dit.groups_of(o.id) { if c.dit.get(g) is .Some(x) { if dir.is_security_group(x) && names.len() < MOST_GROUPS { names.push(x.text(dir.A_SAM_ACCOUNT_NAME)) } } }
+        names.sort()
+        m.list("groups", names)
+    }
+}
+
+/// The person behind an access token (OpenID Connect Core section 5.3).
+priv fn Core.person_for(mut c: Core, q: http.Request) -> Vec<u8> {
+    if q.method != "GET" && q.method != "POST" { return of(405, "{}") }
+    let h = q.header("authorization") ?? ""
+    if h.len() < 8 || std.text.ascii_lower_str(h[..7].clone()) != "bearer " { return no_bearer("Bearer") }
+    let wrong = "Bearer error=\"invalid_token\""
+    let .Some(g) = c.site.tokens.get_cloned(visit_key(h[7..].clone().trim())) else { return no_bearer(wrong) }
+    // The application may be gone, and so may the person's right to use it.
+    let allowed = if c.app(g.app) is .Some(a) { c.may_use(a, g.account) } else { false }
+    let .Some(o) = c.dit.get(g.account) else { return no_bearer(wrong) }
+    if !allowed || !c.still_good(g) { return no_bearer(wrong) }
+    let m = openid.Members.new()
+    m.text("sub", o.guid.text())
+    c.put_claims(mut m, o, g.scope)
+    http.respond_with(200, "application/json", guarded(""), std.bytes.of_str(m.done()))
+}

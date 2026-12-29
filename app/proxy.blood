@@ -1,4 +1,4 @@
-/// What this server offers over HTTPS: the account site, which `pkg/dc/site.blood` answers, and Kerberos
+/// What this server offers over HTTPS: the account site and OpenID Connect, which `pkg/dc` answers, and Kerberos
 /// (MS-KKDCP), for clients that cannot reach the KDC's own port. Microsoft's service
 /// passes messages on to any domain controller. This one answers for its own domain and passes on nothing.
 namespace bloodwood
@@ -23,6 +23,12 @@ pub fn Loop.proxy_piece(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, st
     if dc.is_site(r.path) {
         let secret = l.secret.clone()
         c.tx.push_bytes(provide { ServerKey(secret) } { l.core.answer_site(r) })
+        c.closing = true
+        return
+    }
+    if dc.is_openid(r.path) {
+        let key = l.openid_key.clone()
+        c.tx.push_bytes(provide { SealWith(key) } { l.core.answer_openid(r) })
         c.closing = true
         return
     }

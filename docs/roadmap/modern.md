@@ -12,7 +12,7 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 | NEW-003 | Encrypted timestamps can be refused | Stops clients from falling back to a form that can be guessed offline. | [RFC 9588](https://www.rfc-editor.org/rfc/rfc9588) | client-tested | MIT kinit and macOS kinit. `encrypted_timestamps = false` |
 | NEW-004 | Certificate sign-in without weak forms | Uses P-256, SHA-2 and exact mappings only. | [RFC 5349](https://www.rfc-editor.org/rfc/rfc5349) | client-tested | MIT kinit. See [certificates.md](../certificates.md) |
 | NEW-005 | Passkey registration | Lets a user add a passkey to an account. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | client-tested | Chromium and Firefox with simulated authenticators. See [the guide](../guide/passkeys.md) |
-| NEW-006 | Passkey sign-in | Signs a user in with a passkey in the browser. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | client-tested | The same. For the account site only, until NEW-010 |
+| NEW-006 | Passkey sign-in | Signs a user in with a passkey in the browser. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | client-tested | The same. For the account site, and for web applications through NEW-010 |
 | NEW-007 | Passkey policy | Chooses which authenticators are accepted, by attestation and user verification. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | partial | The user is always verified, and shared passkeys can be refused (`synced_passkeys`). No attestation, so no list of allowed models |
 | NEW-008 | Security keys for Kerberos | Turns a sign-in with a security key into a ticket. | [CTAP 2.2](https://fidoalliance.org/specs/fido-v2.2-ps-20250714/fido-client-to-authenticator-protocol-v2.2-ps-20250714.html) | not started | Needs a client part |
 | NEW-009 | Kerberos over HTTPS | Relays Kerberos for clients outside the network. | [MS-KKDCP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-kkdcp/5bcebb8d-b747-4ee5-9453-428aec1c5c38) | client-tested | MIT kinit, kvno and kpasswd. `kdc_proxy = true` |
@@ -21,16 +21,16 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 
 | ID | Item | What it does | Source | Status | Notes |
 |---|---|---|---|---|---|
-| NEW-010 | OpenID Connect provider | Signs users in to web applications with their directory account. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html) | not started |  |
-| NEW-011 | Provider metadata | Publishes endpoints and keys, so that applications configure themselves. | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) | not started |  |
-| NEW-012 | Authorization code flow with PKCE, for every client | Protects the code from being stolen. | [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636), [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) | not started | The only browser flow |
+| NEW-010 | OpenID Connect provider | Signs users in to web applications with their directory account. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html) | client-tested | Apache `mod_auth_openidc`. `openid = true`. See [the guide](../guide/web-applications.md) |
+| NEW-011 | Provider metadata | Publishes endpoints and keys, so that applications configure themselves. | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) | client-tested | The same. Also at the address of OpenID Connect Discovery |
+| NEW-012 | Authorization code flow with PKCE, for every client | Protects the code from being stolen. | [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636), [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) | client-tested | The same. PKCE cannot be switched off |
 | NEW-013 | Pushed authorization requests | Keeps request details out of the browser. | [RFC 9126](https://www.rfc-editor.org/rfc/rfc9126) | not started |  |
 | NEW-014 | Tokens bound to a key (DPoP) | Makes a stolen token useless without its key. | [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) | not started |  |
 | NEW-015 | Tokens bound to a client certificate | Does the same with mutual TLS. | [RFC 8705](https://www.rfc-editor.org/rfc/rfc8705) | not started |  |
 | NEW-016 | JWT access tokens | Gives access tokens a standard form that services can check alone. | [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068) | not started |  |
 | NEW-017 | Device authorization | Signs in on devices without a browser. | [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628) | not started |  |
 | NEW-018 | Token exchange | Trades a Kerberos ticket or token for one with a narrower purpose. | [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693) | not started |  |
-| NEW-019 | Step-up sign-in | Asks for a stronger or fresher sign-in when an application needs it. | [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470) | not started |  |
+| NEW-019 | Step-up sign-in | Asks for a stronger or fresher sign-in when an application needs it. | [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470) | partial | `prompt=login` and `max_age` work, and `amr` says how somebody signed in. No `acr_values` |
 | NEW-020 | Token introspection | Tells a service whether a token still counts. | [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) | not started |  |
 
 ## Other systems and workloads

@@ -1,0 +1,130 @@
+/// What an application may ask for, and the rules for it (OpenID Connect Core 1.0, RFC 6749, RFC 7636,
+/// RFC 9700). Only the code flow exists here, and always with PKCE.
+namespace openid
+
+/// Whether an application may be reached back at this address: one that nobody on the way can read, or one on
+/// the person's own machine (RFC 8252 section 7.3).
+pub fn is_good_redirect(url: str) -> bool {
+    if url.len() > 1000 || url.contains("#") { return false }
+    for c in std.bytes.of_str(url) { if c <= 0x20 || c >= 0x7f || (c is '"' | '<' | '>' | 92 | '^' | '`' | '{' | '|' | '}') { return false } }
+    let secure = url.starts_with("https://")
+    if !secure && !url.starts_with("http://") { return false }
+    let rest: str = url[if secure { 8u64 } else { 7 }..].clone()
+    let end = rest.len()
+    for mark in ["/", "?"] { end = std.num.min(end, rest.find(mark) ?? end) }
+    let at: str = rest[..end].clone()
+    if at.is_empty() || at.contains("@") { return false }
+    if secure { return true }
+    for host in ["127.0.0.1", "[::1]", "localhost"] { if at == host || at.starts_with("$host:") { return true } }
+    false
+}
+
+/// An address on this very computer without its port. A program there gets another port each time it runs
+/// (RFC 8252 section 7.3).
+priv fn without_port(url: str) -> Option<str> {
+    for host in ["http://127.0.0.1", "http://[::1]"] {
+        if !url.starts_with(host) { continue }
+        let rest: str = url[host.len()..].clone()
+        if !rest.starts_with(":") { return if rest.is_empty() || rest.starts_with("/") || rest.starts_with("?") { .Some(url.clone()) } else { .None } }
+        let end = std.num.min(rest.find("/") ?? rest.len(), rest.find("?") ?? rest.len())
+        let port = std.num.parse_i64(rest[1..end].clone()) catch { _ => return .None }
+        if port < 1 || port > 65535 { return .None }
+        return .Some("$host${rest[end..]}")
+    }
+    .None
+}
+
+/// Whether an application that is registered for one address may use another: only the same one, letter for
+/// letter, except for the port on the person's own computer.
+pub fn may_go_back(registered: str, asked: str) -> bool {
+    if !is_good_redirect(asked) { return false }
+    if registered == asked { return true }
+    let .Some(a) = without_port(registered) else { return false }
+    let .Some(b) = without_port(asked) else { return false }
+    a == b
+}
+
+/// Whose ID token an application still has from before, as it says. Nobody has checked the token, so this can
+/// only be a reason to say no.
+priv fn hinted(token: str) -> str {
+    let p = token.split(".")
+    if p.len() != 3 { return "" }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(p[1]), .UrlNoPad) catch { _ => return "" }
+    try { std.json.Cursor.new(raw).field("sub")?.as_str()? } catch { std.json.Bad { .. } => "" }
+}
+
+/// A request for a sign-in that keeps to the rules.
+pub struct Ask {
+    pub client: str
+    pub redirect: str
+    pub state: str
+    pub nonce: str
+    pub scope: Vec<str>
+    pub challenge: str
+    /// The person has to sign in anew.
+    pub anew: bool
+    /// Nothing may be asked of the person.
+    pub silent: bool
+    /// How many seconds old the sign-in may be.
+    pub max_age: Option<i64>
+    /// The only person it may be, if the application said so.
+    pub person: str
+}
+
+/// Why a request is refused, in the words of the standards.
+pub struct Refusal { pub code: str, pub text: str }
+
+priv fn refuse(code: str, text: str) -> Refusal { Refusal { code: code.clone(), text: text.clone() } }
+
+pub const SCOPES: [str; 4] = ["openid", "profile", "email", "groups"]
+
+priv fn is_plain(s: str) -> bool {
+    for c in std.bytes.of_str(s) { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c is '-' | '.' | '_' | '~')) { return false } }
+    true
+}
+
+/// Read a request whose client and return address have been found to be right already.
+pub fn read_ask(f: Vec<(str, str)>) -> Result<Ask, Refusal> {
+    if !field(f, "request").is_empty() { return .Err(refuse("request_not_supported", "Requests as signed objects are not supported")) }
+    if !field(f, "request_uri").is_empty() { return .Err(refuse("request_uri_not_supported", "Requests by reference are not supported")) }
+    if field(f, "response_type") != "code" { return .Err(refuse("unsupported_response_type", "Only response_type=code is offered")) }
+    let mode = field(f, "response_mode")
+    if !mode.is_empty() && mode != "query" { return .Err(refuse("invalid_request", "Only response_mode=query is offered")) }
+    let scope: Vec<str> = []
+    // Unknown scopes are left out, as the standard asks for.
+    for s in field(f, "scope").split(" ") { if SCOPES.any({ k => k == s }) && !scope.contains(s) { scope.push(s.clone()) } }
+    if !scope.contains("openid") { return .Err(refuse("invalid_scope", "The scope has to contain openid")) }
+    let challenge = field(f, "code_challenge")
+    if challenge.is_empty() { return .Err(refuse("invalid_request", "PKCE is needed: send code_challenge with code_challenge_method=S256")) }
+    if field(f, "code_challenge_method") != "S256" || challenge.len() != 43 || !is_plain(challenge) { return .Err(refuse("invalid_request", "Only code_challenge_method=S256 is offered")) }
+    let nonce = field(f, "nonce")
+    if nonce.len() > 512 || field(f, "state").len() > 2048 { return .Err(refuse("invalid_request", "The nonce or the state is too long")) }
+    let prompt = field(f, "prompt").split(" ")
+    let silent = prompt.contains("none")
+    if silent && prompt.len() > 1 { return .Err(refuse("invalid_request", "prompt=none stands alone")) }
+    let age = field(f, "max_age")
+    let max_age: Option<i64> = .None
+    if !age.is_empty() {
+        let n = std.num.parse_i64(age) catch { _ => return .Err(refuse("invalid_request", "max_age is not a number")) }
+        if n < 0 || n > 1_000_000_000 { return .Err(refuse("invalid_request", "max_age is out of range")) }
+        max_age = .Some(n)
+    }
+    .Ok(Ask { client: field(f, "client_id"), redirect: field(f, "redirect_uri"), state: field(f, "state"), nonce, scope, challenge, anew: prompt.contains("login") || prompt.contains("select_account"), silent, max_age, person: hinted(field(f, "id_token_hint")) })
+}
+
+/// Whether whoever holds this verifier made that challenge (RFC 7636 section 4.6).
+pub fn proves(verifier: str, challenge: str) -> bool {
+    if verifier.len() < 43 || verifier.len() > 128 || !is_plain(verifier) { return false }
+    std.crypto.ct_eq(std.bytes.of_str(std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)), std.bytes.of_str(challenge))
+}
+
+/// The name and secret in an `Authorization: Basic` header. Both are encoded once more (RFC 6749 section 2.3.1).
+pub fn read_basic(header: str) -> Option<(str, str)> {
+    if header.len() < 6 || std.text.ascii_lower_str(header[..6].clone()) != "basic " { return .None }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(header[6..].clone().trim()), .Standard) catch { _ => return .None }
+    let text = std.text.from_utf8_slice(raw) catch { _ => return .None }
+    let cut = text.find(":") catch { _ => return .None }
+    let name = decode(text[..cut].clone()) catch { _ => return .None }
+    let secret = decode(text[cut + 1..].clone()) catch { _ => return .None }
+    .Some((name, secret))
+}

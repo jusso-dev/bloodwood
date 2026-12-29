@@ -12,6 +12,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 | [Group Policy](group-policy.md) | Policies, where they are linked, and the order they win in |
 | [Signing in](sign-in.md) | Kerberos, SPAKE, armoring, Kerberos over HTTPS, delegation, tickets |
 | [Passkeys](passkeys.md) | The account site, where people add passkeys and sign in with them |
+| [Web applications](web-applications.md) | OpenID Connect: let web applications sign people in with their account |
 | [Sign-in with certificates](../certificates.md) | Smart cards and other certificates |
 | [DNS and sites](dns.md) | Zones, records, forwarding, sites and subnets |
 | [Several servers](servers.md) | Add a server, replication, operations master roles, a server that is gone |
@@ -30,6 +31,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 | Active Directory Domains and Trusts | `bloodwood trust` |
 | Group Policy Management | The console's [Group Policy page](group-policy.md#links-in-the-console) or `bloodwood gpo` for links. Microsoft's console or `samba-tool gpo` for what is in a policy |
 | DNS Manager | `bloodwood dns` |
+| AD FS | [`openid = true`](web-applications.md) and `bloodwood app` |
 | ADSI Edit | The console's Attributes page, or `bloodwood set` and `search` |
 | `ntdsutil`, `netdom query fsmo` | `bloodwood roles` |
 | `repadmin /showrepl` | `bloodwood repl` |

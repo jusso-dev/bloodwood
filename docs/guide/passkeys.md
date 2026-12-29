@@ -7,13 +7,13 @@ only answers the site that it was made for. The server keeps the public half, wh
 Bloodwood has a small web page, the **account site**, where people add passkeys, sign in with them and
 remove them. It is off by default.
 
-**Who may:** whoever runs the server turns the site on. After that everybody whose account may sign in can
+**Who may:** whoever runs the server turns the site on. After that everybody with a user account that may sign in can
 add passkeys to their own account, and nobody can through the site to another. Administrators can list and
 remove everybody's.
 
-**What a passkey is good for today:** the account site only. It gives no Kerberos ticket, so computers, file
-shares and LDAP programs still need a password or a [certificate](../certificates.md). Signing in to web
-applications with it [comes next](../direction.md#what-comes-next).
+**What a passkey is good for today:** the account site, and [web applications](web-applications.md) that send people
+there. It gives no Kerberos ticket, so computers, file shares and LDAP programs still need a password or a
+[certificate](../certificates.md).
 
 ## Turn it on
 

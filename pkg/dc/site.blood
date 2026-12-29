@@ -19,6 +19,9 @@ priv const MOST_AT_ONCE: u64 = 20
 /// `__Host-` makes the browser insist on TLS, on this very host and on the whole site.
 priv const COOKIE: str = "__Host-bloodwood"
 
+/// Whether an account is somebody's, or a service's, and not a computer's or another domain's.
+priv fn Core.is_person(c: Core, o: dir.Obj) -> bool { !c.dit.is_a(o, "computer") && (o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & (dir.UAC_INTERDOMAIN | dir.UAC_WORKSTATION | dir.UAC_SERVER) == 0 }
+
 /// Somebody who has signed in.
 priv struct Visit {
     account: u64
@@ -37,6 +40,9 @@ pub struct Site {
     priv visits: Map<str, Visit>
     /// How often each passkey says it was used, for those that count.
     priv counts: Map<str, u32>
+    /// What was given to web applications, by hash: codes and tokens.
+    priv codes: Map<str, Code> = Map.new()
+    priv tokens: Map<str, Grant> = Map.new()
 }
 
 pub fn Site.new() -> Site { Site { secret: [], visits: Map.new(), counts: Map.new() } }
@@ -136,8 +142,11 @@ priv fn Core.site_step(mut c: Core, q: http.Request) -> Answer needs { Store, Pu
             Answer { status: 200, body: std.json.encode(Question { challenge: url64(q), site: c.config.passkey_domain.clone() }) }
         }
         "/account/passkey" => c.by_passkey(std.json.decode<ByPasskey>(text) catch { _ => return bad })
+        "/account/app" if c.config.openid => c.ask_for_app(std.json.decode<ForApp>(text) catch { _ => return bad })
+        "/account/enter" if c.config.openid => c.enter_app(visit, visit_key(token), std.json.decode<ForApp>(text) catch { _ => return bad })
         "/account/leave" => {
             let _ = c.site.visits.remove(visit_key(token))
+            c.end_grants(visit_key(token))
             let a = c.state(.None)
             // An empty value that is over at once.
             Answer { cookie: "; Max-Age=0", ..a }
@@ -211,7 +220,7 @@ priv fn Core.welcome(mut c: Core, account: u64, key: Vec<u8>) -> Answer needs { 
     Answer { cookie: token, ..a }
 }
 
-priv fn Core.passkeys_of(c: Core, o: dir.Obj) -> Vec<(Vec<u8>, passkey.Stored, passkey.Data)> {
+fn Core.passkeys_of(c: Core, o: dir.Obj) -> Vec<(Vec<u8>, passkey.Stored, passkey.Data)> {
     let out: Vec<(Vec<u8>, passkey.Stored, passkey.Data)> = []
     for b in c.dit.credentials_of(o) {
         // Other programs keep other keys here, and they may write what they like.
@@ -249,6 +258,12 @@ priv fn Core.by_password(mut c: Core, p: ByPassword) -> Answer needs { Store, st
     let wrong = no(403, WRONG)
     if p.name.is_empty() || p.name.len() > 255 || p.password.is_empty() || p.password.len() > 1024 { return wrong }
     let .Some(account) = c.user_named(p.name, p.password) else { return wrong }
+    let person = if c.dit.get(account) is .Some(o) { c.is_person(o) } else { false }
+    if !person {
+        c.log("sign-in to the account site failed for '${plain(p.name)}': it is not a person's account")
+        let _ = try crypt.string_to_key(crypt.AES256_SHA1, p.password, b"none", 0)
+        return wrong
+    }
     // This page does not wait for the PDC emulator's opinion.
     let asks = c.asks_pdc
     c.asks_pdc = false
@@ -280,7 +295,7 @@ priv fn refusal_words(why: dir.Refusal) -> str {
 
 /// A question that only this server can have asked: a random value, when it ends, and a mark over both,
 /// what it is for and whom it is for. Nothing has to be remembered until it is answered.
-priv fn Core.site_question(c: Core, purpose: str, account: u64) -> Vec<u8> needs { std.sys.Random } fails { Refused } {
+fn Core.site_question(c: Core, purpose: str, account: u64) -> Vec<u8> needs { std.sys.Random } fails { Refused } {
     let out = std.sys.Random.bytes(16) catch { _ => fail Refused { code: krb.E_GENERIC } }
     out.push_bytes(dir.id_bytes((c.dit.now + ASK_LIFE).to_u64()))
     out.push_bytes(c.question_mark(purpose, account, out))
@@ -295,7 +310,7 @@ priv fn Core.question_mark(c: Core, purpose: str, account: u64, front: [u8]) -> 
 }
 
 /// Whether this server asked this, for this purpose, and not too long ago.
-priv fn Core.has_asked(c: Core, purpose: str, account: u64, q: [u8]) -> bool {
+fn Core.has_asked(c: Core, purpose: str, account: u64, q: [u8]) -> bool {
     if q.len() != 56 { return false }
     if !std.crypto.ct_eq(c.question_mark(purpose, account, q[..24]), q[24..]) { return false }
     dir.value_id(q[16..24]).to_i64() > c.dit.now
@@ -344,6 +359,7 @@ priv fn Core.check_passkey(mut c: Core, p: ByPasskey) -> Result<u64, (str, str)>
     if !c.first_use("passkey ${std.enc.hex_str(asked)}") { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: the same answer came twice", "")) }
     if k.2.may_sync() && !c.config.synced_passkeys { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: shared passkeys are not taken any more", "Passkeys that several devices share are not accepted here any more.")) }
     if c.is_shut_out(o) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: ${dir.Refusal.LockedOut}", refusal_words(.LockedOut))) }
+    if !c.is_person(o) { return .Err(("'${o.text(dir.A_SAM_ACCOUNT_NAME)}' is not a person's account", "")) }
     if c.dit.sign_in_refusal(o, false) is .Some(why) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: $why", refusal_words(why))) }
     // A count that does not grow means that there are two of a passkey that cannot be copied.
     let name = std.enc.hex_str(id)

@@ -103,6 +103,7 @@ know, and says which. A changed port or address also has to be corrected in [DNS
 | `passkey_addresses` | none | The addresses that people open it at, if not this server's name with `https_port` |
 | `passkey_domain` | none | The domain that passkeys belong to, if not this one |
 | `synced_passkeys` | `true` | Take passkeys that a person's devices share |
+| `openid` | `false` | Let web applications sign people in. See [Web applications](web-applications.md) |
 | `https_port` | `10443` | The port of Kerberos over HTTPS and the account site |
 | `ticket_hours` | `10` | How long a Kerberos ticket lasts |
 | `renew_days` | `7` | How long it can be renewed. `0` turns renewing off |
@@ -127,6 +128,7 @@ Clients expect the standard ports: 53, 88, 135, 389, 445, 464, 636, 3268, 3269 a
 | `sysvol/` | The files of Group Policy |
 | `sysvol.whole` | Says that this server has all of those files |
 | `tls/ca.pem` | The authority that clients trust. This one file may be given to anybody |
+| `openid.key` | The key that signs tokens for web applications, made when `openid` is first on |
 | `tls/server.pem`, `tls/server.key` | The certificate for TLS and Kerberos, and its key. You can put your own there. See [certificates](../certificates.md#the-servers-own-certificate) |
 | `partners` | On a server that joined: whom it joined through, and that server's authority |
 | `ldapi` | The socket that the admin commands use, while the server runs |

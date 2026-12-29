@@ -1,0 +1,316 @@
+/// OpenID Connect, with an application and a browser made up for the tests.
+namespace dc
+
+/// Signs with a mark that the tests can recognise.
+layer MarkKey: TokenKey {
+    fn seal(message: Vec<u8>) -> Vec<u8> {
+        let out: Vec<u8> = std.crypto.sha256(message).to_vec()
+        out.push_bytes(std.crypto.sha256(message))
+        out
+    }
+    fn point() -> Vec<u8> { Vec.filled(65, 4) }
+}
+
+priv const BACK: str = "https://wiki.example.test/cb?from=login"
+priv const VERIFIER: str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+priv const CHALLENGE: str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+priv fn app_lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+    let c = site_lab()?
+    c.config.openid = true
+    c.dit.begin()
+    let who = dir.Viewer.system()
+    let folder = "CN=$APP_FOLDER,CN=Services,CN=Configuration,DC=corp,DC=example,DC=test"
+    let _ = c.dit.add(who, folder, [dir.put("objectClass", "container")], dir.How {})?
+    for a in [("wiki", "secret=${visit_key("s3cret:%")}"), ("tool", "public"), ("vault", "public;group=S-1-5-32-544"), ("broken", "public;group=nonsense"), ("damaged", "secret="), ("empty", "nothing"), ("both", "public;secret=${visit_key("x")}")] {
+        let _ = c.dit.add(who, "CN=${a.0},$folder", [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", APP_KIND), dir.put("displayName", "The ${a.0}"),
+            dir.put_all("serviceBindingInformation", [BACK, "http://127.0.0.1:8400/cb", "http://insecure.example.test/cb"]), dir.put_all("keywords", a.1.split(";"))], dir.How {})?
+    }
+    let _ = c.dit.commit()
+    add_ann(mut c)?
+    c
+}
+
+/// An application's request, with its parts changed or left out by the tests.
+priv fn query(app: str, more: str) -> str { "client_id=$app&redirect_uri=${openid.encode(BACK)}&response_type=code&scope=openid+profile+groups&state=st%26te&nonce=n1&code_challenge=$CHALLENGE&code_challenge_method=S256$more" }
+
+/// Open the page for an application and go on as far as it goes. The answer's status, and its address or problem.
+priv fn go_on(mut b: Browser, mut c: Core, q: str) -> (str, str) needs { Store, PublicKeys, std.sys.Random } {
+    let a = b.send(mut c, "/account/app", "{\"query\":${std.json.encode(q.clone())},\"since\":\"\"}")
+    if a.0 != "200" { return (a.0, in_json(a.1, "problem")) }
+    if !in_json(a.1, "go").is_empty() { return (a.0, in_json(a.1, "go")) }
+    let r = b.send(mut c, "/account/enter", "{\"query\":${std.json.encode(q.clone())},\"since\":\"${in_json(a.1, "since")}\"}")
+    (r.0.clone(), if r.0 == "200" { in_json(r.1, "go") } else { in_json(r.1, "problem") })
+}
+
+/// One field of an address.
+priv fn from_url(url: str, name: str) -> str { openid.field(openid.read_form(url[(url.find("?") ?? 0) + 1..].clone()) ?? [], name) }
+
+priv fn token_request(mut c: Core, form: str, basic: str) -> (str, str) needs { Store, TokenKey, std.sys.Random } {
+    let h: Vec<(str, str)> = [("content-type", "application/x-www-form-urlencoded")]
+    if !basic.is_empty() { h.push(("authorization", "Basic ${std.enc.base64_str(std.bytes.of_str(basic), .Standard)}")) }
+    let t = dir.bytes_text(c.answer_openid(http.Request { method: "POST", path: "/openid/token", headers: h, body: dir.text_bytes(form) }))
+    let body: str = t[(t.find("\r\n\r\n") ?? 0) + 4..].clone()
+    (t[9..12].clone(), body)
+}
+
+priv fn trade_form(code: str, more: str) -> str { "grant_type=authorization_code&code=$code&redirect_uri=${openid.encode(BACK)}&code_verifier=$VERIFIER$more" }
+
+priv fn person(mut c: Core, token: str) -> (str, str) needs { Store, TokenKey, std.sys.Random } {
+    let t = dir.bytes_text(c.answer_openid(http.Request { method: "GET", path: "/openid/userinfo", headers: [("authorization", "Bearer $token")] }))
+    let body: str = t[(t.find("\r\n\r\n") ?? 0) + 4..].clone()
+    (t[9..12].clone(), body)
+}
+
+/// The claims in a token whose signature has the mark.
+priv fn claims_of(token: str) -> str {
+    let p = token.split(".")
+    if p.len() != 3 { return "" }
+    let mark: Vec<u8> = std.crypto.sha256(std.bytes.of_str("${p[0]}.${p[1]}")).to_vec()
+    mark.push_bytes(mark.clone())
+    if from_url64(p[2]) != mark { return "" }
+    dir.bytes_text(from_url64(p[1]))
+}
+
+test "an application signs somebody in" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        // First they have to sign in, and nothing is said about anybody before that.
+        assert go_on(mut b, mut c, query("wiki", "")) == ("403", "Sign in again.")
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let r = go_on(mut b, mut c, query("wiki", ""))
+        assert r.0 == "200" && r.1.starts_with("$BACK&code=") && from_url(r.1, "state") == "st&te" && from_url(r.1, "iss") == SITE
+        let t = token_request(mut c, trade_form(from_url(r.1, "code"), ""), "wiki:s3cret%3A%25")
+        assert t.0 == "200" && in_json(t.1, "token_type") == "Bearer" && in_json(t.1, "scope") == "openid profile groups"
+        let claims = claims_of(in_json(t.1, "id_token"))
+        assert in_json(claims, "iss") == SITE && in_json(claims, "aud") == "wiki" && in_json(claims, "nonce") == "n1" && in_json(claims, "preferred_username") == "ann" && claims.contains("\"amr\":[\"pwd\"]") && claims.contains("\"groups\":[\"Domain Users\",\"Users\"]")
+        assert in_json(claims, "at_hash") == openid.half_hash(in_json(t.1, "access_token")) && !claims.contains("email")
+        let p = person(mut c, in_json(t.1, "access_token"))
+        assert p.0 == "200" && in_json(p.1, "sub") == in_json(claims, "sub") && in_json(p.1, "name") == "ann"
+        // The code again: somebody has it who should not, so the token goes too.
+        assert token_request(mut c, trade_form(from_url(r.1, "code"), ""), "wiki:s3cret%3A%25").1.contains("invalid_grant") && c.logged("CAME TWICE")
+        assert person(mut c, in_json(t.1, "access_token")).0 == "401"
+    }
+}
+
+test "a browser goes back to registered addresses only" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        for bad in ["https://evil.example.test/cb", "https://wiki.example.test/cb", "https://wiki.example.test/cb?from=login&x=1", "http://insecure.example.test/cb", ""] {
+            let q = query("wiki", "").replace(openid.encode(BACK), openid.encode(bad))
+            assert go_on(mut b, mut c, q).0 == "400"
+            // Nor by leaving out the first step.
+            let since = in_json(b.send(mut c, "/account/app", "{\"query\":${std.json.encode(query("wiki", ""))},\"since\":\"\"}").1, "since")
+            let r = b.send(mut c, "/account/enter", "{\"query\":${std.json.encode(q)},\"since\":\"$since\"}")
+            assert r.0 == "400" && !r.1.contains("code=")
+        }
+        for app in ["damaged", "empty", "both"] { assert go_on(mut b, mut c, query(app, "")).0 == "400" }
+        // A program on this computer has another port each time.
+        let there = go_on(mut b, mut c, query("tool", "").replace(openid.encode(BACK), openid.encode("http://127.0.0.1:53117/cb")))
+        assert there.0 == "200" && there.1.starts_with("http://127.0.0.1:53117/cb?code=")
+        assert go_on(mut b, mut c, query("nobody", "")).0 == "400" && go_on(mut b, mut c, query("WIKI", "")).0 == "400" && go_on(mut b, mut c, query("wiki", "&client_id=tool")).0 == "400"
+        // Other faults go back to the application, with its state.
+        let r = go_on(mut b, mut c, query("wiki", "").replace("&code_challenge=$CHALLENGE", ""))
+        assert r.0 == "200" && from_url(r.1, "error") == "invalid_request" && from_url(r.1, "state") == "st&te" && from_url(r.1, "code").is_empty()
+    }
+}
+
+/// A code for `ann` and an application.
+priv fn code_for(mut c: Core, app: str) -> str needs { Store, PublicKeys, std.sys.Random } {
+    let b = Browser {}
+    assert b.send(mut c, "/account/password", ANN).0 == "200"
+    from_url(go_on(mut b, mut c, query(app, "")).1, "code")
+}
+
+test "a code is good for one application, one address, one minute and one verifier" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let good = "wiki:s3cret%3A%25"
+        assert !code_for(mut c, "wiki").is_empty()
+        // Whose it is not.
+        for x in [("wiki:wrong", "invalid_client"), ("wiki:", "invalid_client"), ("nobody:x", "invalid_client"), ("tool:x", "invalid_client"), ("", "invalid_client")] {
+            let code = code_for(mut c, "wiki")
+            let r = token_request(mut c, trade_form(code, ""), x.0)
+            assert r.1.contains(x.1) && r.0 == "401"
+        }
+        let other = code_for(mut c, "wiki")
+        assert token_request(mut c, trade_form(other, "&client_id=tool"), "").1.contains("invalid_grant")
+        for change in [(VERIFIER.clone(), "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXl"), ("&code_verifier=$VERIFIER", ""), (openid.encode(BACK), openid.encode("http://127.0.0.1:8400/cb")), ("authorization_code", "password"), ("code=", "code=x")] {
+            let code = code_for(mut c, "wiki")
+            let r = token_request(mut c, trade_form(code, "").replace(change.0, change.1), good)
+            assert r.0 == "400" && !r.1.contains("token\"")
+        }
+        // One wrong verifier ends a code.
+        let once = code_for(mut c, "wiki")
+        assert token_request(mut c, trade_form(once, "").replace(VERIFIER, CHALLENGE), good).0 == "400" && token_request(mut c, trade_form(once, ""), good).0 == "400"
+        // Both ways to send a secret, but not at the same time. A public application has none.
+        let two = code_for(mut c, "wiki")
+        assert token_request(mut c, trade_form(two, "&client_id=wiki&client_secret=s3cret%3A%25"), good).1.contains("invalid_request")
+        assert token_request(mut c, trade_form(two, "&client_id=wiki&client_secret=s3cret%3A%25"), "").0 == "200"
+        let open = code_for(mut c, "tool")
+        assert token_request(mut c, trade_form(open, "&client_id=tool"), "").0 == "200"
+        let late = code_for(mut c, "wiki")
+        c.dit.now += CODE_LIFE
+        assert token_request(mut c, trade_form(late, ""), good).1.contains("invalid_grant")
+    }
+}
+
+test "groups, passwords and accounts count until the end" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        for app in ["vault", "broken"] { assert from_url(go_on(mut b, mut c, query(app, "")).1, "error") == "access_denied" }
+        let admin = Browser {}
+        assert admin.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        assert !from_url(go_on(mut admin, mut c, query("vault", "")).1, "code").is_empty()
+        // An account that is switched off between the code and the token, and after it.
+        let good = "wiki:s3cret%3A%25"
+        let first = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        let second = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        let token = in_json(token_request(mut c, trade_form(first, ""), good).1, "access_token")
+        assert person(mut c, token).0 == "200"
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), c.dit.find_account("ann") ?? 0, [dir.Mod { kind: .Replace, attr: "userAccountControl", values: [b"514"] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert token_request(mut c, trade_form(second, ""), good).1.contains("invalid_grant") && person(mut c, token).0 == "401" && go_on(mut b, mut c, query("wiki", "")).0 == "403"
+        assert person(mut c, "none").0 == "401"
+    }
+}
+
+/// Change one attribute of an object.
+priv fn change(mut c: Core, dn: str, attr: str, values: Vec<Vec<u8>>) needs { std.sys.Random } fails { dir.Fault } {
+    c.dit.begin()
+    c.dit.modify(dir.Viewer.system(), c.dit.resolve(dn)?, [dir.Mod { kind: .Replace, attr: attr.clone(), values: values.clone() }], dir.How { is_private: true })?
+    let _ = c.dit.commit()
+}
+
+priv const ANN_DN: str = "CN=Ann,CN=Users,DC=corp,DC=example,DC=test"
+
+test "what was given ends with the password, the group, the application and the time" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let good = "wiki:s3cret%3A%25"
+        let apps = "CN=$APP_FOLDER,CN=Services,CN=Configuration,DC=corp,DC=example,DC=test"
+        for what in ["nothing", "password", "secret", "application", "time", "sign-out", "lost group"] {
+            let c = app_lab()?
+            if what == "lost group" { change(mut c, "CN=wiki,$apps", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("group=${c.dit.sid_realm().domain.child(513).text()}")])? }
+            let b = Browser {}
+            assert b.send(mut c, "/account/password", ANN).0 == "200"
+            let code = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+            let later = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+            let token = in_json(token_request(mut c, trade_form(code, ""), good).1, "access_token")
+            assert person(mut c, token).0 == "200"
+            match what {
+                "password" => change(mut c, ANN_DN, "unicodePwd", [crypt.utf16le("\"Blue-Gum-Sap-2028\"")])?
+                "secret" => change(mut c, "CN=wiki,$apps", "keywords", [dir.text_bytes("secret=${visit_key("another")}")])?
+                "application" => change(mut c, "CN=wiki,$apps", "keywords", [])?
+                "time" => c.dit.now += ACCESS_LIFE
+                "sign-out" => { let _ = b.send(mut c, "/account/leave", "{}") }
+                "lost group" => change(mut c, "CN=wiki,$apps", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("group=S-1-5-32-544")])?
+                _ => {}
+            }
+            // A new secret does not end what the old one got.
+            assert person(mut c, token).0 == (if what is "nothing" | "secret" { "200" } else { "401" })
+            assert token_request(mut c, trade_form(later, ""), good).0 == (if what == "nothing" { "200" } else if what is "secret" | "application" { "401" } else { "400" })
+        }
+    }
+}
+
+test "a passkey that is taken away ends what it opened" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let key = Device { seed: [3; 32], id: [1, 2, 3, 4] }
+        let _ = with_passkey(mut c, mut key)
+        let b = Browser {}
+        let ask = b.send(mut c, "/account/ask", "{}").1
+        assert b.send(mut c, "/account/passkey", key.answer(ask, SITE)).0 == "200"
+        let code = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        let t = token_request(mut c, trade_form(code, ""), "wiki:s3cret%3A%25").1
+        assert claims_of(in_json(t, "id_token")).contains("\"amr\":[\"pop\",\"user\"]") && person(mut c, in_json(t, "access_token")).0 == "200"
+        change(mut c, c.dit.dn(c.dit.find_account("administrator") ?? 0), dir.KEY_ATTR, [])?
+        assert person(mut c, in_json(t, "access_token")).0 == "401"
+    }
+}
+
+test "one account cannot take everybody's places, and computers are nobody" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let first = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        c.dit.now += 1
+        for _ in 0u64..MOST_EACH + 5 { assert go_on(mut b, mut c, query("wiki", "")).0 == "200" }
+        assert c.site.codes.len() == MOST_EACH && token_request(mut c, trade_form(first, ""), "wiki:s3cret%3A%25").0 == "400"
+        // Codes that nobody fetched are gone after their minute.
+        c.dit.now += CODE_LIFE
+        assert go_on(mut b, mut c, query("wiki", "")).0 == "200" && c.site.codes.len() == 1
+
+        c.dit.begin()
+        let _ = c.dit.add(dir.Viewer.system(), "CN=PC1,CN=Computers,DC=corp,DC=example,DC=test", [dir.put("objectClass", "computer"), dir.put("sAMAccountName", "PC1$$"),
+            dir.put_bytes("unicodePwd", crypt.utf16le("\"$PW\"")), dir.put("userAccountControl", "4096")], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        let pc = Browser {}
+        let r = pc.send(mut c, "/account/password", "{\"name\":\"PC1$$\",\"password\":\"$PW\"}")
+        assert r.0 == "403" && c.logged("not a person's account")
+    }
+}
+
+/// A token that names somebody, as far as anybody can tell without its signature.
+priv fn hint(sub: str) -> str {
+    let m = openid.Members.new()
+    m.text("sub", sub)
+    "&id_token_hint=e30.${url64(std.bytes.of_str(m.done()))}.x"
+}
+
+test "an application can ask for a new sign-in, or for none" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        assert from_url(go_on(mut b, mut c, query("wiki", "&prompt=none")).1, "error") == "login_required"
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        assert !from_url(go_on(mut b, mut c, query("wiki", "&prompt=none")).1, "code").is_empty()
+        c.dit.now += 100
+        assert go_on(mut b, mut c, query("wiki", "&prompt=login")).0 == "403" && go_on(mut b, mut c, query("wiki", "&max_age=50")).0 == "403" && go_on(mut b, mut c, query("wiki", "&max_age=200")).0 == "200"
+        // Opened, signed in anew, and on.
+        let q = std.json.encode(query("wiki", "&prompt=login"))
+        let since = in_json(b.send(mut c, "/account/app", "{\"query\":$q,\"since\":\"\"}").1, "since")
+        assert b.send(mut c, "/account/enter", "{\"query\":$q,\"since\":\"$since\"}").0 == "403"
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        assert b.send(mut c, "/account/enter", "{\"query\":$q,\"since\":\"$since\"}").0 == "200"
+        // A sign-in after the page was opened is new, however many seconds it took.
+        let zero = std.json.encode(query("wiki", "&max_age=0"))
+        let opened = in_json(b.send(mut c, "/account/app", "{\"query\":$zero,\"since\":\"\"}").1, "since")
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        c.dit.now += 5
+        assert b.send(mut c, "/account/enter", "{\"query\":$zero,\"since\":\"$opened\"}").0 == "200"
+        // The application knows somebody else.
+        let .Some(o) = c.dit.get(c.dit.find_account("ann") ?? 0) else { assert false; return }
+        let mine = o.guid.text()
+        assert !from_url(go_on(mut b, mut c, query("wiki", "&prompt=none${hint(mine)}")).1, "code").is_empty()
+        assert from_url(go_on(mut b, mut c, query("wiki", "&prompt=none${hint("somebody")}")).1, "error") == "login_required"
+        // A time that the browser made up.
+        assert b.send(mut c, "/account/enter", "{\"query\":$q,\"since\":\"AAAA\"}").0 == "403"
+    }
+}
+
+test "the provider describes itself, and only when it is on" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let get = "/.well-known/openid-configuration"
+        let t = dir.bytes_text(c.answer_openid(http.Request { method: "GET", path: get.clone() }))
+        assert t.starts_with("HTTP/1.1 200") && t.contains("\"issuer\":\"$SITE\"") && t.contains("\"code_challenge_methods_supported\":[\"S256\"]") && t.contains("\"jwks_uri\":\"$SITE/openid/keys\"")
+        assert dir.bytes_text(c.answer_openid(http.Request { method: "GET", path: "/openid/keys" })).contains("\"alg\":\"ES256\"")
+        let page = dir.bytes_text(c.answer_openid(http.Request { method: "GET", path: "/openid/authorize", query: "client_id=<script>" }))
+        assert page.contains("frame-ancestors 'none'") && !page.contains("<script>\n") && !page.contains("client_id=")
+        // The request as a form ends up in the address, written anew.
+        let sent = dir.bytes_text(c.answer_openid(http.Request { method: "POST", path: "/openid/authorize", body: b"client_id=wiki&state=a%0d%0aSet-Cookie:x" }))
+        assert sent.starts_with("HTTP/1.1 303") && sent.contains("Location: /openid/authorize?client_id=wiki&state=a%0D%0ASet-Cookie%3Ax\r\n")
+        c.config.openid = false
+        for p in [get, "/openid/keys", "/openid/authorize"] { assert dir.bytes_text(c.answer_openid(http.Request { method: "GET", path: p.clone() })).starts_with("HTTP/1.1 404") }
+        let b = Browser {}
+        assert b.send(mut c, "/account/app", "{\"query\":\"\",\"since\":\"\"}").0 == "403"
+    }
+}

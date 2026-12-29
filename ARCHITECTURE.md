@@ -12,7 +12,7 @@ owns the sockets, the clock and the disk.
    LDAP, KDC, kpasswd, DNS, locator, SMB, RPC, web services
      |        |       |       |        |        |
    ldap    krb pki   gss     dns   smb rpc ndr  web   wire formats
-           passkey                              http
+           passkey openid                       http
      |        |       |       |        |        |
      +--------+--- asn1 ------+--------+--------+
                     |
@@ -196,6 +196,21 @@ headers forbid anything from another place.
 
 A forest from before this learns the two attributes from the server with the schema role
 (`Core.prepare_passkeys`).
+
+## Web applications (`pkg/openid`, `pkg/dc/openid.blood`, `app/openid.blood`)
+
+`pkg/openid` holds the rules of OpenID Connect: forms, return addresses, requests, PKCE and tokens. An
+application is a `serviceConnectionPoint` in the configuration, with its addresses in
+`serviceBindingInformation` and the hash of its secret in `keywords`.
+
+The browser arrives at `/openid/authorize` and gets the account site's page. Its script passes the request on as
+it came, and the server checks it again at each step, so nothing about a request is kept before the person has
+signed in. The page goes back with a code. Codes and access tokens are kept in memory by their hash, and each use
+looks at the account, its password, its passkey and its groups again. The entry has to say that an application
+is public. One with neither that nor a secret counts as damaged.
+
+The program keeps the key that signs tokens and offers it as `TokenKey`. It is not the key for TLS and Kerberos,
+so nothing that was signed for one purpose is good for another.
 
 ## File sharing and remote procedure calls (`pkg/dc/smb_session.blood`, `rpc_*.blood`)
 

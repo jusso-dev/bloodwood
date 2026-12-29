@@ -48,7 +48,8 @@ protects or helps, and by whether real clients can test it:
 
 1. **Passkeys**: people can add them and sign in to the account site ([guide](guide/passkeys.md)). Kerberos
    tickets for them are still to come.
-2. **OpenID Connect**, so that web applications can use the same accounts.
+2. **OpenID Connect**: web applications can use the same accounts ([guide](guide/web-applications.md)). Sign-out
+   everywhere and tokens for other services are still to come.
 3. **SCIM and events**, so that other systems hear about joiners, leavers and risky sign-ins at once.
 4. **Keys that quantum computers cannot break**, first for TLS.
 

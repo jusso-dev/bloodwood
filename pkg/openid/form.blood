@@ -1,0 +1,83 @@
+/// Names and values as web addresses and forms carry them (`application/x-www-form-urlencoded`).
+namespace openid
+
+pub struct Bad { why: str }
+
+/// Far more than any request needs.
+priv const MOST_FIELDS: u64 = 50
+
+priv fn digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+priv fn decode(s: str) -> str fails { Bad } {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' {
+            if b.len() - i < 3 { fail Bad { why: "a % without two digits" } }
+            let .Some(h) = digit(b[i + 1]) else { fail Bad { why: "a % without two digits" } }
+            let .Some(l) = digit(b[i + 2]) else { fail Bad { why: "a % without two digits" } }
+            out.push(h * 16 + l)
+            i += 3
+        } else {
+            out.push(if b[i] == '+' { ' ' } else { b[i] })
+            i += 1
+        }
+    }
+    let text = std.text.from_utf8_slice(out) catch { _ => fail Bad { why: "text that is not UTF-8" } }
+    text
+}
+
+/// The fields of a form. OAuth forbids a name that comes twice (RFC 6749 section 3.1), and two readers could
+/// take different ones.
+pub fn read_form(s: str) -> Vec<(str, str)> fails { Bad } {
+    let out: Vec<(str, str)> = []
+    if s.is_empty() { return out }
+    let parts = s.split("&")
+    // Each name is compared with all others, and strangers send these.
+    if parts.len() > MOST_FIELDS { fail Bad { why: "too many fields" } }
+    for part in parts {
+        if part.is_empty() { continue }
+        let eq = part.find("=") ?? part.len()
+        let name = decode(part[..eq].clone())?
+        let value = if eq < part.len() { decode(part[eq + 1..].clone())? } else { "" }
+        if out.any({ f => f.0 == name }) { fail Bad { why: "'$name' comes twice" } }
+        out.push((name, value))
+    }
+    out
+}
+
+pub fn field(f: Vec<(str, str)>, name: str) -> str {
+    for x in f { if x.0 == name { return x.1.clone() } }
+    ""
+}
+
+/// Text as it can stand in an address.
+pub fn encode(s: str) -> str {
+    let out: Vec<u8> = []
+    let hex = b"0123456789ABCDEF"
+    for c in std.bytes.of_str(s) {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c is '-' | '.' | '_' | '~') { out.push(c) } else {
+            out.push('%')
+            out.push(hex[(c >> 4).to_u64()])
+            out.push(hex[(c & 15).to_u64()])
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// An address with more fields in it.
+pub fn with_fields(url: str, more: Vec<(str, str)>) -> str {
+    let out = url.clone()
+    let next: str = if url.contains("?") { "&" } else { "?" }
+    for f in more {
+        out.push("$next${encode(f.0)}=${encode(f.1)}")
+        next = "&"
+    }
+    out
+}

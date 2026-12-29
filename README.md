@@ -58,6 +58,7 @@ Everything here has been used by software that Bloodwood did not write.
 | Password sign-in with SPAKE, which gives a listener nothing to try passwords against | MIT Kerberos |
 | Kerberos over HTTPS, for people outside the network (off by default) | MIT Kerberos |
 | Passkeys: a small site where people add them, sign in and remove them (off by default) | Chromium and Firefox, with simulated authenticators |
+| OpenID Connect, so that web applications sign people in with their account (off by default) | Apache `mod_auth_openidc`, Chromium and Firefox |
 | Kerberos armoring (FAST), which hides sign-ins and can be required | MIT Kerberos |
 | Sign-in with certificates, such as those on smart cards (PKINIT), over P-256 or the 2048-bit group | MIT Kerberos, with OpenSSL as the authority |
 | Following changes with DirSync and change notifications | ldap3 |

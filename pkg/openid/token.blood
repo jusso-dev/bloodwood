@@ -1,0 +1,86 @@
+/// JSON objects and signed tokens (RFC 7515, RFC 7517, RFC 7519, RFC 7638).
+namespace openid
+
+/// An object that grows by one member at a time, in the order they are added.
+pub struct Members { priv out: str = "" }
+
+pub fn Members.new() -> Members { Members {} }
+
+priv fn Members.put(mut m: Members, name: str, value: str) {
+    m.out.push(if m.out.is_empty() { "{" } else { "," })
+    m.out.push("${quoted(name)}:$value")
+}
+
+priv fn quoted(s: str) -> str { std.json.encode(s.clone()) }
+
+pub fn Members.text(mut m: Members, name: str, v: str) { m.put(name, quoted(v)) }
+pub fn Members.number(mut m: Members, name: str, v: i64) { m.put(name, "$v") }
+pub fn Members.flag(mut m: Members, name: str, v: bool) { m.put(name, if v { "true" } else { "false" }) }
+pub fn Members.list(mut m: Members, name: str, v: Vec<str>) { m.put(name, "[${std.text.join(v.map({ x => quoted(x) }), ",")}]") }
+pub fn Members.done(m: Members) -> str { if m.out.is_empty() { "{}" } else { "${m.out}}" } }
+
+priv fn url64(b: [u8]) -> str { std.enc.base64_str(b, .UrlNoPad) }
+
+/// A P-256 key in JSON, from its uncompressed point.
+priv fn members_of(point: [u8]) -> (str, str) requires point.len() == 65 { (url64(point[1..33]), url64(point[33..65])) }
+
+/// The name of a key: its thumbprint.
+pub fn key_id(point: [u8]) -> str requires point.len() == 65 {
+    let (x, y) = members_of(point)
+    // These members in this order, without spaces (RFC 7638 section 3.2).
+    url64(std.crypto.sha256(std.bytes.of_str("{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"$x\",\"y\":\"$y\"}")))
+}
+
+/// The set of keys that a provider publishes.
+pub fn key_set(point: [u8]) -> str requires point.len() == 65 {
+    let (x, y) = members_of(point)
+    let k = Members {}
+    k.text("kty", "EC")
+    k.text("crv", "P-256")
+    k.text("x", x)
+    k.text("y", y)
+    k.text("use", "sig")
+    k.text("alg", "ES256")
+    k.text("kid", key_id(point))
+    "{\"keys\":[${k.done()}]}"
+}
+
+/// What has to be signed for a token.
+pub fn to_sign(point: [u8], claims: str) -> str requires point.len() == 65 {
+    let h = Members {}
+    h.text("alg", "ES256")
+    h.text("typ", "JWT")
+    h.text("kid", key_id(point))
+    "${url64(std.bytes.of_str(h.done()))}.${url64(std.bytes.of_str(claims))}"
+}
+
+pub fn signed(front: str, signature: [u8]) -> str { "$front.${url64(signature)}" }
+
+/// Ties an access token to the ID token that comes with it (OpenID Connect Core section 3.1.3.6).
+pub fn half_hash(token: str) -> str {
+    let h = std.crypto.sha256(std.bytes.of_str(token))
+    url64(h[..16])
+}
+
+/// A signature by ECDSA on P-256 in the form that tokens use: both numbers, 32 bytes each.
+pub fn plain_signature(der: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    if der.len() < 8 || der[0] != 0x30 || der[1].to_u64() != der.len() - 2 { return .None }
+    let at: u64 = 2
+    for _ in 0u64..2 {
+        if at + 2 > der.len() || der[at] != 2 { return .None }
+        let n = der[at + 1].to_u64()
+        at += 2
+        if n == 0 || n > 33 || at + n > der.len() { return .None }
+        let b = der[at..at + n].to_vec()
+        at += n
+        if n == 33 {
+            if b[0] != 0 { return .None }
+            b = b[1..].to_vec()
+        }
+        for _ in b.len()..32 { out.push(0) }
+        out.push_bytes(b)
+    }
+    if at != der.len() { return .None }
+    .Some(out)
+}

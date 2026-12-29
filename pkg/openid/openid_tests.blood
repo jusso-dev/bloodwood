@@ -1,0 +1,74 @@
+namespace openid
+
+test "forms are read in one way only" {
+    let f = read_form("a=1&b=x%20y+z&c=%C3%A9&d&e=")?
+    assert field(f, "b") == "x y z" && field(f, "c") == "é" && field(f, "d").is_empty() && field(f, "none").is_empty() && f.len() == 5
+    let many = "a0=1"
+    for i in 1u64..60 { many.push("&a$i=1") }
+    assert (try read_form(many)).is_err()
+    for bad in ["a=1&a=2", "a=1&%61=2", "a=%", "a=%4", "a=%zz", "a=%ff"] { assert (try read_form(bad)).is_err() }
+    assert encode("a b/é~") == "a%20b%2F%C3%A9~"
+    assert with_fields("https://x.test/cb", [("code", "a&b"), ("s", "1")]) == "https://x.test/cb?code=a%26b&s=1" && with_fields("https://x.test/cb?t=1", [("s", "2")]) == "https://x.test/cb?t=1&s=2"
+}
+
+test "answers go only where nobody can listen" {
+    for good in ["https://wiki.example.test/cb", "https://wiki.example.test:8443/cb?x=1", "http://127.0.0.1:8400/cb", "http://localhost/cb", "http://[::1]:9/cb"] { assert is_good_redirect(good) }
+    for bad in ["http://wiki.example.test/cb", "https://", "https:///cb", "https://u@wiki.example.test/cb", "https://wiki.example.test/cb#x", "javascript:alert(1)", "https://wiki.example.test/a b", "http://127.0.0.1.evil.test/", "http://localhost@evil.test/", "http://[::1].evil.test/", "ftp://127.0.0.1/", "https://x.test/\n", "https://x.test\\@evil.test/"] { assert !is_good_redirect(bad) }
+}
+
+priv fn ask(more: str) -> str {
+    match read_ask(read_form("client_id=wiki&redirect_uri=https%3A%2F%2Fwiki.example.test%2Fcb&state=s$more") ?? []) {
+        .Ok(_) => "ok"
+        .Err(r) => r.code.clone()
+    }
+}
+
+test "a request keeps to the code flow with PKCE" {
+    let pkce = "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
+    assert ask("&response_type=code&scope=openid$pkce") == "ok" && ask("&response_type=code&scope=openid+profile+unknown&prompt=login&max_age=60$pkce") == "ok"
+    assert ask("&response_type=code&scope=openid") == "invalid_request"
+    assert ask("&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM") == "invalid_request"
+    assert ask("&response_type=code&scope=openid&code_challenge=short&code_challenge_method=S256") == "invalid_request"
+    assert ask("&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=plain") == "invalid_request"
+    assert ask("&response_type=token&scope=openid$pkce") == "unsupported_response_type" && ask("&response_type=code+id_token&scope=openid$pkce") == "unsupported_response_type"
+    assert ask("&response_type=code&scope=profile$pkce") == "invalid_scope"
+    assert ask("&response_type=code&scope=openid&response_mode=fragment$pkce") == "invalid_request"
+    assert ask("&response_type=code&scope=openid&prompt=none+login$pkce") == "invalid_request" && ask("&response_type=code&scope=openid&max_age=-1$pkce") == "invalid_request"
+    assert ask("&response_type=code&scope=openid&request=x$pkce") == "request_not_supported" && ask("&response_type=code&scope=openid&request_uri=x$pkce") == "request_uri_not_supported"
+    // The example of RFC 7636, appendix B.
+    assert proves("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assert !proves("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXl", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM") && !proves("", "") && !proves("short", std.enc.base64_str(std.crypto.sha256(b"short"), .UrlNoPad))
+}
+
+test "the name and secret of an application come in a header" {
+    // "wiki:s:e%2Bc" in base64.
+    if read_basic("Basic ${std.enc.base64_str(b"wiki:s:e%2Bc", .Standard)}") is .Some(x) { assert x.0 == "wiki" && x.1 == "s:e+c" } else { assert false }
+    for bad in ["", "Basic", "Basic ", "Basic !!!", "Bearer abc", "Basic ${std.enc.base64_str(b"none", .Standard)}"] { assert read_basic(bad).is_none() }
+}
+
+test "tokens have the standards' forms" {
+    let point: Vec<u8> = [4]
+    point.push_bytes(std.enc.base64_decode_vec(b"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", .UrlNoPad)?)
+    point.push_bytes(std.enc.base64_decode_vec(b"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0", .UrlNoPad)?)
+    assert key_set(point).starts_with("{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\"") && key_id(point).len() == 43
+    let m = Members {}
+    m.text("na\"me", "O'Brien \"x\" \\ é")
+    m.number("n", -5)
+    m.flag("f", true)
+    m.list("l", ["a", "b\n"])
+    assert m.done() == "{\"na\\\"me\":\"O'Brien \\\"x\\\" \\\\ é\",\"n\":-5,\"f\":true,\"l\":[\"a\",\"b\\n\"]}" && (Members {}).done() == "{}"
+    // The example of OpenID Connect Core, appendix A.3.
+    assert half_hash("jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y") == "77QmUPtjPfzWtF2AnpK9RQ"
+    // Numbers that are shorter, and ones with a zero in front.
+    let der: Vec<u8> = [0x30, 0x26, 2, 1, 5, 2, 33, 0]
+    let big: [u8; 32] = [0x81; 32]
+    der.push_bytes(big)
+    if plain_signature(der) is .Some(p) { assert p.len() == 64 && p[31] == 5 && p[30] == 0 && p[32] == 0x81 } else { assert false }
+    for n in 0u64..der.len() { assert plain_signature(der.view_of()[0u64..n]).is_none() }
+}
+
+test "only the port on one's own computer may differ" {
+    assert may_go_back("https://wiki.example.test/cb", "https://wiki.example.test/cb") && may_go_back("http://127.0.0.1/cb", "http://127.0.0.1:53117/cb") && may_go_back("http://[::1]:1/cb?x=1", "http://[::1]:65535/cb?x=1")
+    for x in [("https://wiki.example.test/cb", "https://wiki.example.test:8443/cb"), ("http://127.0.0.1/cb", "http://127.0.0.1:1/other"), ("http://127.0.0.1/cb", "http://127.0.0.1:70000/cb"), ("http://127.0.0.1/cb", "http://127.0.0.1:x/cb"), ("http://127.0.0.1/cb", "http://127.0.0.1.evil.test/cb"),
+        ("http://127.0.0.1/cb", "http://127.0.0.1:1@evil.test/cb"), ("http://localhost/cb", "http://localhost:1/cb"), ("http://127.0.0.1/cb", "http://[::1]/cb"), ("", "")] { assert !may_go_back(x.0, x.1) }
+}

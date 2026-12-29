@@ -1,0 +1,117 @@
+/// OpenID Connect: the key that signs tokens, and the administrator's commands for applications.
+namespace bloodwood
+
+/// The secret half of the key, made on first use. It is not the server's TLS or Kerberos key, so that nothing
+/// signed for one purpose is good for another.
+pub fn openid_secret(home: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let path = "$home/openid.key"
+    if std.sys.Fs.exists(path) ?? false {
+        let k = std.sys.Fs.read(path) catch { _ => fail failure("Cannot read $path") }
+        if k.len() != 32 { fail failure("$path is damaged") }
+        if !tls.p256_scalar_valid(array(k)) { fail failure("$path is damaged") }
+        return k
+    }
+    loop {
+        let k = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
+        if k.len() != 32 { fail failure("The system has no random bytes") }
+        if !tls.p256_scalar_valid(array(k)) { continue }
+        write_private(path, k)?
+        return k
+    }
+}
+
+pub layer SealWith(secret: Vec<u8>): dc.TokenKey {
+    fn seal(message: Vec<u8>) -> Vec<u8> {
+        if secret.len() != 32 { return [] }
+        openid.plain_signature(tls.ecdsa_p256_sign(array(secret), std.crypto.sha256(message))) ?? []
+    }
+    fn point() -> Vec<u8> {
+        if secret.len() != 32 { return [] }
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        tls.p256_public(array(secret), mut out)
+        std.bytes.Bytes.into_vec(move out)
+    }
+}
+
+priv fn folder(p: Place) -> str { "CN=${dc.APP_FOLDER},CN=Services,${p.config}" }
+
+/// A client ID stands in addresses, in names and on command lines.
+priv fn is_client_id(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for c in std.bytes.of_str(s) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.') { return false } }
+    true
+}
+
+/// A new secret, and what the directory keeps of it.
+priv fn new_secret() -> (str, str) needs { std.sys.Random } fails { Failure } {
+    let raw = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
+    let secret = std.enc.base64_str(raw, .UrlNoPad)
+    (secret, "secret=${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(secret)))}")
+}
+
+pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Random } fails { Failure } {
+    let at = folder(p)
+    let kind = equal("serviceClassName", dc.APP_KIND)
+    if verb == "list" {
+        // Without the folder there are no applications yet.
+        let rows = c.find("CN=Services,${p.config}", 2, kind, ["cn", "displayName", "serviceBindingInformation", "keywords"], [])?
+        for r in rows {
+            let marks = r.values("keywords").map({ v => dir.bytes_text(v) })
+            say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: delete it and add it again)" }}")
+            for v in r.values("serviceBindingInformation") { say("    back to  ${safe(dir.bytes_text(v))}") }
+            for m in marks {
+                if !m.starts_with("group=") { continue }
+                let sid: str = m[6..].clone()
+                let g = c.find(p.base, 2, equal("objectSid", sid), ["sAMAccountName"], [])?
+                say("    only for  ${if g.len() == 1 { g[0].text("sAMAccountName") } else { "$sid, which is not there any more" }}")
+            }
+        }
+        if rows.is_empty() { say("There are no applications") }
+        return
+    }
+    let name = a.word(2, "the application's client ID")?
+    if !is_client_id(name) { fail failure("A client ID has small letters, digits, '-' and '.', and at most 64 of them") }
+    let dn = "CN=$name,$at"
+    match verb {
+        "add" => {
+            let urls: Vec<str> = []
+            for i in 3u64..a.words.len() {
+                if !openid.is_good_redirect(a.words[i]) { fail failure("'${a.words[i]}' is no address to go back to. It has to start with https://, or with http://127.0.0.1 or http://localhost for a program on the person's own computer") }
+                urls.push(a.words[i].clone())
+            }
+            if urls.is_empty() { fail failure("Missing the address that the application takes people back at") }
+            let marks: Vec<str> = []
+            if a.option("group") is .Some(g) {
+                let row = c.account(p, g, ["objectSid", "objectClass"])?
+                if !row.values("objectClass").any({ v => dir.bytes_text(v) == "group" }) { fail failure("'$g' is not a group") }
+                marks.push("group=${(sec.Sid { b: row.values("objectSid")[0].clone() }).text()}")
+            }
+            let secret = new_secret()?
+            marks.push(if a.option("public").is_some() { "public" } else { secret.1.clone() })
+            if c.find("CN=Services,${p.config}", 1, equal("cn", dc.APP_FOLDER), ["cn"], [])?.is_empty() {
+                c.call(.Add { dn: at.clone(), attrs: [dir.put("objectClass", "container")] }, [])?
+            }
+            let attrs: Vec<dir.Mod> = [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", dc.APP_KIND), dir.put("displayName", a.option("title") ?? name), dir.put_all("serviceBindingInformation", urls)]
+            attrs.push(dir.put_all("keywords", marks))
+            c.call(.Add { dn, attrs }, [])?
+            say("Added $name")
+            if a.option("public").is_none() { say("Its secret, which is not shown again: ${secret.0}") }
+        }
+        "secret" => {
+            let r = c.find(at, 1, equal("cn", name), ["keywords"], [])?
+            if r.len() != 1 { fail failure("There is no application called '$name'") }
+            if r[0].values("keywords").any({ v => dir.bytes_text(v) == "public" }) { fail failure("'$name' is public and has no secret. Delete it and add it again without --public") }
+            let secret = new_secret()?
+            let marks: Vec<str> = [secret.1.clone()]
+            for v in r[0].values("keywords") { if !dir.bytes_text(v).starts_with("secret=") { marks.push(dir.bytes_text(v)) } }
+            c.modify(dn, [dir.Mod { kind: .Replace, attr: "keywords", values: marks.map({ m => dir.text_bytes(m) }) }])?
+            say("The old secret does not work any more")
+            say("The new one, which is not shown again: ${secret.0}")
+        }
+        "delete" => {
+            c.call(.Delete { dn }, [])?
+            say("Deleted $name")
+        }
+        _ => fail failure("app takes list, add, secret or delete")
+    }
+}

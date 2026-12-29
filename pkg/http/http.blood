@@ -100,7 +100,9 @@ pub fn read(d: [u8], max_body: u64) -> Step {
 priv fn reason(status: u32) -> str {
     match status {
         200 => "OK"
+        303 => "See Other"
         400 => "Bad Request"
+        401 => "Unauthorized"
         403 => "Forbidden"
         404 => "Not Found"
         405 => "Method Not Allowed"

@@ -23,7 +23,8 @@ priv const PAGE: str = r"<!doctype html>
 <div id='waiting' class='row wait' role='status' hidden><span>Follow what your browser or device asks.</span><button id='cancel'>Cancel</button></div>
 
 <section id='outside' hidden>
-<h1 tabindex='-1'>Sign in</h1>
+<h1 id='title' tabindex='-1'>Sign in</h1>
+<p id='forapp' class='quiet' hidden></p>
 <p id='nokeys' class='quiet' hidden>This browser does not know passkeys. You can sign in with your password.</p>
 <button id='use' class='main'>Sign in with a passkey</button>
 <form id='password'>
@@ -203,9 +204,46 @@ function entry(k) {
   return li;
 }
 
+// Set when an application sent the person here: its request, as it stands in the address.
+let app = null;
+
+// Go back to the application, if the server agrees. It says where to.
+async function onward() {
+  const r = await ask('enter', { query: app.query, since: app.since });
+  location.replace(r.go);
+  // Leave the page as it is until the browser has gone.
+  await new Promise(() => {});
+}
+
+// Ask the server what the application wants, and show the form for it. Says whether the browser is leaving.
+async function forApp() {
+  const a = await ask('app', { query: app.query, since: '' });
+  if (a.go) { location.replace(a.go); return true; }
+  app.since = a.since;
+  app.anew = a.anew;
+  app.silent = a.silent;
+  at('title').textContent = 'Sign in to ' + a.app;
+  at('forapp').textContent = a.app + ' will learn who you are. It never sees your password or passkey.';
+  at('forapp').hidden = false;
+  document.title = 'Sign in to ' + a.app;
+  return false;
+}
+
+async function signedIn(s) {
+  show(s);
+  if (!app || !s.signed_in) return;
+  try {
+    await onward();
+  } catch (e) {
+    // Begin again, with the form in place and the reason above it.
+    if (!await forApp()) show({ signed_in: false });
+    throw e;
+  }
+}
+
 function show(s) {
   at('outside').hidden = s.signed_in;
-  at('inside').hidden = !s.signed_in;
+  at('inside').hidden = !s.signed_in || !!app;
   at('use').hidden = !able;
   at('nokeys').hidden = able;
   at('word').value = '';
@@ -223,14 +261,14 @@ at('use').onclick = () => run(async () => {
   const q = await ask('ask');
   const c = await person(signal => navigator.credentials.get({ signal, publicKey: { challenge: bytes(q.challenge), rpId: q.site, userVerification: 'required', timeout: 240000 } }));
   const r = c.response;
-  show(await ask('passkey', { id: text(c.rawId), page: text(r.clientDataJSON), data: text(r.authenticatorData), signature: text(r.signature), user: r.userHandle ? text(r.userHandle) : '' }));
+  await signedIn(await ask('passkey', { id: text(c.rawId), page: text(r.clientDataJSON), data: text(r.authenticatorData), signature: text(r.signature), user: r.userHandle ? text(r.userHandle) : '' }));
 });
 
 at('password').onsubmit = e => {
   e.preventDefault();
   run(async () => {
     try {
-      show(await ask('password', { name: at('name').value.trim(), password: at('word').value }));
+      await signedIn(await ask('password', { name: at('name').value.trim(), password: at('word').value }));
     } finally {
       at('word').value = '';
     }
@@ -259,7 +297,23 @@ at('add').onsubmit = e => {
 
 at('leave').onclick = () => run(async () => { show(await ask('leave')); });
 
-run(async () => { show(await ask('state')); });
+// Coming back with the browser's button finds the page as it was left: busy.
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+
+run(async () => {
+  if (location.pathname === '/openid/authorize') {
+    app = { query: location.search.slice(1), since: '' };
+    if (await forApp()) return;
+    if (app.silent) return onward();
+    const s = await ask('state');
+    if (s.signed_in && !app.anew) {
+      try { return await onward(); } catch (e) { if (e.status !== 403) throw e; }
+    }
+    show({ signed_in: false });
+    return;
+  }
+  show(await ask('state'));
+});
 "
 
 /// The project's mark, `docs/assets/icon.svg`.

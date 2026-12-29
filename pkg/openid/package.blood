@@ -1,0 +1,7 @@
+/// OpenID Connect and OAuth 2.0, the parts that a provider needs: requests, their rules, and tokens.
+/// Pure functions: no host access, and no signatures either. The server program makes those.
+Package {
+    name: "openid"
+    version: "0.1.0"
+    caps: []
+}

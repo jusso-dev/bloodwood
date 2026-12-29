@@ -64,6 +64,9 @@ The `passkeys` suite uses the account site in Chromium and Firefox (`passkeys.sh
 `linux-passkeys.sh` and `passkeys_check.py`), with the authenticators that they simulate for tests. It has an
 image of its own:
 `docker build -t bloodwood-browsers - < tests/interop/Dockerfile.browsers`.
+The `openid` suite protects two sites on Apache with `mod_auth_openidc` and visits them in both browsers
+(`openid.sh`, `linux-openid.sh`, `openid_check.py`). It uses the same image, and the two share
+`linux-browsers.sh` and `browser.py`.
 The `cards` suite signs in with certificates, using MIT Kerberos and an authority made by OpenSSL
 (`cards.sh`). `card_check.py` then sends requests that no proper client would.
 The `tickets` suite checks ticket rules with MIT Kerberos (`linux-tickets.sh`).
