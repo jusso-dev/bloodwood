@@ -142,6 +142,21 @@ pub struct Dit {
     pub next_id: u64
     /// The newest change seen from each other server: the up-to-dateness vector.
     pub seen: Map<sec.Guid, u64> = Map.new()
+    /// Deletions that have been forgotten here: the newest one from each server. Whoever has not heard of
+    /// them may still hold what was deleted.
+    pub forgotten: Map<sec.Guid, u64> = Map.new()
+    /// The stock of RIDs here is from the past, so somebody may have them already.
+    pub rids_stale: bool = false
+    /// The USN that this server had when it started, and the one up to which it has told others since. Nobody
+    /// can know more of it, unless it has gone back in time.
+    pub loaded_usn: u64 = 0
+    pub served_usn: u64 = 0
+    /// The lives of the servers, for noticing that one of them has gone back.
+    pub past: Past = Past {}
+    /// Another server knows changes of this one that are not here.
+    pub went_back: Option<WayBack> = .None
+    /// Accounts that the last merge gave the identifier of another one.
+    pub clashes: Vec<(u64, u64)> = []
     /// Unix seconds. The caller sets this before each operation.
     pub now: i64 = 0
     /// This server has partners but has not heard from any since it started. It may have lost a
@@ -173,6 +188,10 @@ pub struct Dit {
     priv old_next: u64 = 0
     priv old_seen: Map<sec.Guid, u64> = Map.new()
     priv old_confirmed: Vec<Role> = []
+    priv old_invocation: sec.Guid = sec.Guid { b: [0; 16] }
+    priv old_forgotten: Map<sec.Guid, u64> = Map.new()
+    priv old_stale: bool = false
+    priv old_past: Past = Past {}
     /// The schema from before the open transaction, once that has changed it.
     priv old_schema: Option<Schema> = .None
     priv schema_dirty: bool = false
@@ -419,6 +438,10 @@ pub fn Dit.begin(mut d: Dit) {
     d.old_next = d.next_id
     d.old_seen = d.seen.clone()
     d.old_confirmed = d.confirmed.clone()
+    d.old_invocation = d.invocation
+    d.old_forgotten = d.forgotten.clone()
+    d.old_stale = d.rids_stale
+    d.old_past = d.past.clone()
     d.schema_dirty = false
 }
 
@@ -438,6 +461,10 @@ pub fn Dit.abort(mut d: Dit) {
     d.next_id = d.old_next
     d.seen = d.old_seen.clone()
     d.confirmed = d.old_confirmed.clone()
+    d.invocation = d.old_invocation
+    d.forgotten = d.old_forgotten.clone()
+    d.rids_stale = d.old_stale
+    d.past = d.old_past.clone()
     // Last, because taking the new objects out of the indexes needs the schema that they were put in with.
     if std.mem.replace(mut d.old_schema, .None) is .Some(was) {
         d.schema = was.clone()

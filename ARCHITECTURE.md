@@ -91,6 +91,22 @@ every other server. It sends that vector to a partner and gets back what it is
 missing. Attributes, names, descriptors and single link values each carry their
 own stamp, and the newer stamp wins.
 
+A server that went back in time would give new changes numbers that others have seen, and they would skip them. So
+it takes a new identity (`Dit.renew_identity`) and throws away its RIDs when it notices. At its start it compares
+the inode and change time of `secrets.key` with what it noted in `home.id`, which no copy can keep.
+
+A snapshot looks the same, so the others have to tell. `pkg/dir/lives.blood` gives every start of a server a random
+number, and that history travels with the up-to-dateness vector. Two histories of one server that part somewhere mean that
+it went back, and to where. Update numbers alone would not do: work on the old state soon reaches the same ones. Every
+request between servers carries the history, so a server checks it before it gives away changes, RIDs, files or a role.
+After that the lives that did not count are published too (`Past.voided`), so that a third server which heard of them asks
+again for what it missed. SYSVOL has a history of its own, a chain of numbers that each follow from the one before and from what the files look
+like (`Past.files`). A PDC emulator that went back (`Past.files_stale`) compares it with that of every other server, and
+takes the files of one that is ahead.
+
+When tombstones are removed, the newest deletion from each server is remembered (`Dit.forgotten`). A partner whose
+vector does not cover them may still hold what was deleted, so nothing is exchanged with it.
+
 Some edits are fine alone but clash together. The merge repairs these with new
 changes that replicate in turn:
 
@@ -298,6 +314,18 @@ Only the direct partner's own users are accepted. Visitors never get a ticket fo
 KDC itself, and delegation stops at the border. A test plays a dishonest partner that
 claims to be an administrator, a user of this domain and a user of a third one, and
 checks that every claim is dropped or refused.
+
+## Tests
+
+| Where | What it does |
+|---|---|
+| `blood test` | Unit tests of every package, with servers that exchange changes in memory |
+| `tests/interop` | Clients that others wrote, each against its own lab |
+| `tests/lifecycle` | Upgrades, backups, restores and accidents, with real servers |
+| `tests/console` | The console through a day of work, off screen |
+| `tests/docs` | The steps in the guide |
+
+[docs/evidence.md](docs/evidence.md) says what they cover and what they do not.
 
 ## Growing to cover the roadmap
 

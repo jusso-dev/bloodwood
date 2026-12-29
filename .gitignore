@@ -3,3 +3,4 @@
 .blood/
 .DS_Store
 /tests/interop/work/
+__pycache__/

@@ -131,7 +131,7 @@ test "a seized RID master role skips RIDs, and only its holder changes the schem
         match (try b.dit.modify(admin, cn, change, dir.How {})) { .Err(f) => { assert f.code == dir.REFERRAL }, .Ok(_) => { assert false } }
         b.dit.abort()
         for r in dir.ROLES { b.seize_role(admin, r)? }
-        assert holders(b) == 5 && pool(b) == before + 10000
+        assert holders(b) == 5 && pool(b) == before + 100000
         b.dit.begin()
         b.dit.modify(admin, cn, change, dir.How {})?
         let _ = b.dit.commit()
@@ -172,5 +172,124 @@ test "the PDC emulator role only goes to a server that has every file" {
         answer = provide { OneFile("new") } { a.hand_over(machine, ask)? }
         assert !a.dit.has_role(.Pdc)
         provide { OneFile("new") } { assert b.take_role(.Pdc, answer)? }
+    }
+}
+
+test "a holder that has gone back in time gives nothing away until it has heard from another server" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, OneFile("policy") } {
+        let (a, b, machine) = pair()?
+        a.start_life()?
+        let _ = b.take_changes(a.partner_operation(machine, true, OP_CHANGES, b.dit.known())?)?
+        let old = a.dit.clone()
+        let _ = a.partner_operation(machine, true, OP_RIDS, b.dit.known())?
+        let block = pool(a)
+        let _ = b.take_changes(a.partner_operation(machine, true, OP_CHANGES, b.dit.known())?)?
+        for ask in [0u64, 1, 2, 3] {
+            // The machine is put back, and is asked for something before anybody has asked for changes.
+            a.dit = old.clone()
+            a.dit.settling = false
+            a.start_life()?
+            let before = a.dit.invocation
+            let refused = match ask {
+                0 => (try a.partner_operation(machine, true, OP_RIDS, b.dit.known())).is_err()
+                1 => (try a.partner_operation(machine, true, OP_ROLE, b.role_request(.Rid))).is_err()
+                2 => (try a.partner_operation(machine, true, OP_FILES, b.files_request() ?? [])).is_err()
+                _ => {
+                    let _ = a.partner_operation(machine, true, OP_CHANGES, b.dit.known())?
+                    true
+                }
+            }
+            assert refused && a.dit.invocation != before && a.dit.settling && a.dit.past.files_stale && a.renewed && a.dit.has_role(.Rid)
+            assert !a.owns_files() && (try a.partner_operation(machine, true, OP_FILES, b.files_request() ?? [])).is_err()
+        }
+        // It hears of the block that it gave out, and carries on behind it, with a wide gap.
+        let account = b.dit.by_guid(if a.dit.get(a.dit.heads.computer) is .Some(o) { o.guid } else { before_all() }) ?? 0
+        let first = dir.Viewer.new(b.dit.token_for(account), account)
+        let _ = a.take_changes(b.partner_operation(first, true, OP_CHANGES, a.dit.known())?)?
+        a.dit.settling = false
+        assert pool(a) > block + 90000 && (try a.partner_operation(machine, true, OP_RIDS, b.dit.known())).is_ok()
+        // The other server gives its files to nobody but one that has gone back.
+        let ask = a.files_request() ?? []
+        b.dit.files_whole = false
+        assert (try b.partner_operation(first, true, OP_FILES, ask)).is_err()
+        b.dit.files_whole = true
+        assert (try b.partner_operation(first, true, OP_FILES, ask)).is_ok()
+        // An administrator who does not want to wait keeps the files as they are.
+        let id = a.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        let me = dir.Viewer.new(a.dit.token_for(id), id)
+        assert (try a.role_path(me, .Pdc)) is .Err(f) && may_seize(f)
+        a.seize_role(me, .Pdc)?
+        assert a.owns_files() && (try a.role_path(me, .Pdc)) is .Ok(.Here)
+        assert (try b.partner_operation(first, true, OP_FILES, a.files_request() ?? [])).is_err()
+    }
+}
+
+test "two servers can tell whose policy files are newer" {
+    let old: Vec<u64> = [1, 2, 3]
+    assert newer_files(old, [1, 2, 3]) == .Same && newer_files(old, [1, 2]) == .Mine && newer_files(old, [1, 2, 3, 4]) == .Theirs
+    assert newer_files(old, [1, 2, 9]) == .Unclear && newer_files(old, []) == .Unclear && newer_files([], old) == .Unclear
+    // So many changes later that the oldest are forgotten.
+    assert newer_files(old, [3, 4, 5]) == .Theirs
+}
+
+test "a restored holder of the policy files never replaces newer ones, nor takes older ones" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let (a, b, machine) = pair()?
+        let c = Core.new(b.dit.clone(), Config {})
+        let account = b.dit.by_guid(if a.dit.get(a.dit.heads.computer) is .Some(o) { o.guid } else { before_all() }) ?? 0
+        let first = dir.Viewer.new(b.dit.token_for(account), account)
+        // The third server copied the first state, the owner was backed up in the second, and the other server has the last.
+        let old = a.dit.clone()
+        for text in ["one", "two", "three"] {
+            provide { OneFile(text) } {
+                let news = files_news(a.partner_operation(machine, true, OP_FILES, b.files_request() ?? [])?)? ?? FilesNews { keep: true }
+                assert !news.keep && news.files.len() > 0
+                b.files_arrived(news)
+                if text == "one" { c.files_arrived(news) }
+                if text == "two" { old = a.dit.clone() }
+            }
+        }
+        assert b.dit.past.files.len() == 3 && c.dit.past.files.len() == 1
+        a.dit = old
+        // Nobody has noticed yet. The server with the newer files does, when it asks for its copy.
+        provide { OneFile("three") } {
+            let ask = b.files_request() ?? []
+            provide { OneFile("two") } { assert (try a.partner_operation(machine, true, OP_FILES, ask)).is_err() && a.dit.past.files_stale && a.compare_files }
+        }
+        let ask = provide { OneFile("two") } { a.files_request() ?? [] }
+        // The one with older files has nothing for it, and the one with newer files has them.
+        provide { OneFile("one") } {
+            let n = files_news(c.partner_operation(first, true, OP_FILES, ask)?)? ?? FilesNews {}
+            assert n.keep && !n.aside && a.dit.past.files.len() == 2
+            // In the middle of copying, a server gives nothing to anybody.
+            assert (try b.partner_operation(first, true, OP_FILES, ask)).is_err()
+        }
+        provide { OneFile("three") } {
+            let answer = b.partner_operation(first, true, OP_FILES, ask)?
+            let n = files_news(answer)? ?? FilesNews { keep: true }
+            assert !n.keep && !n.aside && has_changes(answer)
+            for i in 0..answer.len() { let _ = try files_news(answer[0u64..i]) }
+            // Somebody has changed a file on the old state. It is taken all the same, and the change is kept aside.
+            let edited = provide { OneFile("edited") } { a.files_request() ?? [] }
+            let m = files_news(b.partner_operation(first, true, OP_FILES, edited)?)? ?? FilesNews { keep: true }
+            assert !m.keep && m.aside
+            // Two that have both gone back do not wait for each other. The one with the role decides.
+            b.dit.past.files_stale = true
+            let both = files_news(b.partner_operation(first, true, OP_FILES, edited)?)? ?? FilesNews {}
+            assert both.keep
+        }
+    }
+}
+
+priv fn before_all() -> sec.Guid { sec.Guid { b: [0; 16] } }
+
+test "a server that has missed forgotten deletions gets neither roles nor files" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let (a, b, machine) = pair()?
+        a.dit.forgotten.insert(sec.Guid { b: [8; 16] }, 5)
+        for ask in [(OP_ROLE, b.role_request(.Rid)), (OP_RIDS, b.dit.known()), (OP_FILES, b.files_request() ?? []), (OP_CHANGES, b.dit.known())] {
+            assert (try a.partner_operation(machine, true, ask.0, ask.1)) is .Err(f) && f.text.contains("away for longer")
+        }
+        assert holders(a) == 5
     }
 }

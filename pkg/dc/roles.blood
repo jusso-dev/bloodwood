@@ -48,6 +48,7 @@ pub fn Core.role_path(c: Core, v: dir.Viewer, r: dir.Role) -> RolePath fails { d
     c.dit.check_may_move(v, r)?
     if c.dit.has_role(r) {
         c.dit.check_acts(r)?
+        if r is .Pdc && c.dit.past.files_stale { fail dir.fault(dir.BUSY, 0x21a2, "This server has gone back in time, and has yet to compare its SYSVOL files with those of the others") }
         return .Here
     }
     let host = if c.dit.role_owner(r) is .Some(id) { c.server_host(id) } else { "" }
@@ -71,7 +72,7 @@ pub fn may_seize(f: dir.Fault) -> bool { f.win == W_NO_CONTACT || f.win == 0x21a
 pub fn Core.role_request(c: Core, r: dir.Role) -> Vec<u8> needs { Files } {
     let out: Vec<u8> = []
     block(mut out, dir.text_bytes(r.name()))
-    block(mut out, dir.encode_vector(c.dit.vector()))
+    block(mut out, c.dit.known())
     let files: Vec<u8> = if r is .Pdc { mirror_list() ?? [0, 0, 0, 0] } else { [] }
     block(mut out, files)
     out
@@ -89,11 +90,13 @@ pub fn Core.hand_over(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs 
     let dsa = c.dsa_of(v.account)
     if dsa == 0 { fail dir.fault(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for a role") }
     let r = dir.Cursor { d: value, at: 0 }
-    let parts: (str, Vec<(sec.Guid, u64)>, Vec<u8>) = try { (r.text()?, dir.decode_vector(r.block()?)?, r.block()?.to_vec()) } catch { _ => fail bad }
+    let parts: (str, dir.Known, Vec<u8>) = try { (r.text()?, dir.decode_known(r.block()?)?, r.block()?.to_vec()) } catch { _ => fail bad }
     let .Some(role) = dir.role_named(parts.0) else { fail bad }
+    c.check_partner(parts.1)?
     c.dit.check_acts(role)?
     let out: Vec<u8> = []
     if role is .Pdc {
+        if c.dit.past.files_stale { fail dir.fault(dir.UNAVAILABLE, 0x15, "The SYSVOL files here may be from the past, and have yet to be compared with those of the others") }
         let made = mirror_answer(parts.2) catch { _ => fail bad }
         let .Some((answer, alike)) = made else { fail dir.fault(dir.UNAVAILABLE, 0x15, "The SYSVOL files here cannot all be read, so the role stays") }
         if !alike {
@@ -108,7 +111,7 @@ pub fn Core.hand_over(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs 
     if done is .Err(f) { fail f.clone() }
     c.log("gave the ${role.name()} role to ${c.server_host(dsa)}")
     out.push(ROLE_GIVEN)
-    out.push_bytes(c.dit.changes(parts.1))
+    out.push_bytes(c.dit.changes_for(parts.1))
     out
 }
 

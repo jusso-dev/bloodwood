@@ -1,0 +1,77 @@
+# What has been tested
+
+This page is for somebody who has to decide whether to trust Bloodwood with a domain. It says what was tried, how,
+and what nobody has tried yet.
+
+**Bloodwood is for labs.** The list of what has not been tested is the reason.
+
+Unless a row says otherwise, everything here passed on the commit that last changed this page
+(`git log -1 docs/evidence.md`), from a clean checkout. Nothing lands on `main` before that. All of it ran on macOS. In
+Ubuntu 24.04 the unit tests, the life of a domain without the console, a part of the clients and the guide's steps ran as
+well, and [GitHub runs those](https://github.com/jusso-dev/bloodwood/actions) for every commit. Every script is in the
+repository, so you can run it yourself.
+
+## Life of a domain
+
+`tests/lifecycle/run.py`, with real servers, all on one machine. Around 330 checks in 14 parts. The domain has nested groups, access rights, policies
+with files, password policies, DNS records, deleted objects and 110 accounts.
+
+| What happens | What was checked |
+|---|---|
+| One server goes from the version of 29 December 2026 to this one | All 2,055 objects are the same, with every value and access right, but for the numbers that are left out for new accounts. Passwords, key files and tickets from before work. The console opens the domain (macOS). A deleted person comes back from the recycle bin with groups and password |
+| The way back | The old version runs with the copy from before |
+| Two servers are upgraded, one after the other | They work together while one is old, in both directions. Nothing is lost |
+| A backup of the only server goes into an empty folder at another place, with another address. The original is destroyed | Everything is there as it was. DNS has the new address. No new account gets the identifier of a lost one |
+| A backup that the older version made is put back with this one | No new account gets the identifier of a lost one |
+| A backup of one of two servers is put back | It takes a new identity, and gets back what happened since. No identifier is used twice |
+| A snapshot is put back, and somebody works on it before the other server is heard from | The same. Accounts made meanwhile that share an identifier are named until somebody deals with them |
+| The same with three servers: the one that was put back talks to the third and starts again before the one that knows better is there | It is found out, all three end up the same, and nothing is sent again and again |
+| The server with all the roles is put back, from a backup and as a disk | Newer policy files on the other server survive and come back. What was edited on the old state is kept aside. It is the master again |
+| The same while only a server with older files is there, and the one with the newest comes later | The older files are not taken, and the newest win |
+| All three servers are stopped, copied, and started from the copies | They do not wait for each other, and work as before |
+| A server is removed | Its account and its DNS records go, and nobody else's do. A removal that was cut off can be finished. A replacement at the same address stays |
+| Both servers are lost, and one backup is left | It takes the roles, the lost server is removed, a new one joins |
+| One of two servers is away while both sides change things | Both hold the same afterwards, also where they changed the same thing |
+| A server was away for longer than deletions are remembered | It is kept out, and gets neither changes nor a role. Both sides say why |
+| The server is killed in the middle of work, twelve times | It starts each time, and every change that it had confirmed is there |
+| The disk is full | Changes are refused with a reason, sign-in goes on, and it saves again when there is room. Skipped where a small disk cannot be mounted, which it says |
+
+## Clients that others wrote
+
+`tests/interop/all.sh`, 22 suites. [The table in the README](../README.md#what-works-and-with-which-clients) says which
+client did what.
+
+| Area | With |
+|---|---|
+| LDAP | OpenLDAP, ldap3, Impacket |
+| Kerberos | MIT Kerberos, macOS Heimdal |
+| Linux members | SSSD, adcli, Samba winbind, `samba-gpupdate` |
+| Files and remote calls | Samba `smbclient`, `rpcclient`, `net` and `samba-tool`, Impacket |
+| Web services | Microsoft's WCF client for .NET |
+| Passkeys and the account site | Chromium and Firefox, with simulated authenticators |
+| Web applications | Apache with `mod_auth_openidc`, in both browsers |
+
+## Everything else
+
+| What | How |
+|---|---|
+| The rules inside each package | `blood test`: over 250 tests, some with random input. One puts three servers back to old states at random and checks that nothing is lost |
+| The console | `tests/console/e2e.sh`: a day of a service desk by clicks and keys, drawn off screen, on macOS |
+| The steps in the guide | `tests/docs/run.py` runs those that need no other machine |
+| Windows Server 2025 as a member | By hand, once, on commit `3ed9d2f` of 28 December 2026. See [the report](windows-test.md). **Not repeated since** |
+
+## What has not been tested
+
+| What | What that means |
+|---|---|
+| **Windows since 28 December 2026** | Everything after commit `3ed9d2f` has only been tried with other clients. That includes every feature since |
+| **Windows 10 and 11** | Never tried. Only Windows Server 2025 |
+| **Real devices for passkeys** | No phone, security key, Windows Hello, Safari or Edge. Browsers played the device |
+| **The console in a real window** | It has been drawn and used off screen on macOS only. Never on Windows or Linux |
+| **Power failure** | Killing the program is tested. Cutting the power, or a disk that lies about what it has written, is not |
+| **Snapshots of real virtual machines** | The state that they leave behind was imitated with files. One that is put back with its memory was not tried |
+| **Servers of different versions, one of them put back** | Only upgrades were tried with mixed versions |
+| **Size** | The console was tried with 10,000 objects. No server has held more in a test here, and none has run for weeks |
+| **Distance** | All servers and clients were on one machine. Slow or lossy connections between servers were not tried |
+| **More than three servers** | Never tried |
+| **Someone who attacks it for a living** | No outside security review has taken place |

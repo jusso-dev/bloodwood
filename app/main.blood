@@ -54,6 +54,8 @@ Administer a running server:
             take ROLE... [--seize]
             Move roles to this server: schema, naming, pdc, rid, infrastructure, or all.
             --seize takes a role whose holder is gone for good. Never start that server again.
+  server    list | remove NAME
+            Remove a server that is gone for good, with its account and its records in DNS.
   repl                           Show what this server has replicated, and from where.
   feature   enable recycle-bin
   keytab    SPN --account NAME --out FILE
@@ -181,6 +183,7 @@ priv fn join(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs,
     save_new(home, mut core)?
     save_partner(home, partner)?
     write_settings(home, settings)?
+    keep_place(home, place_of_home(home))
     say("Joined $domain as ${dir.fold(host)} with ${core.dit.count()} objects in $home")
     say("Start it with: bloodwood serve --home $home")
 }
@@ -228,6 +231,7 @@ priv fn init(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs,
     make_certificates(home, "$host.$dns_name", now)?
     write_settings(home, settings)?
     save_new(home, mut core)?
+    keep_place(home, place_of_home(home))
     say("Created the forest $dns_name with ${core.dit.count()} objects in $home")
     say("Start it with: bloodwood serve --home $home")
 }
@@ -251,6 +255,23 @@ priv fn run(home: str)
             let core = dc.Core.new(d.clone(), s.config())
             core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
             core.dit.settling = core.other_servers().0.len() > 0
+            let here = place_of_home(home)
+            let copied = is_copy(home, here)
+            if copied {
+                provide { DiskStore(shared) } { core.begin_anew(dir.WayBack { since: core.dit.usn }, "this folder is a copy, such as a backup that was put back") catch { dir.Fault { text, .. } => fail failure("This folder is a copy of a server's, and could not be given a new identity: $text") } }
+            }
+            let sure = true
+            if !knows_place(home) {
+                // It may be the first start of this version, or a backup from before it. Only the second needs this,
+                // and nothing tells them apart.
+                provide { DiskStore(shared) } {
+                    if (try core.skip_rids()).is_ok() { core.log("the first start of this version here. New accounts get numbers from a later block, in case this folder is an old backup") } else { sure = false }
+                }
+            }
+            // What could not be saved is tried again at the next start.
+            if sure { keep_place(home, here) }
+            core.renewed = false
+            provide { DiskStore(shared) } { if (try core.start_life()).is_err() { core.log("this start could not be noted. Is the disk full?") } }
             // The holder of the PDC emulator role has every file there is, by definition.
             if core.dit.has_role(.Pdc) { mark_files_whole(home) }
             core.dit.files_whole = std.sys.Fs.exists("$home/$WHOLE") ?? false
@@ -295,7 +316,7 @@ pub fn main() -> u8
             }
             _ => {
                 let c = Client.connect(home)?
-                let r = try admin(mut c, a)
+                let r = try admin(mut c, home, a)
                 c.close()
                 match r {
                     .Ok(true) => {}

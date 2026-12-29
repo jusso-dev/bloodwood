@@ -532,11 +532,40 @@ priv fn many(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys
     std.sys.Stdio.eprintln("      filtered in ${console.now_ms() - t} ms")
 }
 
+/// A domain that an older version made (tests/lifecycle): everything that was in it can be seen and changed.
+priv fn upgraded(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    sign_in(mut d, "keeper@corp.example.test")
+    expect(mut d, "signing in to an upgraded domain", d.c.phase == .Ready)
+    find(mut d, "zed", "Zoë \"Zed\" Ng, Jr.")
+    expect(mut d, "somebody with an odd name is found and opened", open_is(d, "Zoë \"Zed\" Ng, Jr."))
+    find(mut d, "ann", "Ann Lee")
+    expect(mut d, "their details are there", d.c.open.entry.text("title") == "Head of Sales" && d.c.open.entry.text("telephoneNumber") == "+61 2 5550 0100")
+    click(mut d, pane().child("pages").child("Account"))
+    let why: str = if d.c.verdict() is .Some(v) { "${v.title}: ${std.text.join(v.why, " ")}" } else { "nothing" }
+    expect(mut d, "the password policy that counts is worked out", why.starts_with("Careful: It is set on closers"))
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    folder(mut d, "Sales")
+    click(mut d, body().child("center").child("head").child("props"))
+    click(mut d, pane().child("pages").child("Group Policy"))
+    expect(mut d, "the policies are linked and ordered as they were", reaching(d) == "Screen lock, Desk rules, Default Domain Policy")
+    click(mut d, pane().child("pages").child("Access"))
+    expect(mut d, "the rights that were handed over are shown", std.text.lower(granted_here(d, "Desk Person")).contains("password"))
+    find(mut d, "bob", "Bob Tan")
+    click(mut d, action("first", "unlock"))
+    expect(mut d, "a locked account is unlocked", d.c.open.entry.int("lockoutTime") == 0 && signs_in(d, "bob@corp.example.test", "Blue-Gum-Leaf-88"))
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    click(mut d, body().child("side").child("below").child("bin"))
+    let at = line_of(d, "Gone Tomorrow")
+    expect(mut d, "the recycle bin lists who was deleted", at != 999_999)
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host } {
         let args = std.os.args()
         if args.len() != 5 {
-            std.sys.Stdio.eprintln("use: bloodwood-e2e day|many CA_FILE OTHER_CA_FILE PORT FOLDER")
+            std.sys.Stdio.eprintln("use: bloodwood-e2e day|many|upgraded CA_FILE OTHER_CA_FILE PORT FOLDER")
             return 2
         }
         let c = admin.Console.new()
@@ -552,6 +581,8 @@ pub fn main() -> u8 {
         settle(mut d)
         if args[0] == "many" {
             many(mut d)
+        } else if args[0] == "upgraded" {
+            upgraded(mut d)
         } else {
             impostors(mut d, args[2].clone())
             helpdesk(mut d)

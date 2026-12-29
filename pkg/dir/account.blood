@@ -227,6 +227,12 @@ priv const RID_BLOCK: i64 = 500
 pub fn Dit.take_rid(mut d: Dit) -> u32 fails { Fault } {
     let none = fault(UNWILLING, 0x2010, "This server has run out of RIDs. It gets more from the RID master when it next replicates")
     let .Some(set_id) = d.child_named(d.heads.computer, "RID Set") else { fail none }
+    if d.rids_stale {
+        // Neither the block here nor one that was handed out before the copy was made can be trusted.
+        if !d.is_rid_master() { fail none }
+        d.grant_rid_block(set_id)?
+        d.rids_stale = false
+    }
     let set = d.edit(set_id)?
     let pool = set.int(A_RID_PREVIOUS_ALLOCATION_POOL) ?? 0
     let next = (set.int(A_RID_NEXT_RID) ?? 0) + 1
@@ -258,6 +264,7 @@ pub fn Dit.is_rid_master(d: Dit) -> bool { d.has_role(.Rid) }
 /// Whether this server should ask the RID master for another block: it has used half of its last.
 pub fn Dit.wants_rids(d: Dit) -> bool {
     if d.is_rid_master() { return false }
+    if d.rids_stale { return true }
     let .Some(id) = d.child_named(d.heads.computer, "RID Set") else { return false }
     let .Some(o) = d.get(id) else { return false }
     let pool = o.int(A_RID_PREVIOUS_ALLOCATION_POOL) ?? 0
@@ -269,6 +276,11 @@ pub fn Dit.wants_rids(d: Dit) -> bool {
 /// takes them from a new block. The value has to be the domain's SID (MS-ADTS section 3.1.1.3.3.11).
 pub fn Dit.drop_rid_pool(mut d: Dit, values: Vec<Vec<u8>>) fails { Fault } {
     if values.len() != 1 || values[0] != d.sid_realm().domain.b { fail fault(UNWILLING, 0x57, "Give the domain's SID, in binary form") }
+    d.use_up_rids()?
+}
+
+/// Leave nothing in the blocks of RIDs that this server has.
+pub fn Dit.use_up_rids(mut d: Dit) fails { Fault } {
     let .Some(set_id) = d.child_named(d.heads.computer, "RID Set") else { fail no_object("") }
     let set = d.edit(set_id)?
     // Used up to the last one, with no second block waiting.

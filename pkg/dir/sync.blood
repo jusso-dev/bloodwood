@@ -98,6 +98,9 @@ pub fn Dit.sync(d: Dit, v: Viewer, base: str, filter: Filter, attrs: Vec<str>, v
     // This server's numbers went back, as they do when it is restored from an old copy. What it has
     // changed since then cannot be told apart from what the client has.
     for e in place.since { if e.0 == d.invocation && e.1 > d.usn { fail fault(PROTOCOL_ERROR, 0x203d, "Error processing control: the cookie is newer than this server") } }
+    // It has started over under a new identity since it gave this cookie out, so the client may have changes
+    // that are lost here.
+    if place.since.any({ e => d.past.former.contains(e.0) }) && !place.since.any({ e => e.0 == d.invocation }) { fail fault(PROTOCOL_ERROR, 0x203d, "Error processing control: this server was restored after it gave out the cookie. Start again without one") }
     if place.after == 0 { place.upto = mine.clone() }
     // The client can put anything in a cookie. Only the servers known here matter, and those are few.
     let has: Map<sec.Guid, u64> = Map.new()

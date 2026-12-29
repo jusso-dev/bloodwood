@@ -944,6 +944,21 @@ priv fn is_protected(o: Obj) -> bool {
     o.flag(A_IS_CRITICAL_SYSTEM_OBJECT) || (o.int(A_SYSTEM_FLAGS) ?? 0) & 0x8000_0000 != 0 || o.nc_dn.len() > 0
 }
 
+/// Whether this is the account of a domain controller that has been taken out of the list of servers. Until
+/// then its account is protected like the rest of what the domain needs.
+priv fn Dit.is_retired_controller(d: Dit, o: Obj) -> bool {
+    if o.id == d.heads.computer || !d.is_a(o, "computer") || (o.int(A_USER_ACCOUNT_CONTROL) ?? 0) & UAC_SERVER == 0 { return false }
+    let host = fold(o.text(A_DNS_HOST_NAME))
+    if host.is_empty() { return false }
+    let .Some(sites) = d.child_named(d.heads.config, "Sites") else { return false }
+    for site in d.child_ids(sites) {
+        let .Some(list) = d.child_named(site, "Servers") else { continue }
+        // By either name, so that a changed entry protects rather than exposes.
+        for id in d.child_ids(list) { if d.get(id) is .Some(x) { if fold(x.text(A_DNS_HOST_NAME)) == host || fold(x.rdn) == fold(o.rdn) { return false } } }
+    }
+    true
+}
+
 /// Delete an object, and with the tree-delete control everything below it.
 pub fn Dit.delete(mut d: Dit, v: Viewer, id: u64, how: How) fails { Fault } {
     let o = d.edit(id)?
@@ -975,7 +990,7 @@ pub fn Dit.delete(mut d: Dit, v: Viewer, id: u64, how: How) fails { Fault } {
     for at in order {
         let x = d.edit(at)?
         d.check_master(v, at, d.class_name(x), [])?
-        if is_protected(x) && !v.token.is_system { fail fault(UNWILLING, 0x2015, "${d.dn(at)} is a critical system object") }
+        if is_protected(x) && !v.token.is_system && !d.is_retired_controller(x) { fail fault(UNWILLING, 0x2015, "${d.dn(at)} is a critical system object") }
         d.bury(move x)?
     }
 }
@@ -1250,6 +1265,9 @@ pub fn Dit.collect_garbage(mut d: Dit) -> u64 fails { Fault } {
         }
         let since = if o.find(A_IS_RECYCLED) is .Some(r) { r.stamp.when } else { at.stamp.when }
         if d.now - since > days * 86400 {
+            let marks: Vec<Stamp> = []
+            for a in [A_IS_DELETED, A_IS_RECYCLED] { if o.find(a) is .Some(x) { marks.push(x.stamp) } }
+            for m in marks { if (d.forgotten.get_cloned(m.origin) ?? 0) < m.origin_usn { d.forgotten.insert(m.origin, m.origin_usn) } }
             d.erase(id)
             gone += 1
         }

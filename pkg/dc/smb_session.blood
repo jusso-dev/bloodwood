@@ -411,7 +411,7 @@ priv fn SmbSession.command(mut s: SmbSession, mut c: Core, h: smb.Header, m: Vec
             let o: Open = s.opens[i].clone()
             let _ = try s.opens.swap_remove(i)
             // The share may have stopped taking changes since the file was opened.
-            if o.delete_on_close && c.is_pdc() { let _ = Files.remove(o.path) }
+            if o.delete_on_close && c.owns_files() { let _ = Files.remove(o.path) }
             let b: Vec<u8> = []
             b.push_u16_le(60)
             let wants = u16s(m, 66) & 1 != 0
@@ -461,7 +461,7 @@ priv fn SmbSession.tree_connect(mut s: SmbSession, c: Core, m: Vec<u8>, l: Logon
     // No client-side caching.
     b.push_u32_le(0x30)
     b.push_u32_le(0)
-    b.push_u32_le(if share is .Pipes || c.is_pdc() { 0x1f_01ff } else { 0x12_00a9 })
+    b.push_u32_le(if share is .Pipes || c.owns_files() { 0x1f_01ff } else { 0x12_00a9 })
     Reply { status: smb.OK, body: b }
 }
 
@@ -622,7 +622,7 @@ priv fn SmbSession.write(mut s: SmbSession, mut c: Core, m: Vec<u8>, i: u64) -> 
         let at = smb.le64(m, 72)
         if s.opens[i].rights & 0x6 == 0 || s.opens[i].info.is_dir { return failed(smb.ACCESS_DENIED) }
         // Files opened for writing outlive the role that allowed it.
-        if !c.is_pdc() { return failed(smb.ACCESS_DENIED) }
+        if !c.owns_files() { return failed(smb.ACCESS_DENIED) }
         if at > MAX_FILE || n > MAX_FILE - at { return failed(0xc000_007f) }
         if !Files.write(s.opens[i].path, at, data) { return failed(smb.ACCESS_DENIED) }
         s.refresh(i)
@@ -659,7 +659,7 @@ priv fn SmbSession.set_info(mut s: SmbSession, c: Core, m: Vec<u8>, i: u64, l: L
     }
     if kind != 1 { return failed(smb.NOT_SUPPORTED) }
     let needs_right: u32 = match class { 10 | 13 | 64 => sec.DELETE, 19 | 20 => FILE_ADD_FILE, _ => FILE_WRITE_TIMES }
-    if s.opens[i].rights & needs_right == 0 || !c.is_pdc() { return failed(smb.ACCESS_DENIED) }
+    if s.opens[i].rights & needs_right == 0 || !c.owns_files() { return failed(smb.ACCESS_DENIED) }
     match class {
         // Times come from the disk, and a request to change them does nothing.
         4 | 19 => done

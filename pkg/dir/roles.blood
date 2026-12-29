@@ -12,9 +12,9 @@ pub enum Role { Schema, Naming, Pdc, Rid, Infrastructure }
 /// In the order that the directory replication interface lists them.
 pub const ROLES: [Role; 5] = [.Schema, .Naming, .Pdc, .Rid, .Infrastructure]
 
-/// RIDs left out when the RID master role is seized. The lost holder may have handed out blocks
-/// that nobody here has heard of.
-priv const SEIZED_RID_GAP: i64 = 10000
+/// RIDs left out when the RID master role is seized, or its holder has gone back in time. Blocks may have been
+/// handed out that nobody here has heard of. There are a thousand million, so this can happen often.
+pub const SEIZED_RID_GAP: i64 = 100000
 
 /// The name that Microsoft's web services use.
 pub fn Role.name(r: Role) -> str {
@@ -130,6 +130,11 @@ pub fn Dit.check_seizure(mut d: Dit, v: Viewer, before: Obj, mut o: Obj, m: Mod)
     if !named { fail fault(UNWILLING, 0x20ae, "A role can only be seized by the server that is asked, so give its own NTDS Settings object") }
     if role is .Pdc && !d.files_whole {
         fail fault(UNWILLING, 0x2035, "This server has never had all the SYSVOL files, and the others would remove what is missing here. Seize the role on another server. To accept the loss, make an empty file named sysvol.whole in this server's folder and restart it")
+    }
+    if role is .Pdc && d.past.files_stale {
+        // Someone who seizes the role that this server has already wants the files as they are here.
+        if !d.has_role(.Pdc) && !d.settling { fail fault(UNWILLING, 0x2035, "This server has gone back in time and has yet to compare its SYSVOL files with those of the others. Look at 'bloodwood repl', and try again in a minute") }
+        d.past.files_stale = false
     }
     d.set_one(mut o, A_FSMO_ROLE_OWNER, id_bytes(d.heads.dsa))
     if role is .Rid && !d.acts_as(.Rid) {

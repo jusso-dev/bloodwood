@@ -82,7 +82,7 @@ priv fn Core.policy_named(c: Core, name: str) -> Option<u64> {
 pub fn Core.share_rights(c: Core, v: dir.Viewer, path: str, want: u32) -> u32 {
     let got = sec.granted(c.share_descriptor(path), v.token, .None, want, [])
     // Changes made anywhere but on the PDC emulator would be lost to the next copy from it.
-    if c.is_pdc() { got } else { got & ~FILE_CHANGES }
+    if c.owns_files() { got } else { got & ~FILE_CHANGES }
 }
 
 /// Whether a list a client wants to set asks for limits that the real one does not have. Those must

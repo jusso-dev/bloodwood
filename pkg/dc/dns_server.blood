@@ -205,6 +205,83 @@ pub fn Core.setup_dns(mut c: Core) needs { std.sys.Random } fails { dir.Fault } 
     }
 }
 
+/// What this server has in DNS, one record to a line. The record of the PDC emulator goes its own way.
+priv fn Core.own_records(c: Core, addresses: Vec<[u8; 4]>) -> Vec<(str, dns.Stored)> {
+    let out: Vec<(str, dns.Stored)> = []
+    let host = dir.fold(c.host_name())
+    for r in c.locator_records() {
+        if r.0.starts_with("_ldap._tcp.pdc.") || r.1 is .A(_) { continue }
+        out.push((r.0.clone(), dns.Stored { kind: if r.1 is .Srv { .. } { dns.T_SRV } else { dns.T_CNAME }, serial: 1, ttl: 600, hours: 0, data: r.1.clone() }))
+    }
+    let dom = c.dit.dns_domain()
+    for ip in addresses { for n in [host.clone(), dom.clone(), "gc._msdcs.$dom", "domaindnszones.$dom", "forestdnszones.$dom"] { out.push((n.clone(), dns.Stored { kind: dns.T_A, serial: 1, ttl: 600, hours: 0, data: .A(ip) })) } }
+    out
+}
+
+priv fn Core.addresses_of(c: Core, host: str) -> Vec<[u8; 4]> {
+    let out: Vec<[u8; 4]> = []
+    if c.zone_for(host) is .Some(z) { for s in c.records_at(z.0.id, z.1) { if s.data is .A(ip) { out.push(ip) } } }
+    out
+}
+
+priv fn lines_of(list: Vec<(str, dns.Stored)>) -> str { std.text.join(list.map({ r => "${r.0} ${std.enc.hex_str(r.1.encode())}" }), "\n") }
+
+/// Bring DNS up to date when this server's address or ports are not what they were. `before` is what this
+/// returned the last time. Only records that differ from then are touched, so whoever changes, adds or removes one
+/// by hand keeps that. Returns what to remember.
+pub fn Core.register_again(mut c: Core, before: str) -> str needs { Store, std.sys.Random } {
+    let now = c.own_records(c.config.addresses)
+    let next = lines_of(now)
+    let old: Vec<str> = []
+    if before.is_empty() {
+        // The first start since this is noted down. The directory knows the address, at least. If one of them is
+        // right, then the others are somebody's own additions, and only what is missing is added.
+        let had = c.addresses_of(c.host_name())
+        if had.is_empty() { return next }
+        if had.any({ a => c.config.addresses.contains(a) }) { had.retain({ a => c.config.addresses.contains(a) }) }
+        for l in lines_of(c.own_records(had)).split("\n") { old.push(l.clone()) }
+    } else { for l in before.split("\n") { old.push(l.trim().clone()) } }
+    let fresh = next.split("\n")
+    if old.all({ l => l.is_empty() || fresh.contains(l) }) && fresh.all({ l => old.contains(l) }) { return next }
+    // An address that another server has too, as in a lab on one machine, stays where they share a name.
+    let theirs: Vec<[u8; 4]> = []
+    for h in c.other_servers().0 { for ip in c.addresses_of(h) { theirs.push(ip) } }
+    let own = dir.fold(c.host_name())
+    let gone: Vec<(str, dns.Stored)> = []
+    for l in old {
+        let cut = l.find(" ") ?? 0
+        if cut == 0 || fresh.contains(l) { continue }
+        let raw = std.enc.hex_decode_vec(l[cut + 1..].clone()) catch { _ => continue }
+        let r = dns.Stored.decode(raw) catch { _ => continue }
+        if r.data is .A(ip) { if l[..cut] != own && theirs.any({ a => a == ip }) { continue } }
+        gone.push((l[..cut].clone(), r))
+    }
+    c.dit.begin()
+    let done = try {
+        for g in gone {
+            let .Some(z) = c.zone_for(g.0) else { continue }
+            let .Some(id) = c.dit.child_named(z.0.id, z.1) else { continue }
+            let .Some(attr) = c.dit.schema.attr_id("dnsRecord") else { continue }
+            let values: Vec<Vec<u8>> = if c.dit.get(id) is .Some(o) { o.values(attr) } else { [] }
+            for v in values {
+                let s = dns.Stored.decode(v) catch { _ => continue }
+                if s.kind == g.1.kind && s.data.encode() == g.1.data.encode() { c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Delete, attr: "dnsRecord", values: [v.clone()] }], dir.How {})? }
+            }
+        }
+        for r in now {
+            if old.contains("${r.0} ${std.enc.hex_str(r.1.encode())}") { continue }
+            let .Some(z) = c.zone_for(r.0) else { continue }
+            c.put_record(z.0.id, z.1, r.1.kind, r.1.data, r.1.ttl)?
+        }
+        true
+    } catch { dir.Fault { .. } => false }
+    if (try c.finish(done)).is_err() || !done { return before.clone() }
+    let was: Vec<str> = []
+    for g in gone { if g.1.data is .A(ip) { if g.0 == own { was.push("${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}") } } }
+    c.log("this server's address or ports have changed, so its records in DNS were brought up to date${if was.is_empty() { "" } else { ". Taken out: ${std.text.join(was, ", ")}" }}")
+    next
+}
+
 /// Add a record as the system, unless it is there already.
 pub fn Core.put_record(mut c: Core, zone: u64, rel: str, kind: u16, data: dns.Data, ttl: u32) needs { std.sys.Random } fails { dir.Fault } {
     let value = dns.Stored { kind, serial: 1, ttl, hours: 0, data: data.clone() }.encode()

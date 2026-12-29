@@ -1,0 +1,238 @@
+/// Servers that are put back to an old state, in the ways that are hard to notice.
+namespace dir
+
+priv const USERS: str = "CN=Users,DC=corp,DC=example,DC=test"
+
+/// Servers of one domain, with a counter for everything that has to be new.
+priv struct Farm {
+    list: Vec<Dit>
+    drawn: u64 = 1000
+    /// How often a server found out that it had gone back.
+    found: u64 = 0
+}
+
+priv fn Farm.next(mut f: Farm) -> u64 {
+    f.drawn += 1
+    f.drawn
+}
+
+priv fn farm(n: u64) -> Farm needs { std.sys.Random, std.sys.Fs } fails { Fault, std.sys.IoError, std.Malformed } {
+    let first = forest()?
+    let f = Farm { list: [] }
+    for i in 0..n {
+        let d = first.clone()
+        d.invocation = sec.Guid { b: [(i + 1).to_u8(); 16] }
+        d.seen.insert(first.invocation, first.usn)
+        f.list.push(d)
+    }
+    for i in 0..n { f.restart(i)? }
+    f
+}
+
+priv fn Farm.restart(mut f: Farm, i: u64) fails { Fault } {
+    let d: Dit = f.list[i].clone()
+    d.loaded_usn = d.usn
+    d.served_usn = 0
+    d.begin()
+    d.start_life(f.next())?
+    let _ = d.commit()
+    f.list[i] = d
+}
+
+priv fn Farm.add(mut f: Farm, i: u64, name: str) needs { std.sys.Random } fails { Fault } {
+    let d: Dit = f.list[i].clone()
+    d.begin()
+    let _ = d.add(Viewer.system(), "CN=$name,$USERS", [put("objectClass", "user"), put("sAMAccountName", name), put_bytes("objectSid", d.sid_realm().domain.child(f.next().to_u32() + 20000).b)], How {})?
+    let _ = d.commit()
+    f.list[i] = d
+}
+
+priv fn Farm.renew(mut f: Farm, i: u64, back: WayBack) fails { Fault } {
+    let d: Dit = f.list[i].clone()
+    let n = f.next()
+    d.begin()
+    d.renew_identity(sec.Guid { b: [0xee, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (n >> 8).to_u8(), (n & 0xff).to_u8()] }, back)?
+    let _ = d.commit()
+    d.loaded_usn = d.usn
+    d.served_usn = 0
+    f.list[i] = d
+    f.found += 1
+}
+
+/// `to` pulls from `from`, with the checks that the servers make.
+priv fn Farm.pull(mut f: Farm, to: u64, from: u64) fails { Fault, Corrupt } {
+    let asked = f.list[to].known()
+    let k = decode_known(asked)?
+    if f.list[from].gone_back_to(k) is .Some(back) { f.renew(from, back)? }
+    let message = f.list[from].changes_for(k)
+    let d: Dit = f.list[to].clone()
+    d.went_back = .None
+    d.begin()
+    let _ = d.merge(message)?
+    let _ = d.commit()
+    let back = d.went_back
+    f.list[to] = d
+    if back is .Some(b) { f.renew(to, b)? }
+}
+
+priv fn Farm.settle(mut f: Farm) fails { Fault, Corrupt } {
+    for _round in 0u64..5 { for a in 0..f.list.len() { for b in 0..f.list.len() { if a != b { f.pull(a, b)? } } } }
+}
+
+priv fn Dit.people(d: Dit) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in d.all_ids() { if d.get(id) is .Some(o) { if o.rdn.starts_with("p-") && !o.is_deleted() { out.push(o.rdn.clone()) } } }
+    out.sort()
+    out
+}
+
+priv fn Farm.agree(f: Farm) -> bool { f.list.all({ d => d.fingerprint() == f.list[0].fingerprint() }) }
+
+test "a server that was put back is found out after a restart, and through a third one" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        for how in [0u64, 1, 2] {
+            let f = farm(3)?
+            f.settle()?
+            f.add(0, "p-before")?
+            f.settle()?
+            let old: Dit = f.list[0].clone()
+            f.add(0, "p-lost1")?
+            f.add(0, "p-lost2")?
+            // Only the second server hears of these.
+            f.pull(1, 0)?
+            f.list[0] = old
+            f.restart(0)?
+            for n in ["p-new1", "p-new2", "p-new3", "p-new4"] { f.add(0, n)? }
+            // Going by numbers alone, any of these hides it for good.
+            if how == 1 { f.restart(0)? }
+            if how == 2 { f.pull(2, 0)? }
+            f.pull(1, 0)?
+            assert f.found == 1
+            f.settle()?
+            assert f.found == 1 && f.agree()
+            assert f.list[2].people() == ["p-before", "p-lost1", "p-lost2", "p-new1", "p-new2", "p-new3", "p-new4"]
+            // Nothing is sent over and over afterwards.
+            let k = decode_known(f.list[2].known())?
+            f.list[2].begin()
+            let message = f.list[1].changes_for(k)
+            let again = f.list[2].merge(message)?
+            f.list[2].abort()
+            assert again == 0
+        }
+    }
+}
+
+test "servers that are put back at random lose nothing that anybody still had" (seed: u64) {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let f = farm(3)?
+        f.settle()?
+        let saved: Vec<Dit> = f.list.clone()
+        let drawn: u64 = 0
+        for step in 0u64..40 {
+            drawn += 1
+            let n = value_id(std.crypto.sha256(text_bytes("$seed/$drawn")))
+            let i = n % 3
+            match (n / 3) % 10 {
+                0 | 1 | 2 | 3 => f.add(i, "p-$step")?
+                4 | 5 | 6 => f.pull(i, (i + 1 + (n / 30) % 2) % 3)?
+                7 => f.restart(i)?
+                8 => saved[i] = f.list[i].clone()
+                _ => {
+                    f.list[i] = saved[i].clone()
+                    f.restart(i)?
+                }
+            }
+        }
+        let all: Set<str> = Set.new()
+        for d in f.list { for p in d.people() { let _ = all.insert(p.clone()) } }
+        f.settle()?
+        assert f.agree()
+        assert f.list[0].people().len() == all.len()
+    }
+}
+
+test "what is known of the past is kept, and older servers are understood" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let f = farm(2)?
+        f.settle()?
+        let old: Dit = f.list[0].clone()
+        f.add(0, "p-lost")?
+        f.pull(1, 0)?
+        f.list[0] = old.clone()
+        f.restart(0)?
+        f.pull(1, 0)?
+        assert f.found == 1
+        f.pull(1, 0)?
+        let d: Dit = f.list[0].clone()
+        assert d.past.former.len() == 1 && d.past.voided.len() == 1 && d.past.chains.len() == 2
+        d.past.files_stale = true
+        let kept = d.encode_meta(d.usn)
+        let again: Dit = d.clone()
+        again.past = Past {}
+        again.load_meta(kept)?
+        assert again.encode_meta(d.usn) == kept && again.past.files_stale && again.past.lives.len() == d.past.lives.len()
+        // The other server gave up the same life, and a transaction that is undone leaves no trace.
+        assert f.list[1].past.voided == d.past.voided
+        again.begin()
+        again.start_life(5)?
+        again.past.files_stale = false
+        again.abort()
+        assert again.encode_meta(d.usn) == kept
+        // Every cut-off request is refused, or taken as one from an older server.
+        let asked = d.known()
+        for n in 0..asked.len() { if (try decode_known(asked[0u64..n])).ok() is .Some(k) { assert k.more.is_none() } }
+        // An older server sends numbers only, and gets an answer that it can read.
+        let plain = Known { vector: f.list[1].vector() }
+        assert f.list[0].gone_back_to(plain).is_none() && f.list[0].changes_for(plain)[0] == 1 && f.list[0].changes_for(decode_known(asked)?)[0] == 2
+        // A server that joined later refuses the same ones as those that have forgotten the deletion themselves.
+        f.list[0].forgotten.insert(sec.Guid { b: [7; 16] }, 12)
+        f.pull(1, 0)?
+        assert f.list[1].forgotten.get_cloned(sec.Guid { b: [7; 16] }) == .Some(12)
+        // A cookie from before the server was put back may cover changes that it has lost.
+        let ask = SyncAsk { flags: 0, max_bytes: 0, cookie: [] }
+        old.begin()
+        let _ = old.commit()
+        let first = old.sync(Viewer.system(), "DC=corp,DC=example,DC=test", .Present("objectClass"), [], View {}, 100000, ask)?
+        ask.cookie = first.cookie
+        assert (try old.sync(Viewer.system(), "DC=corp,DC=example,DC=test", .Present("objectClass"), [], View {}, 100000, ask)).is_ok()
+        assert (try f.list[0].sync(Viewer.system(), "DC=corp,DC=example,DC=test", .Present("objectClass"), [], View {}, 100000, ask)).is_err()
+    }
+}
+
+test "after many starts, a server that was away is not taken for a sign of the past" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let f = farm(2)?
+        f.settle()?
+        for _i in 0u64..450 { f.restart(0)? }
+        f.add(0, "p-late")?
+        f.settle()?
+        assert f.found == 0 && f.agree() && f.list[1].people() == ["p-late"]
+        assert f.list[0].past.lives.len() == 200
+    }
+}
+
+test "a server that ran an older version meanwhile starts a new history, and has not gone back" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let f = farm(3)?
+        f.add(0, "p-one")?
+        f.settle()?
+        f.restart(0)?
+        f.settle()?
+        // The older version writes its state without the history, and does some work.
+        f.list[0].past = Past {}
+        f.add(0, "p-two")?
+        f.restart(0)?
+        f.add(0, "p-three")?
+        f.pull(1, 0)?
+        let moved = f.list[0].past.voided.len()
+        assert f.found == 1 && moved == 0
+        f.settle()?
+        assert f.found == 1 && f.agree() && f.list[2].people() == ["p-one", "p-three", "p-two"]
+        let k = decode_known(f.list[2].known())?
+        let message = f.list[1].changes_for(k)
+        f.list[2].begin()
+        let again = f.list[2].merge(message)?
+        f.list[2].abort()
+        assert again == 0
+    }
+}

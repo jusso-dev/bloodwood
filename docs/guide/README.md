@@ -5,7 +5,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 
 | Page | What is in it |
 |---|---|
-| [Set up a server](setup.md) | Create a forest, every setting, the files on disk, backup, upgrade |
+| [Set up a server](setup.md) | Create a forest, every setting, the files on disk, backup, restore, upgrade |
 | [Accounts and groups](accounts.md) | Users, groups, computers, units, service names, the recycle bin |
 | [Password policies](passwords.md) | The domain's policy, fine-grained ones, which one applies to whom and why |
 | [Permissions and delegation](permissions.md) | Who may do what, with a worked example: handing password resets to a service desk |
@@ -15,7 +15,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 | [Web applications](web-applications.md) | OpenID Connect: let web applications sign people in with their account |
 | [Sign-in with certificates](../certificates.md) | Smart cards and other certificates |
 | [DNS and sites](dns.md) | Zones, records, forwarding, sites and subnets |
-| [Several servers](servers.md) | Add a server, replication, operations master roles, a server that is gone |
+| [Several servers](servers.md) | Add a server, replication, operations master roles, a server that is gone, was away or went back in time |
 | [Trusts](trusts.md) | Let two forests use each other's services |
 | [Clients and members](clients.md) | Linux, Samba and Windows members, LDAP programs, web services, following changes |
 | [The console](../console.md) | The desktop program, for people who know Active Directory Users and Computers |

@@ -250,6 +250,14 @@ pub fn Dit.encode_meta(d: Dit, usn: u64) -> Vec<u8> {
         out.push_bytes(g.b)
         out.push_u64_le(n)
     } }
+    // Versions before 30 December 2026 stop reading here.
+    out.push(if d.rids_stale { 1 } else { 0 })
+    out.push_u32_le(d.forgotten.len().to_u32())
+    d.forgotten.for_each { g, n => {
+        out.push_bytes(g.b)
+        out.push_u64_le(n)
+    } }
+    d.past.put(mut out)
     out
 }
 
@@ -269,4 +277,12 @@ pub fn Dit.load_meta(mut d: Dit, b: [u8]) fails { Corrupt } {
         let g = c.guid()?
         d.seen.insert(g, c.u64()?)
     }
+    d.loaded_usn = d.usn
+    if c.at == b.len() { return }
+    d.rids_stale = c.take(1)?[0] == 1
+    for _i in 0..c.u32()? {
+        let g = c.guid()?
+        d.forgotten.insert(g, c.u64()?)
+    }
+    d.past = past_at(mut c)?
 }

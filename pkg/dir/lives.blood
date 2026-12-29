@@ -1,0 +1,362 @@
+/// How servers notice that one of them has gone back in time, because an old copy or snapshot of it was
+/// put back.
+///
+/// Each run of a server is a life with a random number, and starts at an update number (USN). A server
+/// tells the others its lives along with its changes, and they keep them beside the update number that
+/// they have heard of. A server that has gone back starts another life, so its history and what the others
+/// know of it part somewhere, however much work was done on the old state. Where they part is the last
+/// update that both have in common.
+///
+/// Update numbers alone do not show it: work on the old state soon reaches the same numbers. That is all
+/// there is to go by with a server from before 30 December 2026, which does not send its lives.
+namespace dir
+
+@derive(Copy, Eq)
+pub struct Life {
+    pub id: u64
+    /// The last USN from before it.
+    pub start: u64
+}
+
+/// What shows that a server has gone back: the last USN from before that, and whether it happened in the middle
+/// of the present life, as with a virtual machine that is put back together with its memory.
+@derive(Copy, Eq)
+pub struct WayBack {
+    pub since: u64
+    pub same_life: bool = false
+    /// It has not gone back, but its history is lost, as after running a version from before there was one.
+    pub no_history: bool = false
+}
+
+/// Lives to remember of each server.
+priv const MOST_LIVES: u64 = 200
+priv const MOST_VOIDED: u64 = 2000
+priv const MOST_FILES: u64 = 200
+priv const MORE_MARK: u32 = 0x3145_464c
+
+/// What a server keeps about the past, its own and that of the others.
+pub struct Past {
+    /// This server's lives under its present identity, oldest first.
+    pub lives: Vec<Life> = []
+    /// Those of the others, up to the update that has been seen of each. Unknown when it is not here.
+    pub chains: Map<sec.Guid, Vec<Life>> = Map.new()
+    /// Lives that did not count: work on an old state, which its server has moved to a new identity.
+    pub voided: Vec<u64> = []
+    /// Identities that this server has had before.
+    pub former: Vec<sec.Guid> = []
+    /// The SYSVOL files here may be from the past. Until they have been compared with those of the others, nobody
+    /// copies or changes them.
+    pub files_stale: bool = false
+    /// The states that the SYSVOL files here have gone through, newest last, and what the newest looks like. Each
+    /// has a number that follows from the one before it, so the same changes give the same numbers.
+    pub files: Vec<u64> = []
+    pub files_look: u64 = 0
+    /// The records in DNS are to be corrected only after another server has been heard from.
+    pub dns_waits: bool = false
+}
+
+/// What a server says that it has when it asks for something.
+pub struct Known {
+    pub vector: Vec<(sec.Guid, u64)>
+    /// Nothing from a server that does not send it.
+    pub more: Option<More> = .None
+}
+
+pub struct More {
+    pub chains: Map<sec.Guid, Vec<Life>>
+    pub voided: Vec<u64>
+    pub forgotten: Map<sec.Guid, u64>
+    pub files_stale: bool
+    pub files: Vec<u64> = []
+}
+
+priv fn put_lives(mut out: Vec<u8>, list: Vec<Life>) {
+    out.push_u32_le(list.len().to_u32())
+    for l in list {
+        out.push_u64_le(l.id)
+        out.push_u64_le(l.start)
+    }
+}
+
+priv fn lives_at(mut c: Cursor) -> Vec<Life> fails { Corrupt } {
+    let out: Vec<Life> = []
+    for _i in 0..c.u32()? {
+        let id = c.u64()?
+        out.push(Life { id, start: c.u64()? })
+    }
+    out
+}
+
+fn put_chains(mut out: Vec<u8>, chains: Map<sec.Guid, Vec<Life>>) {
+    out.push_u32_le(chains.len().to_u32())
+    chains.for_each { g, list => {
+        out.push_bytes(g.b)
+        put_lives(mut out, list)
+    } }
+}
+
+fn chains_at(mut c: Cursor) -> Map<sec.Guid, Vec<Life>> fails { Corrupt } {
+    let out: Map<sec.Guid, Vec<Life>> = Map.new()
+    for _i in 0..c.u32()? {
+        let g = c.guid()?
+        out.insert(g, lives_at(mut c)?)
+    }
+    out
+}
+
+fn put_numbers(mut out: Vec<u8>, list: Vec<u64>) {
+    out.push_u32_le(list.len().to_u32())
+    for n in list { out.push_u64_le(n) }
+}
+
+fn numbers_at(mut c: Cursor) -> Vec<u64> fails { Corrupt } {
+    let out: Vec<u64> = []
+    for _i in 0..c.u32()? { out.push(c.u64()?) }
+    out
+}
+
+/// The part of the state record that is about the past.
+fn Past.put(p: Past, mut out: Vec<u8>) {
+    put_lives(mut out, p.lives)
+    put_chains(mut out, p.chains)
+    put_numbers(mut out, p.voided)
+    out.push_u32_le(p.former.len().to_u32())
+    for g in p.former { out.push_bytes(g.b) }
+    out.push(if p.files_stale { 1 } else { 0 })
+    put_numbers(mut out, p.files)
+    out.push_u64_le(p.files_look)
+    out.push(if p.dns_waits { 1 } else { 0 })
+}
+
+fn past_at(mut c: Cursor) -> Past fails { Corrupt } {
+    let lives = lives_at(mut c)?
+    let chains = chains_at(mut c)?
+    let voided = numbers_at(mut c)?
+    let former: Vec<sec.Guid> = []
+    for _i in 0..c.u32()? { former.push(c.guid()?) }
+    let files_stale = c.take(1)?[0] == 1
+    let files = numbers_at(mut c)?
+    let files_look = c.u64()?
+    Past { lives, chains, voided, former, files_stale, files, files_look, dns_waits: c.take(1)?[0] == 1 }
+}
+
+/// What goes behind a vector or a list of changes. An older server does not look there.
+fn Dit.put_more(d: Dit, mut out: Vec<u8>) {
+    out.push_u32_le(MORE_MARK)
+    let all = d.past.chains.clone()
+    all.insert(d.invocation, d.past.lives.clone())
+    put_chains(mut out, all)
+    put_numbers(mut out, d.past.voided)
+    out.push_bytes(encode_vector(d.forgotten.entries()))
+    out.push(if d.past.files_stale { 1 } else { 0 })
+    put_numbers(mut out, d.past.files)
+}
+
+fn more_at(mut c: Cursor) -> More fails { Corrupt } {
+    if c.u32()? != MORE_MARK { fail Corrupt { at: c.at } }
+    let chains = chains_at(mut c)?
+    let voided = numbers_at(mut c)?
+    let forgotten: Map<sec.Guid, u64> = Map.new()
+    for e in vector_at(mut c)? { forgotten.insert(e.0, e.1) }
+    let files_stale = c.take(1)?[0] == 1
+    More { chains, voided, forgotten, files_stale, files: numbers_at(mut c)? }
+}
+
+/// What this server has, to send with a request.
+pub fn Dit.known(d: Dit) -> Vec<u8> {
+    let out = encode_vector(d.vector())
+    d.put_more(mut out)
+    out
+}
+
+pub fn decode_known(b: [u8]) -> Known fails { Corrupt } {
+    let c = Cursor { d: b, at: 0 }
+    let vector = vector_at(mut c)?
+    Known { vector, more: if c.at < b.len() { .Some(more_at(mut c)?) } else { .None } }
+}
+
+/// The places after the last life that two histories share.
+priv fn after_shared(a: Vec<Life>, b: Vec<Life>) -> (u64, u64) {
+    let i = a.len()
+    while i > 0 {
+        let k = b.len()
+        while k > 0 {
+            if a[i - 1].id == b[k - 1].id { return (i, k) }
+            k -= 1
+        }
+        i -= 1
+    }
+    (0, 0)
+}
+
+/// Whether so many lives of `a` are forgotten that nothing can be said about the older `b`.
+priv fn too_old(a: Vec<Life>, b: Vec<Life>) -> bool { a.len() >= MOST_LIVES && b.len() > 0 && b[b.len() - 1].start < a[0].start }
+
+/// The last USN that two histories of one server have in common, or nothing when one is the beginning of the other.
+priv fn fork(a: Vec<Life>, upto_a: u64, b: Vec<Life>, upto_b: u64) -> Option<u64> {
+    let (i, k) = after_shared(a, b)
+    if i == 0 && k == 0 && (too_old(a, b) || too_old(b, a)) { return .None }
+    let end_a = if i < a.len() { a[i].start } else { upto_a }
+    let end_b = if k < b.len() { b[k].start } else { upto_b }
+    if i == a.len() && (k == b.len() || upto_a <= end_b) { return .None }
+    if k == b.len() && upto_b <= end_a { return .None }
+    .Some(std.num.min(end_a, end_b))
+}
+
+/// A history up to the first life that did not count.
+priv fn cut(chain: Vec<Life>, upto: u64, voided: Vec<u64>) -> (Vec<Life>, u64) {
+    for i in 0u64..chain.len() { if voided.contains(chain[i].id) { return (chain[0u64..i].to_vec(), std.num.min(upto, chain[i].start)) } }
+    (chain.clone(), upto)
+}
+
+fn Known.chain(k: Known, g: sec.Guid) -> Option<Vec<Life>> { if k.more is .Some(m) { m.chains.get_cloned(g) } else { .None } }
+
+/// The same, without what a server has given up since.
+fn Known.without(k: Known, voided: Vec<u64>) -> Known {
+    let .Some(m) = k.more else { return k.clone() }
+    let vector: Vec<(sec.Guid, u64)> = []
+    let chains: Map<sec.Guid, Vec<Life>> = Map.new()
+    for e in k.vector {
+        let .Some(chain) = m.chains.get_cloned(e.0) else { vector.push(e); continue }
+        let (kept, upto) = cut(chain, e.1, voided)
+        chains.insert(e.0, kept)
+        vector.push((e.0, upto))
+    }
+    Known { vector, more: .Some(More { chains, ..m.clone() }) }
+}
+
+/// Up to which update of each server the other side has everything that is here.
+fn Dit.covered(d: Dit, k: Known) -> Map<sec.Guid, u64> {
+    let out: Map<sec.Guid, u64> = Map.new()
+    let has = k.without(d.past.voided)
+    for e in has.vector {
+        let upto = e.1
+        if has.chain(e.0) is .Some(theirs) {
+            let mine: Option<Vec<Life>> = if e.0 == d.invocation { .Some(d.past.lives.clone()) } else { d.past.chains.get_cloned(e.0) }
+            let here = if e.0 == d.invocation { d.usn } else { d.seen.get_cloned(e.0) ?? 0 }
+            // They heard of a server before it went back, and this one afterwards, or the other way round.
+            if mine is .Some(m) { if fork(theirs, e.1, m, here) is .Some(at) { upto = std.num.min(upto, at) } }
+        }
+        out.insert(e.0, upto)
+    }
+    out
+}
+
+/// Whether another server knows something of this one that this one does not: it has gone back in time.
+pub fn Dit.gone_back_to(d: Dit, k: Known) -> Option<WayBack> {
+    for e in k.vector {
+        if e.0 != d.invocation { continue }
+        if k.chain(e.0) is .Some(theirs) {
+            // Nothing in common, and yet all that they know is from before the first life here.
+            if d.past.lives.len() > 0 && theirs.len() > 0 && after_shared(theirs, d.past.lives) == (0, 0) && !too_old(d.past.lives, theirs) && d.past.lives[0].start >= e.1 { return .Some(WayBack { since: d.usn, no_history: true }) }
+            if fork(theirs, e.1, d.past.lives, d.usn) is .Some(at) { return .Some(WayBack { since: at }) }
+            if e.1 > d.usn { return .Some(WayBack { since: d.usn }) }
+        }
+        // Nobody can have heard of more than this server had when it started, or has told since.
+        return if e.1 > std.num.max(d.loaded_usn, d.served_usn) { .Some(WayBack { since: d.loaded_usn, same_life: true }) } else { .None }
+    }
+    .None
+}
+
+/// Begin another life, at a start and whenever the clock shows that the machine may have been put back.
+pub fn Dit.start_life(mut d: Dit, id: u64) fails { Fault } {
+    d.past.lives.push(Life { id, start: d.usn })
+    if d.past.lives.len() > MOST_LIVES { d.past.lives = d.past.lives[d.past.lives.len() - MOST_LIVES..].to_vec() }
+    d.keep_state()?
+}
+
+/// Have the state record saved with this transaction, though no object changes.
+fn Dit.keep_state(mut d: Dit) fails { Fault } { d.put(d.edit(d.heads.dsa)?) }
+
+/// The SYSVOL files here have been compared with those of the others.
+pub fn Dit.trust_files(mut d: Dit) fails { Fault } {
+    d.past.files_stale = false
+    d.keep_state()?
+}
+
+/// Another server has newer SYSVOL files than this one, though it is this one that they should come from.
+pub fn Dit.doubt_files(mut d: Dit) fails { Fault } {
+    d.past.files_stale = true
+    d.keep_state()?
+}
+
+pub fn Dit.dns_done(mut d: Dit) fails { Fault } {
+    d.past.dns_waits = false
+    d.keep_state()?
+}
+
+/// Note what the SYSVOL files here look like now.
+pub fn Dit.note_files(mut d: Dit, look: u64) fails { Fault } {
+    let last: u64 = if d.past.files.len() > 0 { d.past.files[d.past.files.len() - 1] } else { 0 }
+    d.past.files.push(value_id(std.crypto.sha256(text_bytes("$last $look"))))
+    if d.past.files.len() > MOST_FILES { d.past.files = d.past.files[d.past.files.len() - MOST_FILES..].to_vec() }
+    d.past.files_look = look
+    d.keep_state()?
+}
+
+/// The SYSVOL files here are now the same as at another server, and so is their history.
+pub fn Dit.adopt_files(mut d: Dit, files: Vec<u64>, look: u64) fails { Fault } {
+    d.past.files = files.clone()
+    d.past.files_look = look
+    d.keep_state()?
+}
+
+/// Close the history of an identity that this server gives up. The lives that began after it had gone back did not
+/// count.
+fn Dit.retire_identity(mut d: Dit, back: WayBack) {
+    let since = back.since
+    let keep: Vec<Life> = []
+    for l in d.past.lives { if l.start < since || back.same_life || back.no_history || d.usn == since { keep.push(l) } else { d.past.voided.push(l.id) } }
+    if d.past.voided.len() > MOST_VOIDED { d.past.voided = d.past.voided[d.past.voided.len() - MOST_VOIDED..].to_vec() }
+    d.seen.insert(d.invocation, since)
+    // Without a history there is nothing that the others could compare theirs with.
+    if back.no_history { let _ = d.past.chains.remove(d.invocation) } else { d.past.chains.insert(d.invocation, keep) }
+    d.past.former.push(d.invocation)
+    d.past.lives = []
+}
+
+/// Learn which lives did not count, before taking in the changes that came with that.
+fn Dit.learn_voided(mut d: Dit, k: Known) {
+    let .Some(m) = k.more else { return }
+    let known: Set<u64> = Set.new()
+    for v in d.past.voided { let _ = known.insert(v) }
+    for v in m.voided { if d.past.voided.len() < 2 * MOST_VOIDED && known.insert(v) { d.past.voided.push(v) } }
+    if d.past.voided.len() > MOST_VOIDED { d.past.voided = d.past.voided[d.past.voided.len() - MOST_VOIDED..].to_vec() }
+    m.forgotten.for_each { g, n => { if (d.forgotten.get_cloned(g) ?? 0) < n { d.forgotten.insert(g, n) } } }
+    // What was heard of such a life has been moved to a new identity. Hear the rest again.
+    for g in d.past.chains.keys() {
+        let (kept, upto) = cut(d.past.chains.get_cloned(g) ?? [], d.seen.get_cloned(g) ?? 0, d.past.voided)
+        d.past.chains.insert(g, kept)
+        d.seen.insert(g, upto)
+    }
+}
+
+/// Whether a change belongs to what its server has given up, or has yet to be heard of in the right order.
+priv fn Dit.is_left_over(d: Dit, s: Stamp) -> bool { d.past.chains.contains(s.origin) && s.origin_usn > (d.seen.get_cloned(s.origin) ?? 0) }
+
+/// Whether stamp `a` beats `b`. A change that its server has moved to a new identity replaces the original,
+/// which nobody would count as seen.
+fn Dit.wins(d: Dit, a: Stamp, b: Stamp) -> bool {
+    if a.origin_usn == b.origin_usn && a.version == b.version && a.when == b.when && a.origin != b.origin && d.is_left_over(a) != d.is_left_over(b) { return d.is_left_over(b) }
+    newer(a, b)
+}
+
+/// Note what another server has of each server's changes. `k` came with changes that have just been merged.
+fn Dit.learn(mut d: Dit, k: Known) {
+    let has = k.without(d.past.voided)
+    for e in has.vector {
+        if e.0 == d.invocation { continue }
+        let here = d.seen.get_cloned(e.0) ?? 0
+        let theirs = has.chain(e.0)
+        if theirs is .Some(t) {
+            if d.past.chains.get_cloned(e.0) is .Some(mine) {
+                // The server itself has to say which of the two counts. Until then this one stays with what it
+                // heard first, so that the server finds out.
+                if here > 0 && fork(t, e.1, mine, here).is_some() { continue }
+            }
+        }
+        if e.1 < here || e.1 == here && theirs.is_none() { continue }
+        d.seen.insert(e.0, e.1)
+        if theirs is .Some(t) { d.past.chains.insert(e.0, t.clone()) } else { let _ = d.past.chains.remove(e.0) }
+    }
+}

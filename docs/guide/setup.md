@@ -84,7 +84,7 @@ the network the server checks a client's sign-in and its [permissions](permissio
 
 Settings are in `bloodwood.conf` in the home folder, one `name = value` to a line. The server reads them
 when it starts, so restart it after a change. It refuses to start on a name or value that it does not
-know, and says which. A changed port or address also has to be corrected in [DNS](dns.md).
+know, and says which. When its address or a port has changed, it corrects its own records in [DNS](dns.md).
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -126,34 +126,169 @@ Clients expect the standard ports: 53, 88, 135, 389, 445, 464, 636, 3268, 3269 a
 | `secrets.key` | The key that password keys are encrypted with in `db/`. Without it nobody can sign in |
 | `machine.secret` | This server's own password |
 | `sysvol/` | The files of Group Policy |
-| `sysvol.whole` | Says that this server has all of those files |
+| `sysvol.whole` | Says that this server has had all of those files |
 | `tls/ca.pem` | The authority that clients trust. This one file may be given to anybody |
 | `openid.key` | The key that signs tokens for web applications, made when `openid` is first on |
 | `tls/server.pem`, `tls/server.key` | The certificate for TLS and Kerberos, and its key. You can put your own there. See [certificates](../certificates.md#the-servers-own-certificate) |
 | `partners` | On a server that joined: whom it joined through, and that server's authority |
+| `home.id` | Which folder is this server's own, so that it notices when it runs from a copy. Changing the rights or the owner of `secrets.key` makes it think so too. That loses nothing, but with several servers it does not act in its roles, and makes no accounts, until it has reached the others |
+| `sysvol.before-…` | Policy files with changes that no other server had, set aside before [newer ones replaced them](servers.md#policy-files-after-that). Delete it when you have looked at it |
+| `dns.registered` | What this server last wrote about itself into DNS. It writes again when its address or ports differ from that |
 | `ldapi` | The socket that the admin commands use, while the server runs |
 
-## Back up and restore
+## Back up
 
-Stop the server, copy the whole home folder, and start it again. The copy holds every secret of the
-domain, so protect it like the original.
+A backup is a copy of the whole home folder, made while the server is stopped. A copy of a running server
+is not a backup: files change while they are copied.
 
-To restore, stop the server and put the copy in its place. Do this only when the domain has **one**
-server. With more than one, a server that goes back in time hands out numbers that the others have seen
-already, and they miss changes. Remove the broken server instead and [join a new one](servers.md).
+<!-- not run here: tests/lifecycle does these steps -->
+```sh skip
+# In the server's window press Ctrl-C, and wait for "bloodwood: stopped". Then:
+cp -Rp lab backup-2026-12-30
+bloodwood serve --home lab
+```
 
-There is no way to restore one object from a backup. The [recycle bin](accounts.md#the-recycle-bin)
-does that.
+- **The copy holds every secret of the domain.** Whoever has it can become anybody. Encrypt it, and keep it away
+  from the server.
+- **With several servers** stop only one and copy that. The others go on, and each has the whole directory.
+  Copy the one with the PDC emulator role now and then, because the policy files start there
+  (`bloodwood roles`).
+- **How often:** what changed after the last backup is lost when you need it. With two servers you need it far
+  less often. And never let the only backup get older than 180 days, see below.
+- **Snapshots of a virtual machine are no backup.** The server cannot see that one was put back unless another
+  server tells it. See [below](#a-snapshot-of-the-only-server).
+- **Try it.** Put a copy on another machine without a network once, and sign in there.
+
+## Restore
+
+First find out which of these it is:
+
+| What happened | What to do |
+|---|---|
+| Something was deleted by mistake | Take it from the [recycle bin](accounts.md#the-recycle-bin), not from a backup |
+| The server was killed, or the power failed | Start it again. Whatever it had confirmed is there |
+| The disk was full | Make room. The server says `NOTHING CAN BE SAVED` and refuses changes until then, and goes on by itself afterwards |
+| The only server is broken | [Put the backup back](#put-a-backup-back) |
+| One of several servers is broken | [Remove it and join a new one](servers.md#a-server-that-is-gone-for-good). That is simpler than a restore, and nothing is lost |
+| All servers are gone, and there is a backup of one | [Begin again from one server](servers.md#all-servers-are-gone) |
+
+### Put a backup back
+
+This works on the same machine or on another one. The other machine needs the `bloodwood` program, the same or a
+newer version, and nothing else. When its address is different, change `listen` and `addresses` in
+`bloodwood.conf` before the start. The server then corrects its own records in DNS, and says so. If there are other
+servers it waits until it has heard from one. Clients have to
+find it at its new address, so change where they look for DNS, if that was this server.
+
+**Never run the original and the copy at the same time.** Both would be one and the same server, with one account and
+the same roles, and what they do would clash. If the old machine may come back, disconnect it first.
+
+<!-- not run here: tests/lifecycle does these steps -->
+```sh skip
+# The broken server is stopped. Keep its folder until you are sure.
+mv lab broken
+cp -Rp backup-2026-12-30 lab
+bloodwood serve --home lab
+```
+
+The server notices that it runs from a copy, and says:
+
+```text
+this folder is a copy, such as a backup that was put back. This server goes on under a new identity, asks the others for what it is missing, and takes new RIDs
+```
+
+That line is right and needs no action. From then on nothing that it does can be mistaken for something from
+before. New accounts get numbers from 100,000 further on, so that none gets the security identifier of an account
+that was made after the backup and is lost now.
+
+Then:
+
+1. Sign in, and look at a few accounts: `bloodwood user list`.
+2. Whatever changed after the backup is gone, unless another server has it. That goes for policy files as well.
+   People have the password again that they had then.
+3. A computer that joined after the backup, or changed its own password since (Windows does that every 30 days),
+   cannot sign in, unless another server knows its newer password. Join it again.
+4. A program that follows changes with DirSync is told once that its cookie is not valid, and starts again.
+
+**A backup that is older than 180 days** (`tombstoneLifetime`) must not go back into a domain with other servers.
+They have forgotten what was deleted meanwhile, so the old copy would still have it. They refuse such a server and
+say why. They can only do that for deletions that they have forgotten since they run a version of 30 December 2026
+or later, so do not rely on it. With the recycle bin on, a deletion is remembered for twice as long.
+
+### A snapshot of the only server
+
+When the disk or the virtual machine of the only server is put back, the folder looks as it always did, and nobody can
+tell the server. It would give new accounts numbers that lost ones had, and whatever those could open is then open to
+the new ones. So before its first start delete `home.id`:
+
+```sh skip
+rm lab/home.id
+bloodwood serve --home lab
+```
+
+It then leaves out 100,000 numbers, and says `the first start of this version here`. If it has run already, stop it and
+do this now: accounts that are made afterwards are safe. With several servers you need not do this. See
+[a snapshot was put back](servers.md#a-snapshot-was-put-back).
 
 ## Upgrade
 
-1. Stop the server and copy its home folder.
-2. Build the new version, and start it with the same home.
+### One server
+
+<!-- not run here: tests/lifecycle does these steps -->
+```sh skip
+# 1. Press Ctrl-C in the server's window, wait for "bloodwood: stopped", and make a copy.
+cp -Rp lab before-upgrade
+# 2. Build the new version, and start it with the same home.
+blood build bloodwood.main -o build/bloodwood
+build/bloodwood serve --home lab
+# 3. Look around.
+build/bloodwood user list
+```
+
+People keep their passwords, computers stay joined, and tickets from before stay good. Nobody can sign in
+while the server is stopped, so do it when that does no harm.
+
+### Several servers
+
+One after the other. The old and the new version work together, so the domain goes on.
+
+1. Begin with a server that holds no roles (`bloodwood roles`). Do the steps above on it.
+2. Wait until `bloodwood repl` says `in step` on it and on the others, and nothing about waiting.
+3. Go on with the next one. The server with the roles comes last.
+
+Do not leave the versions mixed for long, and do not put a backup back meanwhile: an older server does not notice as
+surely that somebody has gone back in time, and cannot tell whose policy files are newer. What only the new version knows,
+such as
+[passkeys](passkeys.md#what-changes-on-upgrade), waits until the server with the schema role has it.
+
+### Back to the old version
+
+Only with the copy from step 1: stop the server, move the folder away, and put the copy in its place. What
+changed since is lost. An old version may start with a folder that a new one has used, but do not count on it. It
+refuses settings that it does not know, for one. **With several servers do not go back with one of them.** An old
+version does not notice that it has gone back in time. Remove that server instead and join it again. If an old version
+has run in the folder of a new one all the same, the new one says that `the history of this server's starts is lost`, and
+takes a new identity when it hears from the others. Nothing is lost by that.
+
+### What an upgrade changes
 
 The settings file is never rewritten. A setting that is new keeps its default until you add its line.
 What a new version adds to new forests, such as console property pages, is not added to an old one.
 [Passkeys](passkeys.md#what-changes-on-upgrade) are the exception.
-There is no test that upgrades from one version to the next, which is why the copy comes first.
+
+Since 30 December 2026 a server notes which folder is its own, in `home.id`. A folder without that note may be an
+upgrade or an old backup, and the server cannot tell. So at the first start of this version it leaves out 100,000
+numbers for new accounts, and says so:
+
+```text
+the first start of this version here. New accounts get numbers from a later block, in case this folder is an old backup
+```
+
+There are a thousand million numbers, so this does not matter. With several servers, one that does not have the `rid`
+role makes no accounts for the few seconds until it has asked the one that does.
+
+`tests/lifecycle` upgrades a domain with one server and one with two from the version of 29 December 2026, and does
+the restores on this page. [What has been tested](../evidence.md) has the results.
 
 Files from before 29 December 2026 may still say `allow_rc4`, `allow_unsigned` or
 `allow_cleartext_bind`. The lines are ignored when they say `false`. When one says `true` the server
@@ -166,7 +301,10 @@ use instead.
 |---|---|
 | `Cannot reach the server at lab/ldapi. Is it running?` | Start it, or point `--home` at the right folder. Run the command as the user that runs the server |
 | `Another Bloodwood server is using lab` | One is running already with that home |
-| `Another setup is at work in lab` | If none is, an `init` was cut off. Remove `lab/setup.lock` |
+| `Another setup is at work in lab` | If none is, an `init` or `join` was cut off. Remove what it made, which is the whole folder `lab` if that did not exist before, and begin again. After a `join`, look at `bloodwood server list` on another server first: if the new name is there, [remove it](servers.md#a-server-that-is-gone-for-good) |
+| `this folder is a copy` | It runs from a backup, or somebody copied or moved the folder to another disk. Nothing to do, as long as **the original does not run any more**. With several servers, start the others too: until it has heard from them it does not act in its roles. If it does, stop one of the two now |
+| `another server knows later changes of this one` | An old snapshot of the disk was put back. It deals with that, except for accounts that share an identifier, which `bloodwood repl` names. See [servers](servers.md#a-snapshot-was-put-back) |
+| `NOTHING CAN BE SAVED` | The disk is full or broken. Make room. It goes on by itself |
 | `lab already has a database` | `init` never overwrites. Choose another folder, or remove that one yourself |
 | `Cannot read share/schema/attributes.tsv` | Run it in the source folder, or use `--schema` |
 | `Unknown setting 'x' on line 12` | A typing error, or a setting from another version |

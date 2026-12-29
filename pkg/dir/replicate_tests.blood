@@ -20,7 +20,8 @@ priv fn servers(n: u64) -> Vec<Dit> needs { std.sys.Random, std.sys.Fs } fails {
 
 /// `to` pulls from `from`.
 priv fn pull(mut list: Vec<Dit>, to: u64, from: u64) fails { Fault, Corrupt } {
-    let message = list[from].changes(list[to].vector())
+    let wants = list[to].vector()
+    let message = list[from].changes(wants)
     let d: Dit = list[to].clone()
     d.begin()
     let _ = d.merge(message) catch {
@@ -330,7 +331,7 @@ test "RIDs that a lost RID master handed out are never handed out again" {
             // The second copy of the forest takes the role as if it were another server.
             b.begin()
             let o = b.edit(b.rid_manager() ?? 0)?
-            b.set_int(mut o, A_RID_AVAILABLE_POOL, (o.int(A_RID_AVAILABLE_POOL) ?? 0) + 10000)
+            b.set_int(mut o, A_RID_AVAILABLE_POOL, (o.int(A_RID_AVAILABLE_POOL) ?? 0) + SEIZED_RID_GAP)
             b.put(move o)
             let _ = b.commit()
             for _i in 0..grants.1 {
@@ -388,5 +389,152 @@ test "a DirSync cookie carries on at another server without a gap" {
         let _ = sync_all(d, mut now, 1000)?
         d.usn -= 1
         assert code_of(try d.sync(Viewer.system(), head, everyone, [], View {}, 5, ask_from(now))) == PROTOCOL_ERROR
+    }
+}
+
+/// A forest with a second server that has joined it.
+priv fn joined() -> Vec<Dit> needs { std.sys.Random, std.sys.Fs } fails { Fault, Corrupt, std.sys.IoError, std.Malformed } {
+    let first = forest()?
+    let id = sec.Guid { b: [9; 16] }
+    first.begin()
+    let made = first.add_controller("dc2", id, "another-machine-secret")?
+    let _ = first.commit()
+    let second = adopt(first.changes([]), std.crypto.SipKey.from_bytes([3; 16]), Vec.filled(32, 4), id, made.0, made.1, first.now)?
+    let _ = second.commit()
+    [first, second]
+}
+
+priv fn add_people(mut d: Dit, names: Vec<str>) needs { std.sys.Random } fails { Fault } {
+    for n in names {
+        d.begin()
+        let _ = new_user(mut d, n, "Blue-Gum-Leaf-88") catch { Fault { code, win, text, matched } => {
+            d.abort()
+            fail Fault { code, win, text, matched }
+        } }
+        let _ = d.commit()
+    }
+}
+
+priv fn has(d: Dit, names: Vec<str>) -> bool { names.all({ n => (try d.resolve("CN=$n,$PEOPLE")).is_ok() }) }
+
+test "a server that went back in time loses nothing and gives nothing out twice" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        // The second time it works on the old state before it hears from the first server. The third time the
+        // first server had given it another block of RIDs, which the old state knows nothing of.
+        for how in [0u64, 1, 2] {
+            let l = joined()?
+            let b: Dit = l[1].clone()
+            add_people(mut b, ["early"])?
+            let old: Dit = b.clone()
+            old.loaded_usn = old.usn
+            add_people(mut b, ["since1", "since2"])?
+            l[1] = b
+            pull(mut l, 0, 1)?
+            let a: Dit = l[0].clone()
+            let set = a.child_named(l[1].heads.computer, "RID Set") ?? (a.child_named(a.resolve("CN=DC2,OU=Domain Controllers,DC=corp,DC=example,DC=test")?, "RID Set") ?? 0)
+            if how == 2 {
+                a.begin()
+                a.grant_rid_block(set)?
+                let _ = a.commit()
+            }
+            l[0] = a
+            // The old state is put back. With three more changes on it, it has counted past what others know.
+            if how == 1 { add_people(mut old, ["alone1", "alone2", "alone3"])? }
+            assert old.gone_back_to(Known { vector: l[0].vector() }).is_some()
+            l[1] = old
+            pull(mut l, 1, 0)?
+            let c: Dit = l[1].clone()
+            let .Some(back) = c.went_back else { assert false; return }
+            c.begin()
+            c.renew_identity(sec.Guid { b: [10; 16] }, back)?
+            let _ = c.commit()
+            // Until the RID master has helped it makes no accounts, not even with a block that it finds.
+            assert c.wants_rids() && (try add_people(mut c, ["none"])).is_err()
+            l[1] = c
+            pull(mut l, 1, 0)?
+            let d: Dit = l[1].clone()
+            assert d.wants_rids() && (try add_people(mut d, ["none"])).is_err()
+            let m: Dit = l[0].clone()
+            m.begin()
+            m.grant_rid_block(set)?
+            let _ = m.commit()
+            l[0] = m
+            l[1] = d
+            pull(mut l, 1, 0)?
+            let e: Dit = l[1].clone()
+            e.begin()
+            e.trust_rids()?
+            let _ = e.commit()
+            assert !e.wants_rids()
+            add_people(mut e, ["after1", "after2"])?
+            l[1] = e
+            settle(mut l)?
+            assert agree(l) && has(l[0], ["early", "since1", "since2", "after1", "after2"])
+            if how == 1 { assert has(l[0], ["alone1", "alone2", "alone3"]) }
+            // What was made on the old state has numbers from the old stock. That cannot be helped, only said.
+            assert l[0].twins().len() == (if how == 1 { 2u64 } else { 0 })
+        }
+    }
+}
+
+test "who has missed a forgotten deletion is kept out" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let l = joined()?
+        let a: Dit = l[0].clone()
+        add_people(mut a, ["ann", "bob"])?
+        l[0] = a
+        settle(mut l)?
+        let away: Dit = l[1].clone()
+        let b: Dit = l[0].clone()
+        b.begin()
+        b.delete(Viewer.system(), b.resolve("CN=ann,$PEOPLE")?, How {})?
+        let _ = b.commit()
+        l[0] = b
+        assert !l[0].has_missed_deletions(away.vector())
+        // The other server hears of it in time, and the one that is away does not.
+        pull(mut l, 1, 0)?
+        let c: Dit = l[0].clone()
+        c.now += 400 * 86400
+        c.begin()
+        assert c.collect_garbage()? > 0
+        let _ = c.commit()
+        assert c.has_missed_deletions(away.vector()) && !c.has_missed_deletions(l[1].vector())
+        // Neither does it get in through its own changes, and it stays so after a restart.
+        away.begin()
+        let _ = away.edit(away.resolve("CN=ann,$PEOPLE")?)?
+        let _ = away.commit()
+        c.begin()
+        let taken: Option<u64> = try c.merge(away.changes(c.vector()))
+        assert taken.is_none()
+        c.abort()
+        let again: Dit = c.clone()
+        again.forgotten = Map.new()
+        again.rids_stale = true
+        let kept = c.encode_meta(c.usn)
+        again.load_meta(kept)?
+        assert again.has_missed_deletions(away.vector()) && !again.rids_stale && again.loaded_usn == c.usn
+        // A record from before this was kept ends earlier.
+        let short: Dit = c.clone()
+        short.forgotten = Map.new()
+        short.load_meta(kept.view_of()[0u64..77 + 24 * c.seen.len()])?
+        assert short.forgotten.len() == 0 && short.usn == c.usn
+    }
+}
+
+test "a controller's account goes only after the controller" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d: Dit = joined()?[0].clone()
+        let account = d.resolve("CN=DC2,OU=Domain Controllers,DC=corp,DC=example,DC=test")?
+        let how = How { tree_delete: true }
+        let admin = Viewer.new(d.token_for(d.by_sid(d.sid_realm().domain.child(500)) ?? 0), d.by_sid(d.sid_realm().domain.child(500)) ?? 0)
+        d.begin()
+        assert (try d.delete(admin, account, how)).is_err() && (try d.delete(admin, d.heads.computer, how)).is_err()
+        d.abort()
+        d.begin()
+        d.delete(admin, d.resolve("CN=DC2,CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,DC=corp,DC=example,DC=test")?, how)?
+        d.delete(admin, account, how)?
+        assert (try d.delete(admin, d.heads.computer, how)).is_err()
+        let _ = d.commit()
+        assert (try d.resolve("CN=DC2,OU=Domain Controllers,DC=corp,DC=example,DC=test")).is_err()
     }
 }

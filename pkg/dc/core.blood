@@ -79,6 +79,10 @@ pub struct Core {
     pub awaited: Map<u64, (i64, Vec<u8>)> = Map.new()
     /// Wrong passwords that could not be saved, by account: how many, and when the last one was.
     priv unsaved: Map<u64, (i64, i64)> = Map.new()
+    /// This server has just gone on under a new identity, for the server program to hear.
+    pub renewed: bool = false
+    /// Another server has newer SYSVOL files. Compare with all of them.
+    pub compare_files: bool = false
     /// Who is signed in at the account site.
     pub site: Site
     /// One line about each partner, kept by the server program.

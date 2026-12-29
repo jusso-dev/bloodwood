@@ -66,6 +66,48 @@ pub fn Loop.follow_directory(mut l: Loop) {
     }
 }
 
+/// This server has found out that it had gone back in time. What it heard from the others before that does not
+/// count, and it asks them all at once.
+pub fn Loop.start_over(mut l: Loop) {
+    for i in 0..l.pulls.len() {
+        l.pulls[i].tried = false
+        l.pulls[i].heard = false
+        l.pulls[i].next = l.tick
+        l.pulls[i].again = l.pulls[i].busy
+    }
+    l.compare_again()
+}
+
+/// Compare the SYSVOL files here with those of every other server.
+pub fn Loop.compare_again(mut l: Loop) {
+    for i in 0..l.pulls.len() {
+        l.pulls[i].compared = false
+        l.pulls[i].tried = false
+        l.pulls[i].next = l.tick
+        l.pulls[i].again = l.pulls[i].busy
+    }
+}
+
+/// Once every server that can be reached has been asked for newer SYSVOL files, those here are the ones that count.
+pub fn Loop.settle_files(mut l: Loop) needs { dc.Store, std.sys.Random } {
+    if !l.core.dit.past.files_stale { return }
+    if !l.core.other_servers().0.is_empty() {
+        if l.core.dit.settling || !l.pulls.any({ p => !p.retired && p.compared }) { return }
+        if l.pulls.any({ p => !p.retired && (!p.tried || p.heard && !p.compared) }) { return }
+    }
+    l.core.trust_files()
+}
+
+/// Keep a copy of the SYSVOL files that are about to be replaced, when they have changes that nobody else has.
+priv fn Loop.keep_files(mut l: Loop) needs { std.sys.Fs } {
+    let last: u64 = if l.core.dit.past.files.len() > 0 { l.core.dit.past.files[l.core.dit.past.files.len() - 1] } else { 0 }
+    // An answer can come in several parts.
+    if l.kept == .Some(last) { return }
+    l.kept = .Some(last)
+    let aside = "${l.home}/sysvol.before-${dir.format_time(l.core.dit.now)[0u64..14]}"
+    if copy_tree("${l.home}/sysvol", aside) { l.core.log("the SYSVOL files from before are kept in $aside") } else { l.core.log("the SYSVOL files from before could not be kept in $aside") }
+}
+
 /// After a start, a role holder waits until it has heard from another server and has tried them
 /// all, so that one which knows of a new holder gets its say.
 pub fn Loop.settle(mut l: Loop) {
@@ -238,7 +280,7 @@ pub fn Loop.partner_sign_in(l: Loop, mut c: Conn) {
 }
 
 /// A reply from a partner: move on to the next step.
-pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random, std.sys.Clock } {
+pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     loop {
         let len = ldap.message_len(c.rx) catch { _ => {
             c.closing = true
@@ -285,9 +327,21 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             l.verdicts.push((r.id, if counts { value } else { [] }))
             continue
         }
+        if outcome.code != 0 && c.step is .Copying {
+            // Its files are not to be had. That says nothing about the directory. When it is only busy, ask again.
+            let said = "gives no SYSVOL files: ${outcome.text}"
+            if l.pulls[c.partner].files_said != said { l.core.log("$host $said") }
+            l.pulls[c.partner].files_said = said
+            if outcome.code == dir.UNWILLING { l.pulls[c.partner].compared = true }
+            c.step = .Done
+            c.closing = true
+            return
+        }
         if outcome.code != 0 && !(c.step is .Telling | .AskingRids) {
-            l.pulls[c.partner].last = "refused: ${outcome.text}"
-            l.core.log("replication from $host refused: ${outcome.text}")
+            let said = "refused: ${outcome.text}"
+            // Once is enough, or this fills the log for as long as it lasts.
+            if l.pulls[c.partner].last != said { l.core.log("replication from $host $said") }
+            l.pulls[c.partner].last = said
             c.closing = true
             return
         }
@@ -303,24 +357,44 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             }
             // An older server refuses, which does no harm.
             .Telling => l.ask_rids(mut c)
-            .AskingRids => l.ask_changes(mut c)
+            .AskingRids => {
+                c.got_rids = outcome.code == 0
+                l.ask_changes(mut c)
+            }
             .Pulling => {
+                if c.asked_as != l.core.dit.invocation {
+                    l.pulls[c.partner].next = l.tick
+                    c.closing = true
+                    return
+                }
                 match (try l.core.take_changes(value)) {
                     .Ok(count) => {
                         l.pulls[c.partner].tried = true
                         l.pulls[c.partner].heard = true
                         l.pulls[c.partner].last = "in step at ${dir.format_time(l.core.dit.now)}"
                         if count > 0 { l.core.log("replicated $count objects from $host") }
+                        // The block that this connection asked for came with the changes.
+                        if c.got_rids && l.core.dit.rids_stale {
+                            l.core.dit.begin()
+                            let ok = (try l.core.dit.trust_rids()).is_ok()
+                            let _ = try l.core.finish(ok)
+                        }
                     }
                     .Err(f) => {
-                        l.pulls[c.partner].last = "failed: ${f.text}"
-                        l.core.log("replication from $host failed: ${f.text}")
+                        let said = "failed: ${f.text}"
+                        if l.pulls[c.partner].last != said { l.core.log("replication from $host $said") }
+                        l.pulls[c.partner].last = said
+                        // Its files are no better than its directory.
+                        c.step = .Done
+                        c.closing = true
+                        return
                     }
                 }
-                // The owner of the SYSVOL files also gets a list of what is here.
-                if !l.core.dit.has_role(.Pdc) && dir.fold(l.core.pdc_host()) == dir.fold(host) {
+                // The owner of the SYSVOL files also gets a list of what is here. After this server has gone back
+                // in time, anybody does: whoever has them all has newer ones.
+                if l.core.dit.past.files_stale || !l.core.dit.has_role(.Pdc) && dir.fold(l.core.pdc_host()) == dir.fold(host) {
                     c.step = .Copying
-                    if dc.mirror_list() is .Some(list) {
+                    if l.core.files_request() is .Some(list) {
                         queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: list })
                         continue
                     }
@@ -332,14 +406,32 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             }
             .Copying => {
                 // The role may have come here since the files were asked for. Then these are old.
-                if l.core.dit.has_role(.Pdc) {
+                if l.core.owns_files() {
                     c.step = .Done
                     c.closing = true
                     return
                 }
+                let news = dc.files_news(value) catch { _ => .None }
+                if news is .Some(n) {
+                    if n.aside && dc.has_changes(value) { l.keep_files() }
+                    if n.keep {
+                        l.pulls[c.partner].compared = true
+                        c.step = .Done
+                        c.closing = true
+                        return
+                    }
+                }
+                l.pulls[c.partner].files_said = ""
                 match (try dc.mirror_apply(value)) {
                     .Ok((count, lost, whole)) => {
-                        if whole { l.core.dit.files_whole = true }
+                        if whole {
+                            l.core.dit.files_whole = true
+                            l.pulls[c.partner].compared = true
+                            if news is .Some(n) { l.core.files_arrived(n) }
+                        } else if l.core.dit.past.files_stale && count > 0 {
+                            // The rest at once, but only while something comes of it.
+                            l.pulls[c.partner].again = true
+                        }
                         if count > 0 { l.core.log("copied $count SYSVOL changes from $host") }
                         if lost > 0 { l.core.log("$lost SYSVOL changes from $host could not be made here") }
                     }
@@ -357,12 +449,13 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
 priv fn Loop.ask_rids(l: Loop, mut c: Conn) {
     if !l.core.dit.wants_rids() { return l.ask_changes(mut c) }
     c.step = .AskingRids
-    queue(mut c, 2, .Extended { oid: dc.OP_RIDS, value: [] })
+    queue(mut c, 2, .Extended { oid: dc.OP_RIDS, value: l.core.dit.known() })
 }
 
 pub fn Loop.ask_changes(l: Loop, mut c: Conn) {
     c.step = .Pulling
-    queue(mut c, 3, .Extended { oid: dc.OP_CHANGES, value: dir.encode_vector(l.core.dit.vector()) })
+    c.asked_as = l.core.dit.invocation
+    queue(mut c, 3, .Extended { oid: dc.OP_CHANGES, value: l.core.dit.known() })
 }
 
 /// A reply on the way to fetching a role.
@@ -372,6 +465,10 @@ priv fn Loop.errand_reply(mut l: Loop, mut c: Conn, move e: Errand, outcome: lda
     let over = false
     if outcome.code != 0 {
         problem = .Some(dc.role_kept("$host refused: ${outcome.text}"))
+        over = true
+    } else if c.step is .TakingRole && c.asked_as != l.core.dit.invocation {
+        // The role comes with the next replication, if it was given already.
+        problem = .Some(dc.role_kept("This server has just taken a new identity, because it had gone back in time. Try again"))
         over = true
     } else if c.step is .TakingRole {
         match (try l.core.take_role(e.role, value)) {
@@ -393,6 +490,7 @@ priv fn Loop.errand_reply(mut l: Loop, mut c: Conn, move e: Errand, outcome: lda
         // Each round that brings something gets the whole time again.
         e.until_ns = std.sys.Clock.now() + ERRAND_NS
         c.step = .TakingRole
+        c.asked_as = l.core.dit.invocation
         queue(mut c, 3, .Extended { oid: dc.OP_ROLE, value: l.core.role_request(e.role) })
         c.errand = .Some(e.clone())
     }

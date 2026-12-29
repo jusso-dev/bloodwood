@@ -10,6 +10,8 @@
 namespace dir
 
 priv const FORMAT_CHANGES: u8 = 1
+/// The same with [[More]] at the end, for a server that sends that too.
+priv const FORMAT_MORE: u8 = 2
 
 /// Whether stamp `a` beats `b`: version, then time, then server. Versions compare as a signed
 /// difference, so they may wrap around.
@@ -24,7 +26,7 @@ pub fn newer(a: Stamp, b: Stamp) -> bool {
 
 /// For links, a value that was removed long enough to be forgotten and then added again starts
 /// over at version 1, so the creation time comes first.
-priv fn newer_link(a: Link, b: Link) -> bool { if a.created != b.created { a.created > b.created } else { newer(a.stamp, b.stamp) } }
+priv fn Dit.link_wins(d: Dit, a: Link, b: Link) -> bool { if a.created != b.created { a.created > b.created } else { d.wins(a.stamp, b.stamp) } }
 
 /// Attributes that describe this server's copy, and never leave it.
 priv fn is_local(def: AttrDef, id: u32) -> bool {
@@ -58,7 +60,7 @@ pub fn decode_vector(b: [u8]) -> Vec<(sec.Guid, u64)> fails { Corrupt } {
     vector_at(mut c)?
 }
 
-priv fn vector_at(mut c: Cursor) -> Vec<(sec.Guid, u64)> fails { Corrupt } {
+fn vector_at(mut c: Cursor) -> Vec<(sec.Guid, u64)> fails { Corrupt } {
     let out: Vec<(sec.Guid, u64)> = []
     for _i in 0..c.u32()? {
         let g = c.guid()?
@@ -93,10 +95,13 @@ priv fn Dit.local_value(d: Dit, s: Syntax, v: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// Every change that a server with vector `has` is missing.
-pub fn Dit.changes(d: Dit, has: Vec<(sec.Guid, u64)>) -> Vec<u8> {
-    let covered: Map<sec.Guid, u64> = Map.new()
-    for e in has { covered.insert(e.0, e.1) }
-    let out: Vec<u8> = [FORMAT_CHANGES]
+pub fn Dit.changes(mut d: Dit, has: Vec<(sec.Guid, u64)>) -> Vec<u8> { d.changes_for(Known { vector: has.clone() }) }
+
+/// Every change that a server is missing, going by what it says that it has.
+pub fn Dit.changes_for(mut d: Dit, has: Known) -> Vec<u8> {
+    d.served_usn = d.usn
+    let covered = d.covered(has)
+    let out: Vec<u8> = [if has.more.is_some() { FORMAT_MORE } else { FORMAT_CHANGES }]
     out.push_bytes(d.invocation.b)
     out.push_bytes(encode_vector(d.vector()))
     let body: Vec<u8> = []
@@ -159,6 +164,7 @@ pub fn Dit.changes(d: Dit, has: Vec<(sec.Guid, u64)>) -> Vec<u8> {
     }
     out.push_u32_le(count)
     out.push_bytes(body)
+    if has.more.is_some() { d.put_more(mut out) }
     out
 }
 
@@ -215,12 +221,100 @@ priv fn change_at(mut c: Cursor) -> Change fails { Corrupt } {
     Change { guid, parent, class, rdn_attr, rdn, nc_dn, name_stamp, sd_stamp, sd, attrs }
 }
 
+/// Whether a server with this vector has not heard of deletions that are forgotten here. It may still
+/// hold what was deleted, and would bring it back.
+pub fn Dit.has_missed_deletions(d: Dit, has: Vec<(sec.Guid, u64)>) -> bool {
+    let missed = false
+    d.forgotten.for_each { g, n => { if !has.any({ e => e.0 == g && e.1 >= n }) { missed = true } } }
+    missed
+}
+
+pub fn away_too_long(who: str) -> Fault {
+    fault(UNWILLING, 0x2142, "$who has been away for longer than deletions are remembered, so it may still hold what was deleted. Remove it from the domain and join a new one")
+}
+
+/// Whether a change was made here after an update number, and the same change under another identity.
+priv fn is_late(s: Stamp, old: sec.Guid, since: u64) -> bool { s.origin == old && s.origin_usn > since }
+priv fn moved(s: Stamp, old: sec.Guid, since: u64, to: sec.Guid) -> Stamp { if is_late(s, old, since) { Stamp { origin: to, ..s } } else { s } }
+
+/// Give this server a new identity for its changes, after it has gone back in time (MS-ADTS section
+/// 3.1.1.1.9). The others skip whatever carries a number that they have seen from the old one. Changes
+/// made here since it went back are moved to the new identity, and the ones that the others know of the old
+/// identity come back from them.
+pub fn Dit.renew_identity(mut d: Dit, invocation: sec.Guid, back: WayBack) fails { Fault } {
+    let old = d.invocation
+    let since = back.since
+    if since < d.usn {
+        for id in d.all_ids() {
+            let .Some(was) = d.get(id) else { continue }
+            if !is_late(was.name_stamp, old, since) && !is_late(was.sd_stamp, old, since) && !was.attrs.any({ a => is_late(a.stamp, old, since) || a.links.any({ l => is_late(l.stamp, old, since) }) }) { continue }
+            let o = d.edit(id)?
+            o.name_stamp = moved(o.name_stamp, old, since, invocation)
+            o.sd_stamp = moved(o.sd_stamp, old, since, invocation)
+            for i in 0u64..o.attrs.len() {
+                o.attrs[i].stamp = moved(o.attrs[i].stamp, old, since, invocation)
+                for k in 0u64..o.attrs[i].links.len() { o.attrs[i].links[k].stamp = moved(o.attrs[i].links[k].stamp, old, since, invocation) }
+            }
+            d.put(move o)
+        }
+    }
+    d.retire_identity(back)
+    d.invocation = invocation
+    let me = d.edit(d.heads.dsa)?
+    d.set_one(mut me, A_INVOCATION_ID, invocation.b.to_vec())
+    d.touch(mut me)
+    d.put(move me)
+    d.skip_rids()?
+}
+
+/// Numbers from this server's stock may have been used on a state that is gone. If the whole domain went back,
+/// nobody knows how many, so leave a wide gap.
+pub fn Dit.skip_rids(mut d: Dit) fails { Fault } {
+    d.use_up_rids()?
+    d.rids_stale = true
+    if !d.has_role(.Rid) { return }
+    let .Some(id) = d.rid_manager() else { return }
+    let m = d.edit(id)?
+    let pool = m.int(A_RID_AVAILABLE_POOL) ?? 0
+    if (pool & 0xffff_ffff) + SEIZED_RID_GAP > pool >> 32 { return }
+    d.set_int(mut m, A_RID_AVAILABLE_POOL, pool + SEIZED_RID_GAP)
+    d.touch(mut m)
+    d.put(move m)
+}
+
+/// The other account with the security identifier of this one. It happens when accounts were made on an old
+/// state before any other server was heard from: they got numbers that somebody had already.
+priv fn Dit.twin_of(d: Dit, id: u64) -> Option<u64> {
+    let .Some(o) = d.get(id) else { return .None }
+    let .Some(s) = o.sid() else { return .None }
+    // Accounts of other domains are only mentioned here, and two servers may do so at once.
+    if o.is_deleted() || s.domain() != d.sid_realm().domain { return .None }
+    for other in d.lookup(A_OBJECT_SID, s.b) { if other != id { if d.get(other) is .Some(x) { if !x.is_deleted() { return .Some(other) } } } }
+    .None
+}
+
+/// Every pair of accounts that share an identifier.
+pub fn Dit.twins(d: Dit) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for id in d.all_ids() { if d.twin_of(id) is .Some(other) { if other > id { out.push((id, other)) } } }
+    out
+}
+
+/// The RID master has given this server a block since it went back in time, and the block has arrived.
+pub fn Dit.trust_rids(mut d: Dit) fails { Fault } {
+    let .Some(set_id) = d.child_named(d.heads.computer, "RID Set") else { fail no_object("") }
+    d.rids_stale = false
+    // Only to have it saved.
+    d.put(d.edit(set_id)?)
+}
+
 /// Merge changes from another server inside the open transaction. Returns how many objects the
 /// message held. Values are checked only for shape: a partner is trusted, and is asked for
 /// changes only over a connection that has proved who it is.
 pub fn Dit.merge(mut d: Dit, message: [u8]) -> u64 fails { Corrupt, Fault } {
     let c = Cursor { d: message, at: 0 }
-    if c.take(1)?[0] != FORMAT_CHANGES { fail Corrupt { at: 0 } }
+    let format = c.take(1)?[0]
+    if format != FORMAT_CHANGES && format != FORMAT_MORE { fail Corrupt { at: 0 } }
     let _source = c.guid()?
     let vector = vector_at(mut c)?
     let schema: Vec<Change> = []
@@ -230,15 +324,22 @@ pub fn Dit.merge(mut d: Dit, message: [u8]) -> u64 fails { Corrupt, Fault } {
         // New classes and attributes have to exist before objects can use them.
         if x.class == "attributeSchema" || x.class == "classSchema" { schema.push(x) } else { rest.push(x) }
     }
+    let theirs = Known { vector: vector.clone(), more: if format == FORMAT_MORE { .Some(more_at(mut c)?) } else { .None } }
     if c.at != message.len() { fail Corrupt { at: c.at } }
+    if d.has_missed_deletions(vector) { fail away_too_long("That server") }
+    if d.gone_back_to(theirs) is .Some(at) { d.went_back = .Some(at) }
+    d.learn_voided(theirs)
     if schema.len() > 0 {
         d.merge_set(schema)?
         d.rebuild_schema()?
     }
     d.merge_set(rest)?
-    for e in vector {
-        if e.0 == d.invocation { continue }
-        if (d.seen.get_cloned(e.0) ?? 0) < e.1 { d.seen.insert(e.0, e.1) }
+    d.learn(theirs)
+    d.clashes = []
+    for x in rest {
+        if !x.attrs.any({ a => fold(a.name) == "objectsid" }) { continue }
+        let id = d.by_guid(x.guid) ?? 0
+        if d.twin_of(id) is .Some(other) { if !d.clashes.any({ p => p.0 == other && p.1 == id }) { d.clashes.push((id, other)) } }
     }
     schema.len() + rest.len()
 }
@@ -328,12 +429,12 @@ priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
                 let arrived = Link { value, present: l.present, created: l.created, stamp: d.landed(l.stamp) }
                 let at: Option<u64> = .None
                 for i in 0..links.len() { if links[i].value == arrived.value { at = .Some(i) } }
-                if at is .Some(i) { if newer_link(arrived, links[i]) { links[i] = arrived } } else { links.push(arrived) }
+                if at is .Some(i) { if d.link_wins(arrived, links[i]) { links[i] = arrived } } else { links.push(arrived) }
             }
             o.put_links(attr, links, d.stamp(1))
             continue
         }
-        let wins = if o.find(attr) is .Some(now) { newer(a.stamp, now.stamp) } else { true }
+        let wins = if o.find(attr) is .Some(now) { d.wins(a.stamp, now.stamp) } else { true }
         // RIDs that a lost RID master handed out must stay handed out, so its count and that of
         // whoever seized the role never go back, whichever is newer.
         if attr == A_RID_AVAILABLE_POOL && a.values.len() == 1 {
@@ -358,7 +459,7 @@ priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
             .Err(i) => { let _ = try o.attrs.insert(i, next) }
         }
     }
-    if x.sd.len() > 0 && (newer(x.sd_stamp, o.sd_stamp) || x.sd_stamp.origin_usn == o.sd_stamp.origin_usn) {
+    if x.sd.len() > 0 && (d.wins(x.sd_stamp, o.sd_stamp) || x.sd_stamp.origin == o.sd_stamp.origin && x.sd_stamp.origin_usn == o.sd_stamp.origin_usn) {
         let sd = sec.Descriptor.from_bytes(x.sd) catch { _ => fail fault(OTHER, 0x53a, "A partner sent a descriptor that is not valid") }
         o.sd = d.intern(sd)
         o.sd_stamp = d.landed(x.sd_stamp)
@@ -368,7 +469,7 @@ priv fn Dit.merge_one(mut d: Dit, id: u64, x: Change) -> bool fails { Fault } {
     let mine = o.name_stamp
     d.touch(mut o)
     d.put(move o)
-    if x.nc_dn.is_empty() && newer(x.name_stamp, mine) {
+    if x.nc_dn.is_empty() && d.wins(x.name_stamp, mine) {
         let parent = d.by_guid(x.parent) ?? 0
         d.settle_name(id, parent, x.rdn, d.landed(x.name_stamp))?
         again = true
@@ -525,7 +626,8 @@ pub fn Dit.fingerprint(d: Dit) -> str {
 /// invocation id, and `dsa` and `computer` are the objects the partner made for it.
 pub fn adopt(message: [u8], key: std.crypto.SipKey, move record_key: Vec<u8>, invocation: sec.Guid, dsa: sec.Guid, computer: sec.Guid, now: i64) -> Dit fails { Corrupt, Fault } {
     let c = Cursor { d: message, at: 0 }
-    if c.take(1)?[0] != FORMAT_CHANGES { fail Corrupt { at: 0 } }
+    let format = c.take(1)?[0]
+    if format != FORMAT_CHANGES && format != FORMAT_MORE { fail Corrupt { at: 0 } }
     let _source = c.guid()?
     let vector = vector_at(mut c)?
     let list: Vec<Change> = []
@@ -542,6 +644,7 @@ pub fn adopt(message: [u8], key: std.crypto.SipKey, move record_key: Vec<u8>, in
         }
         list.push(x)
     }
+    let theirs = Known { vector: vector.clone(), more: if format == FORMAT_MORE { .Some(more_at(mut c)?) } else { .None } }
     let d = Dit.new(Schema.build(move attrs, move classes)?, key, move record_key, invocation)
     d.now = now
     d.begin()
@@ -556,7 +659,8 @@ pub fn adopt(message: [u8], key: std.crypto.SipKey, move record_key: Vec<u8>, in
     let config: str = if d.get(d.heads.config) is .Some(o) { o.nc_dn.clone() } else { fail Corrupt { at: 0 } }
     d.heads.domain = d.resolve(config["CN=Configuration,".len()..].clone())?
     d.merge_set(list)?
-    for e in vector { if e.0 != invocation { d.seen.insert(e.0, e.1) } }
+    d.learn_voided(theirs)
+    d.learn(theirs)
     let .Some(a) = d.by_guid(dsa) else { fail Corrupt { at: 0 } }
     let .Some(b) = d.by_guid(computer) else { fail Corrupt { at: 0 } }
     d.heads.dsa = a

@@ -93,7 +93,7 @@ priv fn same_asker(a: Asker, b: Asker) -> bool {
 
 /// Send new questions, and pass on answers and silences.
 pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer)
-    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     // Only the present holder of the role is asked, whoever it was a moment ago.
     if l.check_line is .Some((slot, age)) {
@@ -155,7 +155,7 @@ priv fn Loop.drop_line(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.
 }
 
 priv fn Loop.ask_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer)
-    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     if !l.checks.any({ x => !x.sent }) { return }
     if l.check_line is .None {
@@ -170,7 +170,7 @@ priv fn Loop.ask_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
 }
 
 priv fn Loop.send_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, slot: u64, age: u64)
-    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     if l.ages[slot] != age { return }
     let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
@@ -188,7 +188,7 @@ priv fn Loop.send_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tl
 
 /// Give a client its answer. Only a yes from the PDC emulator, which is never empty, changes it.
 priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer, x: Check, yes: Vec<u8>)
-    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, dc.Store, dc.Files, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     // Whether or not the client is still there, the attempt counts.
     let again = l.core.try_again(x.doubt, x.value, x.request)

@@ -1157,3 +1157,57 @@ test "a change that depends on an assertion is made only while that is true" {
         assert ask_if(mut s, mut c, .Modify { dn: "", mods: [dir.put("schemaUpdateNow", "1")] }, "(cn=*)")? == dir.UNAVAILABLE_CRITICAL
     }
 }
+
+/// The addresses under a name in DNS.
+priv fn found(c: Core, name: str) -> str {
+    let out: Vec<str> = []
+    if c.zone_for(name) is .Some(z) { for s in c.records_at(z.0.id, z.1) { match s.data { .A(ip) => out.push("${ip[3]}"), .Srv { port, target, .. } => out.push("$target:$port"), _ => {} } } }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "a server corrects its own records when its settings change, and nobody else's" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore } {
+        let c = lab()?
+        // Another server, at the same address as in a lab on one machine, and one of its own.
+        c.dit.begin()
+        let _ = c.dit.add_controller("dc2", sec.Guid { b: [9; 16] }, "another-machine-secret")?
+        let .Some(z) = c.zone_for("dc2.corp.example.test") else { assert false; return }
+        c.put_record(z.0.id, "dc2", dns.T_A, .A([127, 0, 0, 1]), 600)?
+        c.put_record(z.0.id, "@", dns.T_A, .A([127, 0, 0, 2]), 600)?
+        c.put_record(z.0.id, "_ldap._tcp", dns.T_SRV, .Srv { priority: 0, weight: 100, port: 389, target: "dc2.corp.example.test" }, 600)?
+        let _ = c.dit.commit()
+        let first = c.register_again("")
+        assert found(c, "dc1.corp.example.test") == "1" && !c.logged("brought up to date") && c.register_again(first) == first
+        // Somebody corrects a record by hand, and that stays while the settings do.
+        c.dit.begin()
+        c.put_record(z.0.id, "dc1", dns.T_A, .A([127, 0, 0, 9]), 600)?
+        let _ = c.dit.commit()
+        assert c.register_again(first) == first && found(c, "dc1.corp.example.test") == "1 9"
+        c.config.addresses = [[127, 0, 0, 7], [127, 0, 0, 8]]
+        c.config.ldap_port = 1389
+        let next = c.register_again(first)
+        assert next != first && c.logged("brought up to date")
+        assert found(c, "dc1.corp.example.test") == "7 8 9" && found(c, "dc2.corp.example.test") == "1"
+        // The other one still has the old address, so it stays where they share a name.
+        assert found(c, "corp.example.test") == "1 2 7 8"
+        assert found(c, "_ldap._tcp.corp.example.test") == "dc1.corp.example.test:1389 dc2.corp.example.test:389"
+        // What somebody has taken out stays out when something else changes.
+        let .Some(node) = c.dit.child_named(z.0.id, "_kpasswd._udp") else { assert false; return }
+        c.dit.begin()
+        c.dit.delete(dir.Viewer.system(), node, dir.How {})?
+        let _ = c.dit.commit()
+        c.config.addresses = [[127, 0, 0, 7]]
+        let fewer = c.register_again(next)
+        assert found(c, "dc1.corp.example.test") == "7 9" && found(c, "_kpasswd._udp.corp.example.test") == ""
+        // Without a note from before, the directory tells the address. If that is right, so is what stands beside it.
+        assert c.register_again("") == fewer && found(c, "dc1.corp.example.test") == "7 9"
+        c.config.addresses = [[127, 0, 0, 5]]
+        let last = c.register_again("")
+        assert found(c, "dc1.corp.example.test") == "5" && c.register_again(last) == last && c.logged("Taken out: 127.0.0.") && c.logged("127.0.0.9")
+        // What cannot be saved is tried again at the next start.
+        c.config.addresses = [[127, 0, 0, 6]]
+        provide { FullStore } { assert c.register_again(last) == last }
+        assert found(c, "dc1.corp.example.test") == "5"
+    }
+}

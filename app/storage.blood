@@ -117,3 +117,27 @@ pub fn load(mut db: kv.KvDb, move key: Vec<u8>) -> dir.Dit needs { std.sys.Fs, s
     d.rebuild_schema() catch { dir.Fault { text, .. } => fail failure("The stored schema is not valid: $text") }
     d
 }
+
+/// Where the server notes which folder is its own.
+priv const PLACE: str = "home.id"
+
+/// What tells this folder from any copy of it: a file that is made once and never changed. Copying gives it
+/// another number or another time of change, which no program can set. Moving or renaming the folder does not.
+pub fn place_of_home(home: str) -> str needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat("$home/secrets.key") catch { _ => return "" }
+    "${s.inode} ${s.changed.ns}"
+}
+
+/// Whether a server has noted that this folder is its own. Folders from before 30 December 2026 have no such note.
+pub fn knows_place(home: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$home/$PLACE") ?? false }
+
+/// Whether the folder has been copied since a server last ran in it.
+pub fn is_copy(home: str, here: str) -> bool needs { std.sys.Fs } {
+    let noted = std.sys.Fs.read_text("$home/$PLACE") catch { _ => return false }
+    !here.is_empty() && noted.trim() != here
+}
+
+pub fn keep_place(home: str, here: str) needs { std.sys.Fs } {
+    if (std.sys.Fs.read_text("$home/$PLACE") ?? "").trim() == here { return }
+    let _ = try std.sys.Fs.write("$home/$PLACE", dir.text_bytes("$here\n"))
+}

@@ -95,6 +95,10 @@ have tests, about 620 are partial, 315 are legacy and left out on purpose, and
 **the rest are not started**. The large missing pieces are trusts with Windows domains, replication with Windows servers,
 issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.
 
+## What has been tested, and what has not
+
+[docs/evidence.md](docs/evidence.md) lists it on one page, with the results.
+
 ## Tested with real Windows
 
 Windows Server 2025 joined a Bloodwood domain on 28 December 2026, in a private

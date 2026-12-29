@@ -1,0 +1,182 @@
+/// The servers of the domain: listing them, and removing one that is gone for good.
+namespace bloodwood
+
+/// A server, as the directory knows it.
+priv struct Known {
+    /// Its short name, its full name, and its entry below "Sites".
+    name: str
+    host: str
+    dn: str
+    roles: Vec<str>
+}
+
+priv fn Client.known_servers(mut c: Client, p: Place) -> Vec<Known> needs { std.sys.Net } fails { Failure } {
+    let owners: Vec<(str, str)> = []
+    for r in [("schema", "CN=Schema,${p.config}"), ("naming", "CN=Partitions,${p.config}"), ("pdc", p.base.clone()), ("rid", "CN=RID Manager$$,CN=System,${p.base}"), ("infrastructure", "CN=Infrastructure,${p.base}")] {
+        for row in c.find(r.1, 0, .Present("objectClass"), ["fSMORoleOwner"], [])? { owners.push((r.0.clone(), dir.fold(row.text("fSMORoleOwner")))) }
+    }
+    let out: Vec<Known> = []
+    for r in c.find("CN=Sites,${p.config}", 2, equal("objectClass", "server"), ["cn", "dNSHostName"], [])? {
+        let own = dir.fold("CN=NTDS Settings,${r.dn}")
+        let roles: Vec<str> = []
+        for o in owners { if o.1 == own { roles.push(o.0.clone()) } }
+        out.push(Known { name: r.text("cn"), host: dir.fold(r.text("dNSHostName")), dn: r.dn.clone(), roles })
+    }
+    out
+}
+
+/// Where this server reaches another one, and what it says about it.
+priv fn Client.contact_with(mut c: Client, host: str) -> Option<(str, str)> needs { std.sys.Net } fails { Failure } {
+    for l in dir.bytes_text(c.ask(dc.OP_STATUS, [])?).lines() {
+        let f = l.split("  ")
+        if f.len() >= 4 && f[0] == "pulls from" && dir.fold(f[1]) == host { return .Some((f[2].clone(), std.text.join(f[3..].to_vec(), "  "))) }
+    }
+    .None
+}
+
+priv fn answers(address: str) -> bool needs { std.sys.Net } {
+    let a = std.sys.SocketAddr.parse(address) catch { _ => return false }
+    let fd = std.sys.Net.connect(a, .Some(std.os.Timespec { sec: 3, nsec: 0 })) catch { _ => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// Names that every server puts its own addresses at.
+priv const SHARED: [str; 4] = ["@", "gc", "domaindnszones", "forestdnszones"]
+
+/// The name and the zone of a DNS record's object, both in lower case.
+priv fn dns_place(dn: str) -> (str, str) {
+    let parts = dir.fold(dn).split(",")
+    if parts.len() < 2 { return ("", "") }
+    (parts[0].replace("dc=", ""), parts[1].replace("dc=", ""))
+}
+
+priv fn is_locator(rel: str) -> bool { ["_ldap.", "_kerberos.", "_kpasswd.", "_gc."].any({ p => rel.starts_with(p) }) }
+
+/// Take a server out of DNS: what it wrote itself, and its place as a server of the zones. Returns how many
+/// records went, and the names of the records that people have made and that still lead to it.
+priv fn Client.forget_in_dns(mut c: Client, p: Place, host: str, mine: str, left: Vec<str>) -> (u64, Vec<str>) needs { std.sys.Net } fails { Failure } {
+    let gone: u64 = 0
+    let others: Vec<str> = []
+    let nodes: Vec<Row> = []
+    for part in ["DomainDnsZones", "ForestDnsZones"] {
+        for r in c.find("CN=MicrosoftDNS,DC=$part,${p.base}", 2, equal("objectClass", "dnsNode"), ["dc", "dnsRecord"], [])? { nodes.push(r.clone()) }
+    }
+    let domain = dir.fold(dir.dn_to_dns(p.base))
+    let short: str = host.split(".")[0].clone()
+    let staying = left.map({ h => dir.fold(h).split(".")[0].clone() })
+    // An address that a server which stays has as well, such as its replacement, stays too.
+    let theirs: Vec<[u8; 4]> = []
+    let kept: Vec<[u8; 4]> = []
+    for r in nodes {
+        let (rel, zone) = dns_place(r.dn)
+        if zone != domain { continue }
+        for v in r.values("dnsRecord") {
+            let .Ok(s) = (try dns.Stored.decode(v)) else { continue }
+            if s.data is .A(ip) { if rel == short { theirs.push(ip) } else if staying.contains(rel) { kept.push(ip) } }
+        }
+    }
+    theirs.retain({ a => !kept.contains(a) })
+    for r in nodes {
+        let (rel, zone) = dns_place(r.dn)
+        let ours = zone == domain || zone == "_msdcs.$domain"
+        let old: Vec<Vec<u8>> = []
+        let new: Vec<Vec<u8>> = []
+        let has_other = false
+        let lost_ns: Option<dns.Stored> = .None
+        for v in r.values("dnsRecord") {
+            let .Ok(s) = (try dns.Stored.decode(v)) else { continue }
+            let points = match s.data { .Name(n) => dir.fold(n) == host, .Srv { target, .. } => dir.fold(target) == host, _ => false }
+            let goes = zone == domain && rel == short || ours && match s.data {
+                .Srv { .. } => points && is_locator(rel)
+                .Name(_) => points && s.kind == dns.T_CNAME && zone != domain && rel.len() == 36
+                .A(ip) => SHARED.any({ n => n == rel }) && theirs.any({ a => a == ip })
+                _ => false
+            }
+            if goes {
+                old.push(v.clone())
+                continue
+            }
+            if s.kind == dns.T_NS && rel == "@" {
+                if points {
+                    lost_ns = .Some(s.clone())
+                    old.push(v.clone())
+                } else { has_other = true }
+                continue
+            }
+            if s.data is .Soa { primary, mailbox, serial, refresh, retry, expire, minimum } {
+                if dir.fold(primary) != host { continue }
+                old.push(v.clone())
+                new.push(dns.Stored { data: .Soa { primary: mine.clone(), mailbox: mailbox.clone(), serial, refresh, retry, expire, minimum }, ..s.clone() }.encode())
+                continue
+            }
+            if points { others.push(if rel == "@" { zone.clone() } else { "$rel.$zone" }) }
+        }
+        // Every zone needs a server that answers for it.
+        if lost_ns is .Some(s) { if !has_other { new.push(dns.Stored { data: .Name(mine.clone()), ..s.clone() }.encode()) } }
+        if old.is_empty() { continue }
+        let mods: Vec<dir.Mod> = [dir.Mod { kind: .Delete, attr: "dnsRecord", values: old.clone() }]
+        if new.len() > 0 { mods.push(dir.Mod { kind: .Add, attr: "dnsRecord", values: new.clone() }) }
+        c.modify(r.dn, mods)?
+        gone += old.len() - new.len()
+    }
+    (gone, others)
+}
+
+/// The account of a server, if it is one.
+priv fn Client.server_account(mut c: Client, p: Place, name: str) -> Option<str> needs { std.sys.Net } fails { Failure } {
+    let found = c.find(p.base, 2, equal("sAMAccountName", "$name$$"), ["userAccountControl"], [])?
+    if found.len() != 1 { return .None }
+    let flags = dir.parse_i64(dir.text_bytes(found[0].text("userAccountControl"))) ?? 0
+    if flags & dir.UAC_SERVER == 0 { .None } else { .Some(found[0].dn.clone()) }
+}
+
+pub fn Client.servers(mut c: Client, p: Place, home: str, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { Failure } {
+    let all = c.known_servers(p)?
+    let root = c.find("", 0, .Present("objectClass"), ["dnsHostName"], [])?
+    let mine = dir.fold(root[0].text("dnsHostName"))
+    if verb == "list" {
+        for s in all {
+            let says = if s.host == mine { "this server" } else if c.contact_with(s.host)? is .Some(x) { x.1.clone() } else { "not heard of yet" }
+            say("${s.host}  roles: ${if s.roles.is_empty() { "none" } else { std.text.join(s.roles, ", ") }}  $says")
+        }
+        return
+    }
+    if verb != "remove" { fail failure("server takes list or remove") }
+    let domain = dir.fold(dir.dn_to_dns(p.base))
+    let name = dir.fold(a.word(2, "the server's name")?)
+    if name.ends_with(".$domain") { name = name[..name.len() - domain.len() - 1].clone() }
+    let found: Option<Known> = .None
+    for s in all { if dir.fold(s.name) == name || s.host == name { found = .Some(s.clone()) } }
+    let tree: Vec<ldap.Control> = [ldap.Control { oid: "1.2.840.113556.1.4.805", critical: true }]
+    let host = "$name.$domain"
+    let short: str = name.clone()
+    if found is .Some(s) {
+        host = s.host.clone()
+        short = s.name.clone()
+        if s.host == mine { fail failure("A server cannot remove itself. Run this on one that stays") }
+        if s.roles.len() > 0 { fail failure("${s.host} still holds the roles ${std.text.join(s.roles, ", ")}. Take them first: bloodwood roles take all, with --seize if it is gone") }
+        // It may be reached where the directory says, or where this server was told when it joined.
+        let ways: Vec<str> = []
+        if c.contact_with(s.host)? is .Some(x) { ways.push(x.0.clone()) }
+        for q in load_partners(home) ?? [] { if dir.fold(q.host) == s.host { ways.push(q.address.clone()) } }
+        for w in ways { if answers(w) { fail failure("${s.host} still answers at $w. Stop it first, and do not start it again") } }
+        c.call(.Delete { dn: s.dn.clone() }, tree)?
+        say("Removed ${s.host} from the list of servers")
+    } else {
+        // An earlier try may have been cut off after the first step.
+        if c.server_account(p, name)?.is_none() { fail failure("There is no server called '$name'. 'bloodwood server list' shows them") }
+        say("$host is not in the list of servers any more, but its account is still there. Going on from there")
+    }
+    let left: Vec<str> = []
+    for s in all { if s.host != host { left.push(s.host.clone()) } }
+    let (gone, others) = c.forget_in_dns(p, host, mine, left) catch { Failure { text } => fail failure("Not finished: its records in DNS could not be removed ($text). Its account is still there. Run the same command again") }
+    say("Removed $gone records from DNS")
+    // Its account can read every secret, so it goes too. It goes last, because it shows that there is still work to do.
+    if c.server_account(p, short)? is .Some(dn) {
+        c.call(.Delete { dn: dn.clone() }, tree) catch { Failure { text } => fail failure("Not finished: its account, which can read every secret, could not be deleted ($text). Run the same command again") }
+        say("Deleted its account")
+    }
+    if others.len() > 0 { say("These DNS records were made by somebody and still lead to it: ${std.text.join(others, ", ")}") }
+    say("Never start it again. Its name can be used for a new server")
+}

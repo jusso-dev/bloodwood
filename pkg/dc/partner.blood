@@ -60,6 +60,8 @@ pub struct JoinRequest {
     pub password: str
     pub address: str
     pub ca_pem: Vec<u8>
+    /// It understands what [[dir.More]] adds to a list of changes.
+    pub knows_more: bool = true
 }
 
 priv fn block(mut out: Vec<u8>, b: [u8]) {
@@ -71,6 +73,8 @@ pub fn JoinRequest.encode(j: JoinRequest) -> Vec<u8> {
     let out: Vec<u8> = j.invocation.b.to_vec()
     for s in [j.host.clone(), j.password.clone(), j.address.clone()] { block(mut out, dir.text_bytes(s)) }
     block(mut out, j.ca_pem)
+    // An older server does not look behind the certificate.
+    if j.knows_more { out.push(1) }
     out
 }
 
@@ -82,7 +86,7 @@ pub fn JoinRequest.decode(b: [u8]) -> JoinRequest fails { dir.Corrupt } {
     let address = c.text()?
     let ca_pem = c.block()?.to_vec()
     if !is_contact(address, ca_pem) { fail dir.Corrupt { at: 0 } }
-    JoinRequest { invocation, host, password, address, ca_pem }
+    JoinRequest { invocation, host, password, address, ca_pem, knows_more: c.at < b.len() }
 }
 
 pub struct JoinReply {
@@ -111,14 +115,10 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
                 if !v.may(c.dit, head, sec.CONTROL_ACCESS, [dir.guid_of(r)]) { fail refuse(dir.INSUFFICIENT_ACCESS, 0x2105, "You may not replicate this directory") }
             }
             if oid == OP_ROLE { return c.hand_over(v, value)? }
-            if oid == OP_FILES {
-                if !c.dit.has_role(.Pdc) { fail refuse(dir.UNWILLING, 0x57, "This server does not own the SYSVOL files") }
-                let made = mirror_answer(value) catch { _ => fail bad }
-                let .Some((answer, _)) = made else { fail refuse(dir.UNAVAILABLE, 0x15, "The SYSVOL files here cannot all be read") }
-                return answer
-            }
-            let has = dir.decode_vector(value) catch { _ => fail bad }
-            c.dit.changes(has)
+            if oid == OP_FILES { return c.send_files(value)? }
+            let has = dir.decode_known(value) catch { _ => fail bad }
+            c.check_partner(has)?
+            c.dit.changes_for(has)
         }
         _ if oid == OP_JOIN => {
             if !v.token.has(c.dit.sid_realm().domain.child(512)) { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain administrator may add a server") }
@@ -141,7 +141,7 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
                     c.joined.push(Partner { host: "${dir.fold(j.host)}.${c.dit.dns_domain()}", address: j.address.clone(), ca_pem: j.ca_pem.clone() })
                     let out: Vec<u8> = ids.0.b.to_vec()
                     out.push_bytes(ids.1.b)
-                    out.push_bytes(c.dit.changes([]))
+                    out.push_bytes(c.dit.changes_for(dir.Known { vector: [], more: if j.knows_more { .Some(dir.More { chains: Map.new(), voided: [], forgotten: Map.new(), files_stale: false }) } else { .None } }))
                     out
                 }
             }
@@ -151,6 +151,8 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             let .Some(o) = c.dit.get(v.account) else { fail bad }
             if (o.int(dir.A_USER_ACCOUNT_CONTROL) ?? 0) & dir.UAC_SERVER == 0 { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for RIDs") }
             let .Some(set) = c.dit.child_named(v.account, "RID Set") else { fail bad }
+            // Look before giving anything out. A state from the past may have given the same block to somebody else.
+            if value.len() > 0 { c.check_partner(dir.decode_known(value) catch { _ => fail bad })? }
             c.dit.begin()
             let done = try c.dit.grant_rid_block(set)
             c.finish(done.is_ok())?
@@ -183,6 +185,9 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             let out = "this server  ${c.host_name()}  ${c.dit.invocation.text()}  update ${c.dit.usn}\n"
             c.dit.seen.for_each { g, n => out.push("has changes of  ${c.server_named(g)}  ${g.text()}  up to update $n\n") }
             for p in c.pulls { out.push("$p\n") }
+            if c.dit.past.files_stale { out.push("comparing the SYSVOL files with those of the other servers, because this one may have gone back in time\n") }
+            if c.dit.rids_stale && !c.dit.is_rid_master() { out.push("waiting for new RIDs from the RID master, so no accounts can be made here\n") }
+            for t in c.dit.twins() { out.push("${c.twin_line(t)}\n") }
             dir.text_bytes(out)
         }
         _ => fail bad
@@ -202,6 +207,92 @@ priv fn Core.server_named(c: Core, invocation: sec.Guid) -> str {
     "a retired server"
 }
 
+priv const NO_HISTORY: str = "the history of this server's starts is lost. An older version must have run in this folder meanwhile"
+priv const WENT_BACK: str = "another server knows later changes of this one than it does itself. An old copy or snapshot must have been put back"
+
+/// Before anything is given to another server: whether it may have it, and whether it knows that this one has gone
+/// back in time.
+fn Core.check_partner(mut c: Core, k: dir.Known) needs { Store, std.sys.Random } fails { dir.Fault } {
+    if c.dit.has_missed_deletions(k.vector) { fail dir.away_too_long("This server") }
+    if c.dit.gone_back_to(k) is .Some(back) { c.begin_anew(back, if back.no_history { NO_HISTORY } else { WENT_BACK })? }
+}
+
+priv fn a_guid() -> sec.Guid needs { std.sys.Random } fails { dir.Fault } {
+    let raw = std.sys.Random.bytes(16) catch { _ => fail refuse(dir.UNAVAILABLE, 0x1f, "The system has no random bytes") }
+    sec.Guid.from_bytes(raw) catch { _ => fail refuse(dir.UNAVAILABLE, 0x1f, "The system has no random bytes") }
+}
+
+priv fn number_of(g: sec.Guid) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..8 { n = (n << 8) | g.b[i].to_u64() }
+    n
+}
+
+/// Note a start of this server, so that the others can tell its present from a past that is put back later.
+pub fn Core.start_life(mut c: Core) needs { Store, std.sys.Random } fails { dir.Fault } {
+    let id = number_of(a_guid()?)
+    c.dit.begin()
+    let done = try c.dit.start_life(id)
+    c.finish(done.is_ok())?
+    if done is .Err(f) { fail f.clone() }
+}
+
+/// This server has gone back in time. Go on under a new identity, and get back what is missing.
+pub fn Core.begin_anew(mut c: Core, back: dir.WayBack, why: str) needs { Store, std.sys.Random } fails { dir.Fault } {
+    let id = a_guid()?
+    let alone = c.other_servers().0.is_empty()
+    c.dit.begin()
+    let done = try c.dit.renew_identity(id, back)
+    if !alone {
+        c.dit.past.files_stale = true
+        c.dit.past.dns_waits = true
+    }
+    c.finish(done.is_ok())?
+    if done is .Err(f) { fail f.clone() }
+    c.dit.went_back = .None
+    c.dit.loaded_usn = c.dit.usn
+    c.dit.served_usn = 0
+    // As after a start: others may have taken its roles meanwhile, so it has to hear from them first.
+    c.dit.settling = !alone
+    c.dit.confirmed = []
+    c.renewed = true
+    c.log("$why. This server goes on under a new identity, asks the others for what it is missing, and takes new RIDs")
+}
+
+/// Do without the numbers that this server has in stock, when it may be a copy from before that was noticed.
+pub fn Core.skip_rids(mut c: Core) needs { Store, std.sys.Random } fails { dir.Fault } {
+    c.dit.begin()
+    let done = try c.dit.skip_rids()
+    c.finish(done.is_ok())?
+    if done is .Err(f) { fail f.clone() }
+}
+
+/// The SYSVOL files here have been compared with those of all the others, or there are no others.
+pub fn Core.trust_files(mut c: Core) needs { Store, std.sys.Random } {
+    if !c.dit.past.files_stale { return }
+    c.dit.begin()
+    let done = (try c.dit.trust_files()).is_ok()
+    let _ = try c.finish(done)
+}
+
+/// The records in DNS have been corrected.
+pub fn Core.dns_done(mut c: Core) needs { Store, std.sys.Random } {
+    if !c.dit.past.dns_waits { return }
+    c.dit.begin()
+    let done = (try c.dit.dns_done()).is_ok()
+    let _ = try c.finish(done)
+}
+
+priv fn Core.twin_line(c: Core, t: (u64, u64)) -> str {
+    "TWO ACCOUNTS HAVE ONE SECURITY IDENTIFIER: ${c.born(t.0)} and ${c.born(t.1)}. Delete the one that was made while the server worked on the old state, and make it again"
+}
+
+/// An account, and when and where it was made.
+priv fn Core.born(c: Core, id: u64) -> str {
+    let when = if c.dit.get(id) is .Some(o) { o.text(dir.A_WHEN_CREATED) } else { "" }
+    "'${c.dit.dn(id)}' (made $when)"
+}
+
 /// Merge what a partner sent, as one transaction.
 pub fn Core.take_changes(mut c: Core, message: [u8]) -> u64 needs { Store, std.sys.Random } fails { dir.Fault } {
     c.dit.begin()
@@ -212,10 +303,14 @@ pub fn Core.take_changes(mut c: Core, message: [u8]) -> u64 needs { Store, std.s
     match r {
         .Ok(n) => {
             c.finish(true)?
+            for t in std.mem.replace(mut c.dit.clashes, []) { c.log(c.twin_line(t)) }
+            if c.dit.went_back is .Some(back) { c.begin_anew(back, if back.no_history { NO_HISTORY } else { WENT_BACK })? }
             n
         }
         .Err(f) => {
             c.finish(false)?
+            c.dit.went_back = .None
+            c.dit.clashes = []
             fail f.clone()
         }
     }

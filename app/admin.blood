@@ -90,7 +90,7 @@ pub fn Client.modify(mut c: Client, dn: str, mods: Vec<dir.Mod>) needs { std.sys
 priv fn quoted(password: str) -> Vec<u8> { crypt.utf16le("\"$password\"") }
 
 /// Run an admin command. Returns false when the command is not one of these.
-pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Failure } {
+pub fn admin(mut c: Client, home: str, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Failure } {
     let p = c.place()?
     let noun = a.word(0, "a command")?
     let verb: str = a.words.get_cloned(1) ?? "list"
@@ -120,6 +120,7 @@ pub fn admin(mut c: Client, a: Args) -> bool needs { std.sys.Net, std.sys.Stdio,
         "certificate" => c.certificates(p, verb, a)?
         "passkey" => c.passkeys(p, verb, a)?
         "app" => c.applications(p, verb, a)?
+        "server" => c.servers(p, home, verb, a)?
         "roles" => if verb == "take" { c.take_roles(a)? } else { c.roles(p.base, p.config)? }
         "feature" => {
             if verb != "enable" || a.word(2, "a feature name")? != "recycle-bin" { fail failure("Use: feature enable recycle-bin") }

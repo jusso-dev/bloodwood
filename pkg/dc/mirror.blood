@@ -6,6 +6,9 @@ namespace dc
 /// Whether this server acts as the PDC emulator.
 pub fn Core.is_pdc(c: Core) -> bool { c.dit.acts_as(.Pdc) }
 
+/// Whether the SYSVOL files here are the ones that count, and may be changed.
+pub fn Core.owns_files(c: Core) -> bool { c.is_pdc() && !c.dit.past.files_stale }
+
 /// The host name of the PDC emulator.
 pub fn Core.pdc_host(c: Core) -> str {
     if c.dit.role_owner(.Pdc) is .Some(id) { c.server_host(id) } else { "" }
@@ -66,6 +69,177 @@ pub fn mirror_list() -> Option<Vec<u8>> needs { Files } {
         put_block(mut out, dir.text_bytes(i.path))
         put_block(mut out, i.hash)
     }
+    .Some(out)
+}
+
+/// What follows a list of files in a request.
+fn after_list(b: [u8]) -> Vec<u8> fails { dir.Corrupt } { b[list_end(b)?..].to_vec() }
+
+priv fn list_end(b: [u8]) -> u64 fails { dir.Corrupt } {
+    let r = dir.Cursor { d: b, at: 0 }
+    for _i in 0..r.u32()? {
+        let _ = r.u32()?
+        let _ = r.text()?
+        let _ = r.block()?
+    }
+    r.at
+}
+
+/// A number for what a list of files looks like. Systems list the files of a folder in different orders.
+priv fn look_of(list: [u8]) -> u64 {
+    let lines: Vec<str> = []
+    let r = dir.Cursor { d: list, at: 0 }
+    try {
+        for _i in 0..r.u32()? {
+            let is_dir = r.u32()?
+            let path = r.text()?
+            lines.push("$path $is_dir ${std.enc.hex_str(r.block()?)}")
+        }
+    } catch { _ => return 0 }
+    lines.sort()
+    dir.value_id(std.crypto.sha256(dir.text_bytes(std.text.join(lines, "\n"))))
+}
+
+/// Which of two servers has the newer SYSVOL files, going by the states that these have gone through.
+@derive(Copy, Eq)
+enum Newer { Same, Mine, Theirs, Unclear }
+
+fn newer_files(mine: Vec<u64>, theirs: Vec<u64>) -> Newer {
+    if mine.is_empty() || theirs.is_empty() { return .Unclear }
+    let a = mine[mine.len() - 1]
+    let b = theirs[theirs.len() - 1]
+    if a == b { return .Same }
+    if mine.contains(b) { return .Mine }
+    if theirs.contains(a) { .Theirs } else { .Unclear }
+}
+
+/// Note what the files here look like, if that has changed. Only for a server that decides about them.
+priv fn Core.note_files(mut c: Core, list: [u8]) needs { Store, std.sys.Random } {
+    let look = look_of(list)
+    if c.dit.past.files.len() > 0 && c.dit.past.files_look == look { return }
+    c.dit.begin()
+    let done = (try c.dit.note_files(look)).is_ok()
+    let _ = try c.finish(done)
+}
+
+/// What stands behind an answer, for a server that understands it.
+priv const FILES_MARK: u32 = 0x3153_4c46
+
+/// What to do with an answer to a request for files.
+pub struct FilesNews {
+    /// The files here are at least as new, so nothing is to be done.
+    pub keep: bool = false
+    /// The files here have changes that the other server never had.
+    pub aside: bool = false
+    pub files: Vec<u64> = []
+    pub look: u64 = 0
+}
+
+priv fn files_answer(answer: Vec<u8>, news: FilesNews) -> Vec<u8> {
+    let out = answer.clone()
+    out.push_u32_le(FILES_MARK)
+    out.push(if news.keep { 1 } else { 0 })
+    out.push(if news.aside { 1 } else { 0 })
+    out.push_u64_le(news.look)
+    out.push_u32_le(news.files.len().to_u32())
+    for f in news.files { out.push_u64_le(f) }
+    out
+}
+
+/// What an answer says about itself. An older server says nothing.
+pub fn files_news(answer: [u8]) -> Option<FilesNews> fails { dir.Corrupt } {
+    let r = dir.Cursor { d: answer, at: 0 }
+    for _i in 0..r.u32()? { let _ = r.text()? }
+    for _i in 0..r.u32()? {
+        let _ = r.u32()?
+        let _ = r.text()?
+        let _ = r.block()?
+    }
+    if r.at < answer.len() { let _ = r.take(1)? }
+    if r.at == answer.len() { return .None }
+    if r.u32()? != FILES_MARK { fail dir.Corrupt { at: r.at } }
+    let keep = r.take(1)?[0] == 1
+    let aside = r.take(1)?[0] == 1
+    let look = r.u64()?
+    let files: Vec<u64> = []
+    for _i in 0..r.u32()? { files.push(r.u64()?) }
+    .Some(FilesNews { keep, aside, look, files })
+}
+
+/// Whether an answer changes anything.
+pub fn has_changes(answer: [u8]) -> bool {
+    let r = dir.Cursor { d: answer, at: 0 }
+    let gone = r.u32() catch { _ => return false }
+    if gone > 0 { return true }
+    (r.u32() ?? 0) > 0
+}
+
+/// The files here are the same as at the other server now.
+pub fn Core.files_arrived(mut c: Core, news: FilesNews) needs { Store, std.sys.Random } {
+    if news.files.is_empty() || c.dit.past.files == news.files && c.dit.past.files_look == news.look { return }
+    c.dit.begin()
+    let done = (try c.dit.adopt_files(news.files, news.look)).is_ok()
+    let _ = try c.finish(done)
+}
+
+/// The SYSVOL files that another server lacks. They come from the PDC emulator. When that has gone back in time, it
+/// compares its own with those of all the others first, and takes any that are newer.
+fn Core.send_files(mut c: Core, value: Vec<u8>) -> Vec<u8> needs { Store, Files, std.sys.Random } fails { dir.Fault } {
+    let bad = dir.fault(dir.UNWILLING, 0x57, "The request is not valid")
+    let end = list_end(value) catch { _ => fail bad }
+    let more: Option<dir.More> = .None
+    if end < value.len() {
+        let k = dir.decode_known(value[end..]) catch { _ => fail bad }
+        c.check_partner(k)?
+        more = k.more.clone()
+    }
+    let owner = c.dit.has_role(.Pdc)
+    let unread = dir.fault(dir.UNAVAILABLE, 0x15, "The SYSVOL files here cannot all be read")
+    let made = mirror_answer(value) catch { _ => fail bad }
+    let .Some((answer, _)) = made else { fail unread }
+    let .Some(m) = more else {
+        // An older server.
+        if !owner { fail dir.fault(dir.UNWILLING, 0x57, "This server does not own the SYSVOL files") }
+        if c.dit.past.files_stale { fail dir.fault(dir.BUSY, 0x57, COMPARING) }
+        return answer
+    }
+    let .Some(list) = mirror_list() else { fail unread }
+    if owner { c.note_files(list) } else {
+        if !m.files_stale { fail dir.fault(dir.UNWILLING, 0x57, "This server does not own the SYSVOL files") }
+        if !c.dit.files_whole { fail dir.fault(dir.UNWILLING, 0x57, "This server has never had all the SYSVOL files") }
+        if c.dit.past.files.len() > 0 && c.dit.past.files_look != look_of(list) { fail dir.fault(dir.BUSY, 0x57, "This server is still copying the SYSVOL files itself") }
+    }
+    let news = FilesNews { files: c.dit.past.files.clone(), look: look_of(list) }
+    let which = newer_files(c.dit.past.files, m.files)
+    if m.files_stale {
+        // Two servers that have both gone back: the one with the role keeps what it has.
+        news.keep = which is .Same | .Theirs || which is .Unclear && c.dit.past.files_stale && !owner
+        news.aside = which is .Unclear
+    } else {
+        if c.dit.past.files_stale { fail dir.fault(dir.BUSY, 0x57, COMPARING) }
+        if which is .Theirs {
+            // This server must have gone back while that one could not be asked.
+            c.dit.begin()
+            let done = (try c.dit.doubt_files()).is_ok()
+            c.finish(done)?
+            c.compare_files = true
+            c.log("another server has newer SYSVOL files than this one, so they are fetched from there")
+            fail dir.fault(dir.BUSY, 0x57, COMPARING)
+        }
+        news.aside = which is .Unclear
+    }
+    files_answer(if news.keep { [0, 0, 0, 0, 0, 0, 0, 0, 1] } else { answer }, news)
+}
+
+priv const COMPARING: str = "This server may have gone back in time, and is comparing its SYSVOL files with those of the others first"
+
+/// The request for the files that differ here, if those can all be read.
+pub fn Core.files_request(mut c: Core) -> Option<Vec<u8>> needs { Files, Store, std.sys.Random } {
+    let .Some(out) = mirror_list() else { return .None }
+    // Files may have been changed here since the last time somebody asked.
+    if c.dit.past.files_stale && c.dit.has_role(.Pdc) { c.note_files(out) }
+    // An older server does not look behind the list.
+    out.push_bytes(c.dit.known())
     .Some(out)
 }
 

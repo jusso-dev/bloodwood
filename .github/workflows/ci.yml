@@ -13,6 +13,9 @@ jobs:
       BLOOD_VERSION: 0.0.25
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The upgrade tests build an older version.
+          fetch-depth: 0
       - name: Install Blood
         run: |
           set -eu
@@ -39,6 +42,10 @@ jobs:
           tests/interop/host.sh "$RUNNER_TEMP/lab"
           tests/interop/replication.sh "$RUNNER_TEMP/lab" "$RUNNER_TEMP/lab2"
           tests/interop/lab.sh stop "$RUNNER_TEMP/lab"
+      - name: Upgrades, backups, restores and accidents
+        run: |
+          tests/lifecycle/old.sh
+          tests/lifecycle/run.py
       - name: The steps in the documentation work
         run: tests/docs/run.py
       - name: Roadmap statuses are valid

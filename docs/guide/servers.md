@@ -80,13 +80,128 @@ two servers never act in one role.
 
 ## A server that is gone for good
 
-1. On a server that is left, take its roles by force:
-   `bloodwood roles take all --seize`. This is refused while the holder still answers.
-2. Remove it from the directory, so that nobody waits for it:
-   `ldapdelete -r "CN=DC2,CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,DC=corp,DC=example,DC=test"`,
-   signed in as an administrator.
-3. Switch its account off, because it may still read every secret: `bloodwood user disable 'DC2$'`.
-4. **Never start it again.** It may still think that it holds the roles. Join a fresh one instead.
+On a server that is left:
+
+<!-- not run here: tests/lifecycle does these steps -->
+```sh skip
+# 1. See what the lost one held.
+bloodwood server list
+# 2. Take its roles by force. This is refused while it still answers.
+bloodwood roles take all --seize
+# 3. Remove it.
+bloodwood server remove dc2
+```
+
+`server remove` takes the server out of the directory, removes its records from DNS, and deletes its account, which
+could read every secret. Without that, clients go on trying it, and wait each time. It refuses while the server holds a
+role or still answers, and it cannot remove the server that you run it on.
+
+- If it is cut off, or says `Not finished`, run the same command again. It goes on from there.
+- It removes what the server had written into DNS itself. Records that somebody made and that lead to it, such as an
+  alias, stay. The command lists them, so that you can change them.
+- An address that another server has too, because it is the replacement, stays.
+
+**Never start the lost server again.** To replace it, [join a new one](#add-a-server) with an empty folder. It can have
+the same name.
+
+| Command | What it does |
+|---|---|
+| `bloodwood server list` | Every server, its roles, and what `repl` says about it: when this one last heard from it, or why it does not |
+| `bloodwood server remove NAME` | Removes one that is gone. `NAME` is `dc2` or its full name |
+
+## A server that was away
+
+Just start it. It fetches what it missed, and gives the others what it knows. `repl` says `in step` when that is
+done.
+
+**After more than 180 days** (`tombstoneLifetime`, and twice that with the recycle bin on) the others may have forgotten
+deletions that it has not heard of. Then both sides refuse to exchange anything, roles and policy files included, and
+`repl` says:
+
+```text
+refused: This server has been away for longer than deletions are remembered, so it may still hold what was deleted. Remove it from the domain and join a new one
+```
+
+Do that: stop it, [remove it](#a-server-that-is-gone-for-good), and join a new one. What was changed only on it is
+lost.
+
+Servers note what they forget since the version of 30 December 2026. What was forgotten before that does not count, so
+after a long time do not rely on the message: remove the old server anyway.
+
+## A snapshot was put back
+
+Restoring a snapshot of a virtual machine or a disk takes a server back in time without its noticing. The others know
+what it did afterwards, and which of its starts they have heard of. So when it next exchanges anything with one of them,
+both see that their histories do not fit, however much was done on the old state meanwhile. The server logs
+`another server knows later changes of this one than it does itself`. Then:
+
+1. It takes a new identity, and fetches what it had lost. What was done on the old state counts as well.
+2. It does not act in its roles until it has heard from another server, which may have taken them.
+3. It makes no accounts until the server with the `rid` role has given it new numbers.
+4. If it has the `pdc` role, it compares its [policy files](#policy-files-after-that) with those of the others before
+   anybody copies or changes them.
+
+`bloodwood repl` says what it is still waiting for. When the other servers run, all this takes a few seconds. The same
+happens when [a backup is put back](setup.md#put-a-backup-back) while others run.
+
+| `repl` says | What it means |
+|---|---|
+| `waiting for new RIDs from the RID master` | No accounts can be made here. Start the server with the `rid` role |
+| `comparing the SYSVOL files with those of the other servers` | Start the others. If they are gone for good, [remove them](#a-server-that-is-gone-for-good). If you do not want to wait, `bloodwood roles take pdc --seize` **on the server that has the `pdc` role** keeps the files as they are there |
+| `TWO ACCOUNTS HAVE ONE SECURITY IDENTIFIER` | See below |
+
+### Policy files after that
+
+Every server knows which states its policy files have gone through. So two servers can tell whose are newer:
+
+| The files here | What happens |
+|---|---|
+| are older than another server's | They are replaced by the newer ones |
+| are the same, or newer than all the others' | They stay |
+| have changes that no other server ever had, because somebody edited them on the old state | They are replaced too, and what was here is kept in `sysvol.before-…` in the server's folder. Look there for the edits, and make them again |
+
+A server that comes back later with newer files than the holder of the `pdc` role keeps them, and the holder fetches them.
+
+One thing it cannot put right: accounts that were **made on the old state before it heard from another server** may
+have numbers that others have too. The servers name them, in their output and in `repl`:
+
+```text
+TWO ACCOUNTS HAVE ONE SECURITY IDENTIFIER: 'CN=…' (made 20261230081500.0Z) and 'CN=…' (made 20261230094500.0Z). Delete the one that was made while the server worked on the old state, and make it again
+```
+
+Do so at once. Until then each of the two has the other's rights. It is usually the later one.
+
+**What it does not notice:**
+
+- That the only server was put back. [Do this](setup.md#a-snapshot-of-the-only-server).
+- A virtual machine that is put back *with its memory*, goes on with a clock that nobody corrects, and exchanges changes
+  with a third server before one that knows better. Put back disks, not memory. If it was with memory, start the server
+  again at once, before anything is done on it.
+- With servers from before 30 December 2026, a server that has done more on the old state than it had lost.
+
+## All servers are gone
+
+There is a [backup](setup.md#back-up) of at least one. Use the newest one, on one machine only. Its age does not matter
+here, because nobody is left who knows better. If the machine has another address, change `listen` and `addresses` in
+`bloodwood.conf` before the start.
+
+<!-- not run here: tests/lifecycle does these steps -->
+```sh skip
+# If there is still a broken folder, move it away first. Otherwise the copy lands inside it.
+mv lab broken
+cp -Rp backup-of-dc2 lab
+bloodwood serve --home lab
+# In another window: take every role, and remove all the other servers.
+bloodwood roles take all --seize --home lab
+bloodwood server list --home lab
+bloodwood server remove dc1 --home lab
+```
+
+People can sign in as soon as it runs. Accounts can be made once it has the roles. DNS has a new address of this server
+once the others are removed. Then join new servers with
+empty folders. **Do not put back the backup of a second server.** The new ones get everything from the first.
+
+## A server that starts alone
 
 A server that holds roles and starts while it cannot reach any other does not act in them until it has
 heard from one, because they may have been seized meanwhile. `roles take … --seize` tells it to go ahead.
@@ -99,6 +214,9 @@ heard from one, because they may have been seized meanwhile. `roles take … --s
 | `join` refuses the name | `--server` needs the full name, as in the certificate |
 | `repl` does not say `in step` | It gives the reason. Both have to reach each other's LDAPS port |
 | The others connect to the wrong address | Set `replication_address`, if something forwards the port |
+| `repl` says that it waits for something | [A snapshot or backup was put back](#a-snapshot-was-put-back) |
+| `repl` says that a server was away for too long | [Remove it and join a new one](#a-server-that-was-away) |
+| Clients are slow since a server was lost | It is still in DNS. [Remove it](#a-server-that-is-gone-for-good) |
 | The clocks differ | Set them right. Kerberos refuses clients that are off, and the later of two changes wins by the clock |
 
 **Limits:** all servers belong to one domain. There are no read-only ones, no child domains, no
