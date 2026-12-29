@@ -12,7 +12,7 @@ used it successfully.
 <!-- summary:begin -->
 | Area | Items | Client-tested | Working | Partial | Not started | Left out |
 |---|---:|---:|---:|---:|---:|---:|
-| [administration](docs/roadmap/administration.md) | 728 | 11 | 33 | 20 | 655 | 9 |
+| [administration](docs/roadmap/administration.md) | 728 | 11 | 37 | 25 | 646 | 9 |
 | [authentication](docs/roadmap/authentication.md) | 679 | 138 | 24 | 71 | 314 | 132 |
 | [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 27 | 81 | 109 | 470 | 22 |
 | [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 1 | 0 | 0 | 1050 | 22 |
@@ -20,10 +20,10 @@ used it successfully.
 | [dns-locator](docs/roadmap/dns-locator.md) | 653 | 40 | 22 | 34 | 536 | 21 |
 | [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 172 | 4 | 42 | 297 | 25 |
 | [ldap](docs/roadmap/ldap.md) | 327 | 131 | 32 | 49 | 106 | 9 |
-| [modern](docs/roadmap/modern.md) | 37 | 6 | 2 | 0 | 29 | 0 |
+| [modern](docs/roadmap/modern.md) | 38 | 7 | 2 | 0 | 29 | 0 |
 | [releases](docs/roadmap/releases.md) | 197 | 9 | 2 | 3 | 164 | 19 |
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 154 | 59 | 6 |
 | [settings](docs/roadmap/settings.md) | 213 | 8 | 2 | 39 | 147 | 17 |
 | [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 539 | 22 |
-| **Total** | **6379** | **624** | **320** | **615** | **4505** | **315** |
+| **Total** | **6380** | **625** | **324** | **620** | **4496** | **315** |
 <!-- summary:end -->

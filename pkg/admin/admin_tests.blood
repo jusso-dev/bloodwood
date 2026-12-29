@@ -958,6 +958,258 @@ test "two expiry dates set at once are not silently one" {
     }
 }
 
+/// Give the job called `label` on the open object to the account or group called `who`.
+priv fn hand_over(mut d: Desk, mut core: dc.Core, who: str, label: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .HandOver)
+    does(mut d, mut core, .Type { which: .Picker, text: who.clone() })
+    later(mut d, mut core)
+    let found: str = ""
+    for r in d.console.sheet.results { if r.name == who { found = r.dn.clone() } }
+    assert !found.is_empty()
+    does(mut d, mut core, .Choose(found))
+    let jobs = jobs_for(d.console.open.kind)
+    for i in 0u64..jobs.len() { if jobs[i].label == label { does(mut d, mut core, .TickJob(i)) } }
+    assert d.console.sheet.jobs.len() == 1
+    does(mut d, mut core, .Submit)
+}
+
+/// What the page says about `who`, one line for each thing.
+priv fn grants_of(d: Desk, who: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in d.console.access.grants {
+        if g.who != who { continue }
+        for w in g.what { out.push("${if g.allow { "" } else { "not " }}$w | ${g.applies}${if g.inherited { " | from ${rdn_value(g.from)}" } else { "" }}") }
+    }
+    out
+}
+
+priv fn answer_to(d: Desk, question: str) -> str {
+    for a in d.console.sheet.answers { if a.question == question { return if a.yes { "yes ${a.why}" } else { "no ${a.why}" } } }
+    "not asked"
+}
+
+/// A unit with Ann in it, and a helpdesk group with Tom in it outside of that unit.
+priv fn helpdesk(mut core: dc.Core) -> Desk needs { dc.Store, dc.Files, std.sys.Random } {
+    let d = admin_desk(mut core)
+    does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+    new_person(mut d, mut core, "Tom", "Okafor", OTHER_PW)
+    new_person(mut d, mut core, "Zoe", "Other", OTHER_PW)
+    new_group(mut d, mut core, "Service desk")
+    does(mut d, mut core, .Turn(.Members))
+    add_to_open_group(mut d, mut core, "Tom Okafor")
+    new_ou(mut d, mut core, "People")
+    does(mut d, mut core, .OpenFolder("OU=People,$DOMAIN"))
+    new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+    expect_quiet(d)
+    d
+}
+
+test "password resets in one unit are handed to a group, and to nothing else" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        assert d.console.access.loaded && d.console.access.problem.is_empty()
+        assert grants_of(d, "Service desk").is_empty()
+        hand_over(mut d, mut core, "Service desk", "Reset passwords")
+        expect_quiet(d)
+        assert !d.console.has_sheet
+        assert grants_of(d, "Service desk") == ["Reset passwords | Users in this folder and below"]
+
+        // On someone inside it says where that comes from, and cannot be taken away there.
+        does(mut d, mut core, .OpenDn("CN=Ann Lee,OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        assert grants_of(d, "Service desk") == ["Reset passwords | This object | from People"]
+
+        // The console's answer and the server's are the same.
+        does(mut d, mut core, .CheckAccess)
+        does(mut d, mut core, .Type { which: .Picker, text: "Tom" })
+        later(mut d, mut core)
+        does(mut d, mut core, .Choose("CN=Tom Okafor,CN=Users,$DOMAIN"))
+        assert answer_to(d, "Reset the password") == "yes through Service desk"
+        assert answer_to(d, "See its details").starts_with("yes")
+        for q in ["Change contact details", "Unlock the account", "Enable, disable and set account options", "Delete it", "Change its permissions"] {
+            assert answer_to(d, q).starts_with("no")
+        }
+
+        let tom = open_desk(mut core, "tom.okafor@corp.example.test", OTHER_PW)
+        let fresh = "Ironbark-Ridge-Lamp-5"
+        for dn in ["CN=Ann Lee,OU=People,$DOMAIN", "CN=Zoe Other,CN=Users,$DOMAIN"] {
+            does(mut tom, mut core, .OpenDn(dn.clone()))
+            does(mut tom, mut core, .ResetPassword)
+            does(mut tom, mut core, .SecretType { which: .New, text: fresh.clone() })
+            does(mut tom, mut core, .SecretType { which: .Again, text: fresh.clone() })
+            does(mut tom, mut core, .Submit)
+            if dn.contains("Ann") {
+                assert !tom.console.has_sheet
+                expect_quiet(tom)
+            } else {
+                assert tom.console.sheet.problem.contains("does not have the right")
+                does(mut tom, mut core, .Cancel)
+            }
+        }
+        does(mut tom, mut core, .OpenDn("CN=Ann Lee,OU=People,$DOMAIN"))
+        does(mut tom, mut core, .Disable)
+        does(mut tom, mut core, .Yes)
+        assert tom.console.open.entry.status() != .Disabled
+        // Whoever may not change permissions is not offered it.
+        does(mut tom, mut core, .Turn(.Access))
+        assert !tom.console.may_change_access()
+
+        // Taking it back takes all of it.
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        let at: u64 = 999
+        for i in 0u64..d.console.access.grants.len() { if d.console.access.grants[i].who == "Service desk" { at = i } }
+        does(mut d, mut core, .TakeBack(at))
+        assert d.console.confirm.title == "Take this away from Service desk?"
+        assert d.console.confirm.lines[0] == "Reset passwords"
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert grants_of(d, "Service desk").is_empty()
+    }
+}
+
+test "every job says after it was given what it said before, and does it" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        for j in folder_jobs() {
+            hand_over(mut d, mut core, "Service desk", j.label)
+            expect_quiet(d)
+            let said = grants_of(d, "Service desk")
+            if said.len() != 1 { dbg("${j.label}: ${std.text.join(said, "; ")}") }
+            assert said.len() == 1
+            assert said[0].starts_with(j.label)
+            // The same again adds nothing, and says so.
+            hand_over(mut d, mut core, "Service desk", j.label)
+            assert d.console.sheet.problem.contains("already")
+            does(mut d, mut core, .Cancel)
+            let at: u64 = 999
+            for i in 0u64..d.console.access.grants.len() { if d.console.access.grants[i].who == "Service desk" { at = i } }
+            does(mut d, mut core, .TakeBack(at))
+            does(mut d, mut core, .Yes)
+            assert grants_of(d, "Service desk").is_empty()
+        }
+        // One group at a time as well.
+        does(mut d, mut core, .OpenDn("CN=Service desk,CN=Users,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        hand_over(mut d, mut core, "Zoe Other", "Change who is in groups")
+        assert grants_of(d, "Zoe Other") == ["Change who is in groups | This object"]
+        let zoe = open_desk(mut core, "zoe.other@corp.example.test", OTHER_PW)
+        does(mut zoe, mut core, .OpenDn("CN=Service desk,CN=Users,$DOMAIN"))
+        does(mut zoe, mut core, .Turn(.Members))
+        add_to_open_group(mut zoe, mut core, "Zoe Other")
+        expect_quiet(zoe)
+        assert zoe.console.open.entry.texts("member").contains("CN=Zoe Other,CN=Users,$DOMAIN")
+    }
+}
+
+test "two administrators changing permissions at once do not undo each other" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = helpdesk(mut core)
+        let two = admin_desk(mut core)
+        assert two.console.asserts
+        does(mut one, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut one, mut core, .Turn(.Access))
+        does(mut two, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut two, mut core, .Turn(.Access))
+        hand_over(mut one, mut core, "Service desk", "Reset passwords")
+        expect_quiet(one)
+        // The second list was read before that. It is refused, read again, and then sent.
+        hand_over(mut two, mut core, "Zoe Other", "Unlock accounts")
+        assert two.console.has_sheet
+        assert two.console.sheet.problem.contains("changed by someone else")
+        does(mut two, mut core, .Submit)
+        expect_quiet(two)
+        assert grants_of(two, "Service desk").len() == 1
+        assert grants_of(two, "Zoe Other").len() == 1
+    }
+}
+
+test "cutting a unit off keeps what it had, and joining it again brings the rest back" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenDn(DOMAIN))
+        does(mut d, mut core, .Turn(.Access))
+        hand_over(mut d, mut core, "Service desk", "Unlock accounts")
+        expect_quiet(d)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        assert grants_of(d, "Service desk") == ["Unlock accounts | Users in this folder and below | from corp"]
+        does(mut d, mut core, .Inheritance)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert d.console.access.cut_off
+        assert grants_of(d, "Service desk") == ["Unlock accounts | Users in this folder and below"]
+        for g in d.console.access.grants { assert !g.inherited }
+        does(mut d, mut core, .Inheritance)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert !d.console.access.cut_off
+        assert d.console.access.grants.any({ g => g.inherited })
+    }
+}
+
+test "someone about to lock themselves out is told" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = helpdesk(mut core)
+        does(mut d, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut d, mut core, .Turn(.Access))
+        hand_over(mut d, mut core, "Service desk", "Full control")
+        expect_quiet(d)
+        let tom = open_desk(mut core, "tom.okafor@corp.example.test", OTHER_PW)
+        does(mut tom, mut core, .OpenDn("OU=People,$DOMAIN"))
+        does(mut tom, mut core, .Turn(.Access))
+        assert tom.console.may_change_access()
+        let at: u64 = 999
+        for i in 0u64..tom.console.access.grants.len() { if tom.console.access.grants[i].who == "Service desk" { at = i } }
+        does(mut tom, mut core, .TakeBack(at))
+        assert tom.console.confirm.lines.contains(LOCKS_OUT)
+        does(mut tom, mut core, .No)
+        // An administrator keeps the right, so nothing is said.
+        does(mut d, mut core, .TakeBack(at))
+        assert !d.console.confirm.lines.contains(LOCKS_OUT)
+    }
+}
+
+test "the identifiers in the console are the schema's" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("share/schema/attributes.tsv")? 
+        let classes = std.sys.Fs.read_text("share/schema/classes.tsv")?
+        let rights = std.sys.Fs.read_text("share/schema/rights.tsv")?
+        for w in [("pwdLastSet", ATTR_PWD_LAST_SET), ("lockoutTime", ATTR_LOCKOUT_TIME), ("userAccountControl", ATTR_UAC), ("member", ATTR_MEMBER), ("gPLink", ATTR_GPLINK),
+            ("gPOptions", ATTR_GPOPTIONS), ("title", ATTR_TITLE), ("department", ATTR_DEPARTMENT), ("company", ATTR_COMPANY), ("manager", ATTR_MANAGER),
+            ("description", ATTR_DESCRIPTION), ("telephoneNumber", ATTR_TELEPHONE)] {
+            let ok = false
+            for l in text.lines() {
+                let f = l.split("\t")
+                if f.len() > 3 && f[1] == w.0 { ok = f[3] == w.1 }
+            }
+            if !ok { dbg(w.0.clone()) }
+            assert ok
+        }
+        for w in [("user", CLASS_USER), ("inetOrgPerson", CLASS_PERSON), ("group", CLASS_GROUP), ("computer", CLASS_COMPUTER), ("organizationalUnit", CLASS_OU), ("contact", CLASS_CONTACT)] {
+            let ok = false
+            for l in classes.lines() {
+                let f = l.split("\t")
+                if f.len() > 3 && f[1] == w.0 { ok = f[3] == w.1 }
+            }
+            assert ok
+        }
+        for w in [("Personal-Information", SET_PERSONAL), ("Public-Information", SET_PUBLIC), ("User-Account-Restrictions", SET_RESTRICTIONS), ("Membership", SET_MEMBERSHIP), ("User-Force-Change-Password", RIGHT_RESET_PASSWORD)] {
+            assert rights.contains("${w.1}\t${w.0}\t")
+        }
+    }
+}
+
 test "dates and account expiry round-trip" {
     let .Some(v) = date_to_filetime("2027-03-31") else { return }
     assert filetime_to_date(v) == "2027-03-31"

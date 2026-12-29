@@ -1,0 +1,157 @@
+/// Who may do what on the open object: said in words, given and taken away as whole jobs.
+namespace console
+
+priv fn grant_card(mut v: ui.View<admin.Msg>, at: u64, g: admin.Grant, editable: bool, l: Look) {
+    let card = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(if g.risky || !g.allow { l.warn } else { l.line }), radius: 8.0 })
+    v.row_ix(at, ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0), style: card }) { mut v =>
+        let removable = editable && !g.inherited
+        let room = INNER - 26.0 - (if removable { 84.0 } else { 0.0 })
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            let who = fit(mut v, g.who, room, 13.0, ui.FACE_SEMIBOLD)
+            strong(mut v, "who", who, l.text, 13.0)
+            // Many small rights read better as a sentence than as a column.
+            let what: str = std.text.join(g.what, ", ")
+            let parts = wrap_words(mut v, if g.allow { what } else { "NOT ALLOWED: $what" }, room, 12.0, 4)
+            for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "t", parts[i], if g.allow { l.text } else { l.bad }, 12.0) } }
+            let applies = fit(mut v, g.applies, room, 11.5)
+            say(mut v, "on", applies, l.muted, 11.5)
+            if g.risky { say(mut v, "risky", "This gives a lot to a great many people.", l.warn, 11.5) }
+        }
+        if removable { button(mut v, "take", "Take away", .Quiet, l, .TakeBack(at)) }
+    }
+}
+
+/// The folders that inherited entries come from, nearest first.
+priv fn sources(a: admin.Access) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in a.holders { if a.grants.any({ g => g.inherited && admin.same_dn(g.from, h.dn) }) { out.push(h.dn.clone()) } }
+    if a.grants.any({ g => g.inherited && g.from.is_empty() }) { out.push("") }
+    out
+}
+
+priv fn fold_line(mut v: ui.View<admin.Msg>, key: str, open: bool, text: str, l: Look, msg: admin.Msg) {
+    let st = v.style(ui.Style { bg: .Some(l.clear), hover_bg: .Some(l.hover), pressed_bg: .Some(l.picked), radius: 6.0 })
+    v.row(key, ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>
+        chevron(mut v, "c", open, l.muted)
+        let t = fit(mut v, text, INNER - 30.0, 12.5)
+        say(mut v, "t", t, l.muted, 12.5)
+    }
+    v.on_click(msg.clone())
+    v.on_key(.Enter, ui.Mods {}, msg.clone())
+    v.on_key(.Space, ui.Mods {}, msg.clone())
+}
+
+pub fn access_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let a = c.access
+    if !a.loaded || !admin.same_dn(a.dn, c.open.dn) {
+        say(mut v, "loading", "Reading the permissions…", l.muted, 12.5)
+        return
+    }
+    if !a.problem.is_empty() {
+        let parts = wrap_words(mut v, a.problem, INNER, 12.5, 4)
+        for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "p", parts[i], l.muted, 12.5) } }
+        return
+    }
+    let editable = c.may_change_access()
+    v.row("do", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        if editable { button(mut v, "give", "Give access…", .Main, l, .HandOver) }
+        button(mut v, "check", "Check someone…", .Soft, l, .CheckAccess)
+        gap(mut v, "far")
+        if editable && c.open.kind != .Domain { button(mut v, "inherit", if a.cut_off { "Inherit again" } else { "Stop inheriting" }, .Quiet, l, .Inheritance) }
+    }
+    let own = fit(mut v, "Owned by ${a.owner}. ${if a.cut_off { "Takes nothing from the folders above." } else if c.open.kind == .Domain { "" } else { "Takes on what the folders above allow." }}", INNER, 12.0)
+    say(mut v, "owner", own, l.muted, 12.0)
+    if a.holders[0].guarded {
+        let parts = wrap_words(mut v, "This is a powerful account. The server resets its permissions every hour, so what is given here does not last, and what is given on a folder does not reach it.", INNER, 12.0, 4)
+        v.col("guarded", ui.Box { gap: 2.0 }) { mut v => for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "g", parts[i], l.warn, 12.0) } } }
+    }
+    strong(mut v, "here", "Set here", l.text, 13.0)
+    let some = false
+    let standard: u64 = 0
+    for i in 0u64..a.grants.len() {
+        if a.grants[i].inherited { continue }
+        if a.grants[i].standard { standard += 1 } else {
+            some = true
+            grant_card(mut v, i, a.grants[i], editable, l)
+        }
+    }
+    if !some { say(mut v, "none", "Nothing beyond what every ${std.text.lower(c.open.kind.label())} starts with.", l.muted, 12.0) }
+    if standard > 0 {
+        fold_line(mut v, "standard", a.show_standard, "$standard that every ${std.text.lower(c.open.kind.label())} starts with", l, .FoldStandard)
+        if a.show_standard { for i in 0u64..a.grants.len() { if !a.grants[i].inherited && a.grants[i].standard { grant_card(mut v, i, a.grants[i], editable, l) } } }
+    }
+    let from = sources(a)
+    for s in 0u64..from.len() {
+        let whole_domain = admin.same_dn(from[s], c.domain_dn)
+        let count: u64 = 0
+        for g in a.grants { if g.inherited && admin.same_dn(g.from, from[s]) { count += 1 } }
+        v.col_ix(5000 + s, ui.Box { gap: 8.0 }) { mut v =>
+            if whole_domain {
+                // Dozens of these are the same everywhere, so they stay folded until asked for.
+                fold_line(mut v, "domain", a.show_domain, "$count from the whole domain, ${admin.shown(c.domain_dns)}", l, .FoldDomain)
+            } else {
+                v.row("from", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    let name: str = if from[s].is_empty() { "a folder above" } else { admin.shown(admin.rdn_value(from[s])) }
+                    let t = fit(mut v, "Inherited from $name", INNER - 130.0, 13.0, ui.FACE_SEMIBOLD)
+                    strong(mut v, "t", t, l.text, 13.0)
+                    gap(mut v, "far")
+                    if !from[s].is_empty() { button(mut v, "go", "Open it", .Quiet, l, .OpenDn(from[s].clone())) }
+                }
+            }
+            if !whole_domain || a.show_domain {
+                for i in 0u64..a.grants.len() { if a.grants[i].inherited && admin.same_dn(a.grants[i].from, from[s]) { grant_card(mut v, i, a.grants[i], editable, l) } }
+            }
+        }
+    }
+}
+
+/// The form that hands jobs over: who, and what.
+pub fn delegate_form(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet, l: Look) {
+    let folder = c.open.kind.holds_objects()
+    let where: str = if folder { "It counts in ${admin.path_of(c.open.dn)} and every folder below." } else { "It counts for this ${std.text.lower(c.open.kind.label())} only." }
+    let parts = wrap_words(mut v, where, INNER, 12.0, 3)
+    v.col("where", ui.Box { gap: 2.0 }) { mut v => for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "w", parts[i], l.muted, 12.0) } } }
+    strong(mut v, "what", "What they may do", l.text, 13.0)
+    let jobs = admin.jobs_for(c.open.kind)
+    v.col("jobs", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0u64..jobs.len() {
+            let on = s.jobs.contains(i)
+            v.row_ix(i, ui.Box { h: .Hug, gap: 9.0, align: .Start }) { mut v =>
+                square(mut v, "b", on, 17.0, l, .TickJob(i))
+                v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    say(mut v, "l", jobs[i].label, l.text, 13.0)
+                    let about = fit(mut v, jobs[i].about, INNER - 30.0, 11.5)
+                    say(mut v, "a", about, if jobs[i].heavy && on { l.warn } else { l.muted }, 11.5)
+                }
+            }
+        }
+    }
+    strong(mut v, "who", "Who gets it", l.text, 13.0)
+    say(mut v, "tip", "A group is best: people come and go.", l.muted, 11.5)
+}
+
+/// What the chosen person can do, one line to a question.
+pub fn answers_list(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
+    if s.chosen.is_empty() { return }
+    let name = fit(mut v, "What ${admin.shown(s.chosen[0].name)} can do", INNER, 13.0, ui.FACE_SEMIBOLD)
+    strong(mut v, "answers-title", name, l.text, 13.0)
+    if s.answers.is_empty() {
+        if s.problem.is_empty() { say(mut v, "answers-wait", "Working it out…", l.muted, 12.0) }
+        return
+    }
+    v.col("answers", ui.Box { gap: 5.0 }) { mut v =>
+        for i in 0u64..s.answers.len() {
+            let a = s.answers[i]
+            v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.col("mark", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v => strong(mut v, "m", if a.yes { "Yes" } else { "No" }, if a.yes { l.good } else { l.muted }, 12.5) }
+                say(mut v, "q", a.question, if a.yes { l.text } else { l.muted }, 12.5)
+                gap(mut v, "far")
+                if !a.why.is_empty() {
+                    let why = fit(mut v, a.why, 170.0, 11.5)
+                    say(mut v, "w", why, l.muted, 11.5)
+                }
+            }
+        }
+    }
+    say(mut v, "answers-note", "Worked out from the permissions and their groups, the way the server does.", l.faint, 11.0)
+}

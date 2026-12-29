@@ -78,7 +78,7 @@ priv fn scope_choice(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
 
 priv fn picker(mut v: ui.View<admin.Msg>, s: admin.Sheet, hint: str, l: Look) {
     input(mut v, "find", hint, s.query, hint, .Fill, l, picker_typed)
-    if !s.chosen.is_empty() {
+    if !s.chosen.is_empty() && s.kind != .CheckAccess {
         v.col("chosen", ui.Box { gap: 3.0 }) { mut v =>
             say(mut v, "label", "Chosen", l.muted, 11.5)
             for i in 0u64..s.chosen.len() {
@@ -220,6 +220,14 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             }
             .PickPerson => picker(mut v, s, "Search people", l)
             .EditAttribute => value_boxes(mut v, s, l)
+            .Delegate => {
+                delegate_form(mut v, c, s, l)
+                picker(mut v, s, "Search groups, users and computers", l)
+            }
+            .CheckAccess => {
+                answers_list(mut v, s, l)
+                picker(mut v, s, "Search people, groups and computers", l)
+            }
         }
     }
     rule(mut v, "above-foot", l)
@@ -230,8 +238,8 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
         v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             gap(mut v, "far")
-            button(mut v, "cancel", "Cancel", .Soft, l, .Cancel)
-            if s.kind != .PickPerson {
+            button(mut v, "cancel", if s.kind == .CheckAccess { "Close" } else { "Cancel" }, .Soft, l, .Cancel)
+            if s.kind != .PickPerson && s.kind != .CheckAccess {
                 let verb: str = match s.kind {
                     .NewUser => "Create user"
                     .NewGroup => "Create group"
@@ -243,6 +251,8 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                     .AddToGroup => "Add to groups"
                     .PickPerson => ""
                     .EditAttribute => "Save"
+                    .Delegate => "Give access"
+                    .CheckAccess => ""
                 }
                 button(mut v, "submit", if s.busy { "Working…" } else { verb }, .Main, l, .Submit)
             }

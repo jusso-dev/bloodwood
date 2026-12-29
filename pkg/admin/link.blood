@@ -12,6 +12,10 @@ pub const MAX_ENTRIES: u64 = 100_000
 priv const PAGE: i64 = 500
 priv const PAGED: str = "1.2.840.113556.1.4.319"
 pub const SHOW_DELETED: str = "1.2.840.113556.1.4.417"
+/// Which parts of a security descriptor to read or write.
+pub const SD_FLAGS: str = "1.2.840.113556.1.4.801"
+/// Make a change only while a filter still matches (RFC 4528).
+pub const ASSERTION: str = "1.3.6.1.1.12"
 pub const TREE_DELETE: str = "1.2.840.113556.1.4.805"
 
 /// What a request was for, so that its answer finds its way. `gen` tells an answer to the present
@@ -32,6 +36,10 @@ pub enum Purpose {
     Children { gen: u64 }
     Features
     Policy
+    /// The permissions of the open object (`at` 0) and of the folders above it.
+    Access { gen: u64, at: u64 }
+    AccessNames { gen: u64 }
+    Token { gen: u64 }
     Step { job: u64 }
 }
 

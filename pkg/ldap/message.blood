@@ -37,6 +37,20 @@ pub struct Request {
     pub controls: Vec<Control>
 }
 
+/// A filter by itself, as the assertion control carries it (RFC 4528).
+pub fn decode_filter_value(v: [u8]) -> dir.Filter fails { Bad } {
+    let r = asn1.Reader.new(v)
+    let f = decode_filter(mut r, 0) catch { asn1.Bad { at } => fail Bad { at } }
+    if !r.done() { fail Bad { at: 0 } }
+    f
+}
+
+pub fn encode_filter_value(f: dir.Filter) -> Vec<u8> {
+    let w = asn1.Writer.new()
+    encode_filter(mut w, f)
+    w.finish()
+}
+
 /// How long the message at the front of `d` is, or `None` until enough has arrived to tell.
 pub fn message_len(d: [u8]) -> Option<u64> fails { Bad } {
     if d.len() > 0 && d[0] != asn1.SEQ { fail Bad { at: 0 } }

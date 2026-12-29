@@ -30,7 +30,7 @@ pub fn sign_in_failure(code: u32, text: str) -> str {
 /// Why a change was refused. `what` is what was being done, such as `disable Ann Lee`.
 pub fn refusal(what: str, code: u32, text: str) -> str {
     let why: str = match code {
-        16 | 20 => "it was changed by someone else at the same time"
+        16 | 20 | 122 => "it was changed by someone else at the same time"
         19 => if text.contains("password") { "the password was not accepted" } else { "a value is not allowed" }
         21 => "a value has the wrong form"
         32 => "it no longer exists. Someone may have moved or deleted it"

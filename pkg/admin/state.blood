@@ -67,7 +67,7 @@ pub struct Membership {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute }
+pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess }
 
 /// A form at the side of the window. One of these is open at a time.
 pub struct Sheet {
@@ -100,6 +100,12 @@ pub struct Sheet {
     /// An attribute's values as typed, and as the directory held them.
     pub values: Vec<str> = []
     pub held: Vec<str> = []
+    /// The jobs that are ticked, by their place in the list of jobs.
+    pub jobs: Vec<u64> = []
+    /// What the chosen person can do, once that is known.
+    pub answers: Vec<Answer> = []
+    pub sids: Vec<sec.Sid> = []
+    pub waiting: u64 = 0
     pub problem: str = ""
     pub busy: bool = false
 }
@@ -161,6 +167,10 @@ pub struct Console {
     pub domain_dns: str = ""
     pub config_dn: str = ""
     pub recycle_bin: bool = false
+    /// Everyone that this account counts as.
+    pub my_sids: Vec<sec.Sid> = []
+    /// The server can make a change depend on what it changes (RFC 4528).
+    pub asserts: bool = false
     /// What was being sent when the connection went.
     pub lost_while: str = ""
     /// What the domain asks of a new password, in words.
@@ -180,6 +190,7 @@ pub struct Console {
     pub bin: Listing
     pub has_open: bool = false
     pub open: Inspector = .{}
+    pub access: Access
     pub has_sheet: bool = false
     pub sheet: Sheet = .{}
     pub has_confirm: bool = false
@@ -209,6 +220,8 @@ pub struct Console {
     priv members_gen: u64 = 0
     priv picker_gen: u64 = 0
     priv bin_gen: u64 = 0
+    priv access_gen: u64 = 0
+    priv token_gen: u64 = 0
     priv count_gen: u64 = 0
     priv next_job: u64 = 0
     /// When a search is due, so that typing does not send one for every letter.
@@ -221,7 +234,7 @@ pub struct Console {
 }
 
 pub fn Console.new() -> Console {
-    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing.new() }
+    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing.new(), access: Access.new() }
 }
 
 pub fn Console.found_capped(c: Console) -> bool { c.found_capped }
@@ -417,6 +430,7 @@ priv fn plant(entries: Vec<Entry>, dn: str, depth: u64, mut used: Set<str>, mut 
 pub fn Console.close_object(mut c: Console) {
     c.has_open = false
     c.open = Inspector {}
+    c.access = Access.new()
 }
 
 pub fn Console.show_sheet(mut c: Console, move s: Sheet) {

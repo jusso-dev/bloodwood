@@ -12,6 +12,7 @@ pub struct Row {
     pub status: Status = .Plain
     pub uac: i64 = 0
     pub advanced: bool = false
+    pub sid: str = ""
     /// For a deleted object: where it was, and what its name was.
     pub was_in: str = ""
     pub was_rdn: str = ""
@@ -60,6 +61,7 @@ pub fn row_of(e: Entry) -> Row {
         status: e.status()
         uac: e.int("userAccountControl")
         advanced: e.advanced()
+        sid: if e.has("objectSid") { sid_text(e.values("objectSid")[0]) } else { "" }
     }
 }
 

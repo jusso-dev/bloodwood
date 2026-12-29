@@ -338,6 +338,55 @@ priv fn hostile(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.
     }
 }
 
+/// Click the job of the form that has this label.
+priv fn tick_job(mut d: Day, label: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let jobs = admin.jobs_for(d.c.open.kind)
+    for i in 0u64..jobs.len() { if jobs[i].label == label { click(mut d, form().child("jobs").index(i).child("b")) } }
+}
+
+/// The page's words about somebody, for the object itself.
+priv fn granted_here(d: Day, who: str) -> str {
+    for g in d.c.access.grants { if g.who == who && !g.inherited { return std.text.join(g.what, ", ") } }
+    ""
+}
+
+priv fn permissions(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    folder(mut d, "People")
+    click(mut d, body().child("center").child("head").child("props"))
+    click(mut d, pane().child("pages").child("Access"))
+    expect(mut d, "the access page opens", d.c.access.loaded && d.c.access.problem.is_empty())
+    click(mut d, pane().child("page").child("do").child("give"))
+    tick_job(mut d, "Reset passwords")
+    // The list of people is below the jobs, so the box is reached with the keyboard.
+    d.c.apply(.Type { which: .Picker, text: "Service desk" })
+    settle(mut d)
+    d.c.apply(.Choose("CN=Service desk,OU=Groups,$DOMAIN"))
+    settle(mut d)
+    click(mut d, submit_button())
+    expect(mut d, "password resets are handed to the service desk", !d.c.has_sheet && granted_here(d, "Service desk") == "Reset passwords")
+
+    // The service desk can now do that, and only that.
+    sign_out(mut d)
+    sign_in(mut d, "tom.okafor@corp.example.test")
+    find(mut d, "zara", "Zara Ahmed")
+    click(mut d, action("first", "reset"))
+    type_text(mut d, "Grevillea-Tide-Lamp-73")
+    press(mut d, .Tab)
+    type_text(mut d, "Grevillea-Tide-Lamp-73")
+    press(mut d, .Enter)
+    expect(mut d, "the service desk resets a password", !d.c.has_sheet)
+    click(mut d, action("first", "disable"))
+    click(mut d, answer("yes"))
+    let said = if d.c.notice is .Some(n) { n.bad && n.text.contains("does not have the right") } else { false }
+    expect(mut d, "and may not disable the account", said)
+    click(mut d, pane().child("pages").child("Access"))
+    expect(mut d, "nor give anyone access", d.c.access.loaded && !d.c.may_change_access() && d.r.w.rect_of(pane().child("page").child("do").child("give")).is_none())
+    sign_out(mut d)
+    sign_in(mut d, "morgan.reid@corp.example.test")
+}
+
 priv fn few_rights(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     sign_out(mut d)
     expect(mut d, "signing out forgets the directory", d.c.phase == .SignedOut && d.c.tree.len() == 0 && !d.c.has_open)
@@ -409,6 +458,7 @@ pub fn main() -> u8 {
             helpdesk(mut d)
             cut_lines(mut d)
             hostile(mut d)
+            permissions(mut d)
             few_rights(mut d)
         }
         std.sys.Stdio.eprintln("${d.passed} passed, ${d.failed} failed")

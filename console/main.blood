@@ -92,7 +92,8 @@ pub fn first_box(c: admin.Console) -> Option<ui.Id> {
         .Reset => .Some(form.child("password").child("box").child("box"))
         .AddMembers | .AddToGroup | .PickPerson => .Some(form.child("find").child("in"))
         .Move => .None
-        .EditAttribute => .None
+        .EditAttribute | .Delegate => .None
+        .CheckAccess => .Some(form.child("find").child("in"))
     }
 }
 

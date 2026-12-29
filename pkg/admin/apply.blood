@@ -5,7 +5,7 @@ namespace admin
 priv fn leaves(m: Msg) -> bool {
     match m {
         .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .SignOut | .CloseWindow => true
-        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) => true
+        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess => true
         _ => false
     }
 }
@@ -109,6 +109,13 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .ToggleDark => c.dark = !c.dark
         .Help => c.help = !c.help
         .Escape => c.escape()
+        .HandOver => c.hand_over()
+        .TickJob(at) => c.tick_job(at)
+        .TakeBack(at) => c.take_back(at)
+        .Inheritance => c.switch_inheritance()
+        .CheckAccess => c.check_access()
+        .FoldStandard => c.access.show_standard = !c.access.show_standard
+        .FoldDomain => c.access.show_domain = !c.access.show_domain
         .EditAttribute(name) => c.edit_attribute(name)
         .Value { at, text } => if c.has_sheet && at < c.sheet.values.len() {
             c.sheet.values[at] = typed(text)
@@ -183,6 +190,8 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .Unlock => .Unlock
         .ResetPassword => .ResetPassword
         .EditAttribute(name) => .EditAttribute(name.clone())
+        .HandOver => .HandOver
+        .CheckAccess => .CheckAccess
         _ => .Dismiss
     }
 }
@@ -422,6 +431,7 @@ priv fn Console.turn(mut c: Console, page: Page) {
         c.open.page = page
         want_groups = page == .MemberOf && !c.open.groups_loaded
         want_members = page == .Members && !c.open.members_loaded
+        if page == .Access && !(c.access.loaded && same_dn(c.access.dn, c.open.dn)) { c.load_access() }
     }
     if want_groups { c.load_groups() }
     if want_members { c.load_members() }

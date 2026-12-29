@@ -31,6 +31,9 @@ priv fn Console.take(mut c: Console, d: Done) {
         .Policy => {
             for e in d.entries { c.rules = password_rules(e.int("minPwdLength"), e.int("pwdProperties")) }
         }
+        .Access { gen, at } => if gen == c.access_gen { c.access_came(d, at) }
+        .AccessNames { gen } => if gen == c.access_gen { c.names_came(d) }
+        .Token { gen } => if gen == c.token_gen { c.token_came(d) }
         .Tree { gen } => if gen == c.tree_gen { c.grew(d) }
         .Listing { gen } => if gen == c.list_gen { c.listed(d) }
         .Found { gen } => if gen == c.found_gen { c.searched(d) }
@@ -55,7 +58,7 @@ priv fn Console.signed_in(mut c: Console, d: Done) {
     }
     c.link.search(.RootDse, Search {
         base: "", scope: BASE, filter: everything(),
-        attrs: ["defaultNamingContext", "configurationNamingContext", "msDS-PrincipalName"],
+        attrs: ["defaultNamingContext", "configurationNamingContext", "msDS-PrincipalName", "supportedControl", "tokenGroups"],
     })
 }
 
@@ -92,6 +95,8 @@ priv fn Console.arrived(mut c: Console, d: Done) {
     c.domain_dn = domain.clone()
     c.domain_dns = dns_of(domain)
     c.config_dn = e.text("configurationNamingContext")
+    c.asserts = e.texts("supportedControl").contains(ASSERTION)
+    c.my_sids = read_sids(e, "tokenGroups")
     c.phase = .Ready
     c.refused = ""
     if !c.lost_while.is_empty() {
@@ -212,6 +217,9 @@ priv fn Console.opened_object(mut c: Console, d: Done) {
                 c.sheet.held = now
             }
         }
+    }
+    if c.has_open && c.open.loaded && !gone {
+        if c.open.page == .Access { c.load_access() } else { c.access.loaded = false }
     }
     if reload_groups { c.load_groups() }
     if reload_members { c.load_members() }
@@ -350,6 +358,8 @@ priv fn Console.finish(mut c: Console) {
         }
     }
     if form_stays {
+        // Someone else changed the permissions: read them again, so that the next try starts from those.
+        if c.has_sheet && c.sheet.kind == .Delegate { c.load_access() }
         // Read it again, so that the form can say what the other value is.
         if c.has_sheet && c.sheet.kind == .EditAttribute && (job.last_code == 16 || job.last_code == 20) {
             let dn = c.open.dn.clone()

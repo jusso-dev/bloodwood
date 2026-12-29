@@ -85,6 +85,10 @@ name you typed. The top bar always says which domain, server and account you are
 | Move, rename, delete | The buttons on the object. F2 renames, ⌘⌫ deletes |
 | Several at once | Tick rows (Space, ⌘-click, ⇧-click or ⌘A), then use the buttons above the list. While anything is ticked, only ticked rows are acted on |
 | Restore | Recycle bin, at the foot of the tree. Restore acts on ticked rows, or the highlighted one |
+| See who has access | Access page. Each line says who, what they may do, and where; what a folder above passes down is listed under that folder |
+| Hand over a job | Access page of a folder, then Give access: tick jobs such as "Reset passwords", choose a group. It counts in that folder and below |
+| Take access away | Take away, beside what is set on the object itself. What is inherited is changed on the folder it comes from |
+| Check one person | Access page, Check someone: what they can do to this object, and through which group |
 | Any attribute | Attributes page, then Edit beside it. To set one that has no value, type its name in the filter |
 
 Before anything is deleted, disabled or removed, the console lists what is affected and waits. The
@@ -94,6 +98,12 @@ keyboard starts on Cancel. For a folder it first counts what is inside.
 someone else changed it meanwhile, nothing is changed, the form shows their value beside yours, and
 saving again is your choice. Adding values to an attribute that holds several keeps what others added.
 
+**Permissions** are always replaced as a whole list, so the console sends the condition that nobody has
+changed the object since it was read (RFC 4528), and the server refuses the change otherwise. The
+console warns before a change that would take away your own right to undo it, marks rights that give a
+lot to everyone, and says when an account is one of the powerful ones whose permissions the server
+resets by itself.
+
 **A lost connection.** The window stays as it was and asks for the password again. Typed forms and
 edits are kept. A change that was on its way is reported as "may or may not have happened".
 
@@ -102,6 +112,10 @@ stays until it is sent or cancelled.
 
 **Text from the directory** is shown as plain text. Characters that reorder or hide text are written
 out, such as `⟨U+202E⟩`, and a box whose value holds one does not show it raw.
+
+![The access page of a folder: the service desk may reset passwords and unlock accounts for the users in it](assets/console/access.png)
+
+![Checking what one person can do to an account, with the group that each right comes through](assets/console/check-access.png)
 
 ![Members of a group, with the groups inside it and their members indented under each](assets/console/group-members.png)
 
@@ -147,7 +161,9 @@ it drew, without opening a window.
 - A folder is read in full and sorted in the program, up to 100,000 objects. A search shows the first
   500 matches.
 - The columns are fixed, and there is no drag and drop.
-- Access control entries, password policy objects and Group Policy links cannot be edited yet.
+- Permissions are given as whole jobs. There is no editor for single entries, and forbidding something
+  is shown but not offered. Auditing entries and ownership cannot be changed.
+- Password policy objects and Group Policy links cannot be edited yet.
 - Binary attributes are shown and cannot be edited. Attributes that hold passwords or keys cannot be
   edited there either.
 

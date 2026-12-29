@@ -1,0 +1,603 @@
+/// Who may do what on an object, in words.
+///
+/// The directory keeps permissions as a list of entries, each with bits and identifiers. This turns
+/// them into sentences, says which folder an inherited one comes from, and answers what one person
+/// can do with the same code that the server decides with.
+namespace admin
+
+// Classes, by schemaIDGUID.
+pub const CLASS_USER: str = "bf967aba-0de6-11d0-a285-00aa003049e2"
+pub const CLASS_PERSON: str = "4828cc14-1437-45bc-9b07-ad6f015e5f28"
+pub const CLASS_GROUP: str = "bf967a9c-0de6-11d0-a285-00aa003049e2"
+pub const CLASS_COMPUTER: str = "bf967a86-0de6-11d0-a285-00aa003049e2"
+pub const CLASS_OU: str = "bf967aa5-0de6-11d0-a285-00aa003049e2"
+pub const CLASS_CONTACT: str = "5cb41ed0-0e4c-11d0-a286-00aa003049e2"
+
+// Attributes and property sets.
+pub const ATTR_PWD_LAST_SET: str = "bf967a0a-0de6-11d0-a285-00aa003049e2"
+pub const ATTR_LOCKOUT_TIME: str = "28630ebf-41d5-11d1-a9c1-0000f80367c1"
+pub const ATTR_UAC: str = "bf967a68-0de6-11d0-a285-00aa003049e2"
+pub const ATTR_MEMBER: str = "bf9679c0-0de6-11d0-a285-00aa003049e2"
+pub const ATTR_GPLINK: str = "f30e3bbe-9ff0-11d1-b603-0000f80367c1"
+pub const ATTR_GPOPTIONS: str = "f30e3bbf-9ff0-11d1-b603-0000f80367c1"
+pub const ATTR_TITLE: str = "bf967a55-0de6-11d0-a285-00aa003049e2"
+pub const ATTR_DEPARTMENT: str = "bf96794f-0de6-11d0-a285-00aa003049e2"
+pub const ATTR_COMPANY: str = "f0f8ff88-1191-11d0-a060-00aa006c33ed"
+pub const ATTR_MANAGER: str = "bf9679b5-0de6-11d0-a285-00aa003049e2"
+pub const ATTR_DESCRIPTION: str = "bf967950-0de6-11d0-a285-00aa003049e2"
+pub const ATTR_TELEPHONE: str = "bf967a49-0de6-11d0-a285-00aa003049e2"
+pub const SET_PERSONAL: str = "77b5b886-944a-11d1-aebd-0000f80367c1"
+pub const SET_PUBLIC: str = "e48d0154-bcf8-11d1-8702-00c04fb96050"
+pub const SET_RESTRICTIONS: str = "4c164200-20c0-11d0-a768-00aa006e0529"
+pub const SET_MEMBERSHIP: str = "bc0ac240-79a9-11d0-9020-00c04fc2d4cf"
+pub const RIGHT_RESET_PASSWORD: str = "00299570-246d-11d0-a768-00aa006e0529"
+
+pub fn guid(text: str) -> sec.Guid { sec.Guid.parse(text) ?? sec.Guid { b: [0; 16] } }
+
+@derive(Copy, Eq, Show)
+pub enum Means { Attribute, PropertySet, Right, Class }
+
+/// What a GUID in an entry stands for.
+pub struct GuidName {
+    pub means: Means
+    pub label: str
+}
+
+/// A name for each SID and GUID that the entries mention.
+pub struct Names {
+    pub sids: Map<str, Row>
+    pub guids: Map<str, GuidName>
+}
+
+pub fn Names.new() -> Names {
+    let n = Names { sids: Map.new(), guids: Map.new() }
+    for k in KNOWN { n.guids.insert(k.0.clone(), GuidName { means: k.1, label: k.2.clone() }) }
+    n
+}
+
+priv const KNOWN: [(str, Means, str); 24] = [
+    (CLASS_USER, .Class, "user"), (CLASS_PERSON, .Class, "user (inetOrgPerson)"), (CLASS_GROUP, .Class, "group"),
+    (CLASS_COMPUTER, .Class, "computer"), (CLASS_OU, .Class, "organisational unit"), (CLASS_CONTACT, .Class, "contact"),
+    (ATTR_PWD_LAST_SET, .Attribute, "whether the password must be changed"), (ATTR_LOCKOUT_TIME, .Attribute, "lockout"),
+    (ATTR_UAC, .Attribute, "account options"), (ATTR_MEMBER, .Attribute, "members"),
+    (ATTR_GPLINK, .Attribute, "Group Policy links"), (ATTR_GPOPTIONS, .Attribute, "blocking of Group Policy"),
+    (ATTR_TITLE, .Attribute, "job title"), (ATTR_DEPARTMENT, .Attribute, "department"), (ATTR_COMPANY, .Attribute, "company"),
+    (ATTR_MANAGER, .Attribute, "manager"), (ATTR_DESCRIPTION, .Attribute, "description"), (ATTR_TELEPHONE, .Attribute, "telephone number"),
+    (SET_PERSONAL, .PropertySet, "contact details"), (SET_PUBLIC, .PropertySet, "public details"),
+    (SET_RESTRICTIONS, .PropertySet, "account restrictions"), (SET_MEMBERSHIP, .PropertySet, "group membership"),
+    ("59ba2f42-79a2-11d0-9020-00c04fc2d3cf", .PropertySet, "general details"), (RIGHT_RESET_PASSWORD, .Right, "reset the password"),
+]
+
+/// SIDs that no object in the domain carries.
+priv const WELL_KNOWN: [(str, str); 14] = [
+    ("S-1-1-0", "Everyone"), ("S-1-3-0", "Whoever creates an object"), ("S-1-3-1", "The creator's group"), ("S-1-3-4", "The owner"),
+    ("S-1-5-2", "Everyone over the network"), ("S-1-5-4", "Everyone at a keyboard"), ("S-1-5-7", "Anyone, without signing in"),
+    ("S-1-5-9", "Domain controllers"), ("S-1-5-10", "The account itself"), ("S-1-5-11", "Everyone who has signed in"),
+    ("S-1-5-15", "Everyone from this organisation"), ("S-1-5-18", "The system"), ("S-1-5-19", "Local service"), ("S-1-5-20", "Network service"),
+]
+
+pub fn well_known(sid: str) -> Option<str> {
+    for w in WELL_KNOWN { if w.0 == sid { return .Some(w.1.clone()) } }
+    .None
+}
+
+/// The name of whoever a SID stands for. One that nobody answers to is most often a deleted account.
+pub fn Names.who(n: Names, s: sec.Sid) -> str {
+    let text = s.text()
+    if well_known(text) is .Some(w) { return w }
+    if n.sids.get_view(text) is .Some(r) { return shown(r.name) }
+    "Unknown account $text"
+}
+
+pub fn Names.knows(n: Names, s: sec.Sid) -> bool {
+    let text = s.text()
+    well_known(text).is_some() || n.sids.contains(text)
+}
+
+priv fn Names.guid_label(n: Names, g: sec.Guid) -> GuidName {
+    let text = std.text.lower(g.text())
+    if n.guids.get_view(text) is .Some(x) { return GuidName { means: x.means, label: x.label.clone() } }
+    GuidName { means: .Attribute, label: "something this console does not know ($text)" }
+}
+
+/// An object on the way from the open one up to the domain, with its permissions.
+pub struct Holder {
+    pub dn: str
+    pub descriptor: sec.Descriptor
+    /// The change number it had, for changing it only if nobody else has.
+    pub usn: str = ""
+    pub class: str = ""
+    /// Its permissions are set again and again from one template, because it is a powerful account.
+    pub guarded: bool = false
+    pub sid: Option<sec.Sid> = .None
+}
+
+/// One thing that somebody may or may not do. Several entries can stand behind it.
+pub struct Grant {
+    pub sid: sec.Sid
+    pub who: str
+    pub allow: bool
+    /// What they may do, one part to a line.
+    pub what: Vec<str>
+    /// On which objects, such as `Users in this folder and below`.
+    pub applies: str
+    pub inherited: bool
+    /// Every object of this kind starts with it.
+    pub standard: bool = false
+    /// The entries behind it, as positions in the object's own list.
+    pub entries: Vec<u64>
+    /// Which folder it comes from. Empty when that could not be told.
+    pub from: str = ""
+    /// It gives a great deal to a great many.
+    pub risky: bool = false
+}
+
+/// The permissions of the open object, ready to show.
+pub struct Access {
+    /// Whose permissions these are.
+    pub dn: str = ""
+    pub loaded: bool = false
+    pub problem: str = ""
+    /// The object first, then each folder above it.
+    pub holders: Vec<Holder> = []
+    pub names: Names
+    pub grants: Vec<Grant> = []
+    pub owner: str = ""
+    /// It takes no entries from the folders above.
+    pub cut_off: bool = false
+    /// Entries that every new object of its class gets.
+    pub defaults: Vec<sec.Ace> = []
+    pub show_standard: bool = false
+    pub show_domain: bool = false
+    /// Answers still on their way.
+    pub waiting: u64 = 0
+}
+
+pub fn Access.new() -> Access { Access { names: Names.new() } }
+
+// Jobs that are often handed over.
+
+pub struct Job1 {
+    pub label: str
+    /// Said under it.
+    pub about: str
+    /// Whether it belongs on a folder, and which kind of object it is about.
+    pub on: Kind
+    pub entries: Vec<sec.Ace>
+    pub heavy: bool = false
+}
+
+priv const RW: u32 = 0x30
+
+priv fn on_class(mask: u32, object: Option<str>, class: str) -> sec.Ace {
+    // Inherit-only: the folder itself is not a user or a group.
+    sec.Ace {
+        kind: sec.ALLOW_OBJECT, flags: sec.CONTAINER_INHERIT | sec.INHERIT_ONLY, mask,
+        object: if object is .Some(o) { .Some(guid(o)) } else { .None }, inherits: .Some(guid(class)), sid: sec.everyone(),
+    }
+}
+
+priv fn here_and_below(mask: u32, object: Option<str>) -> sec.Ace {
+    sec.Ace {
+        kind: if object.is_some() { sec.ALLOW_OBJECT } else { sec.ALLOW }, flags: sec.CONTAINER_INHERIT, mask,
+        object: if object is .Some(o) { .Some(guid(o)) } else { .None }, sid: sec.everyone(),
+    }
+}
+
+priv const MAY_READ: u32 = 0x2_0094
+
+/// The jobs that can be handed over on a folder. The larger ones come first where one holds another.
+pub fn folder_jobs() -> Vec<Job1> {
+    [
+        Job1 { label: "Reset passwords", about: "And make people change them at next sign-in", on: .User, entries: [
+            on_class(sec.CONTROL_ACCESS, .Some(RIGHT_RESET_PASSWORD), CLASS_USER), on_class(RW, .Some(ATTR_PWD_LAST_SET), CLASS_USER),
+        ] },
+        Job1 { label: "Unlock accounts", about: "After too many wrong passwords", on: .User, entries: [on_class(RW, .Some(ATTR_LOCKOUT_TIME), CLASS_USER)] },
+        Job1 { label: "Enable and disable accounts", about: "Also sets the other account options", on: .User, entries: [on_class(RW, .Some(ATTR_UAC), CLASS_USER)] },
+        Job1 { label: "Change people's details", about: "Contact details, job title, department, company and manager", on: .User, entries: [
+            on_class(RW, .Some(SET_PERSONAL), CLASS_USER), on_class(RW, .Some(ATTR_TITLE), CLASS_USER), on_class(RW, .Some(ATTR_DEPARTMENT), CLASS_USER),
+            on_class(RW, .Some(ATTR_COMPANY), CLASS_USER), on_class(RW, .Some(ATTR_MANAGER), CLASS_USER),
+        ] },
+        Job1 { label: "Change who is in groups", about: "Whoever controls a group controls what it gives", on: .Group, entries: [on_class(RW, .Some(ATTR_MEMBER), CLASS_GROUP)] },
+        Job1 { label: "Create, delete and manage users", about: "Everything about the users here", on: .User, heavy: true, entries: [
+            here_and_below(sec.CREATE_CHILD | sec.DELETE_CHILD, .Some(CLASS_USER)), on_class(sec.FULL_CONTROL, .None, CLASS_USER),
+        ] },
+        Job1 { label: "Create, delete and manage groups", about: "Everything about the groups here", on: .Group, heavy: true, entries: [
+            here_and_below(sec.CREATE_CHILD | sec.DELETE_CHILD, .Some(CLASS_GROUP)), on_class(sec.FULL_CONTROL, .None, CLASS_GROUP),
+        ] },
+        Job1 { label: "Create, delete and manage computers", about: "Such as joining machines to the domain", on: .Computer, heavy: true, entries: [
+            here_and_below(sec.CREATE_CHILD | sec.DELETE_CHILD, .Some(CLASS_COMPUTER)), on_class(sec.FULL_CONTROL, .None, CLASS_COMPUTER),
+        ] },
+        Job1 { label: "Link Group Policy", about: "Choose which policies apply here and below", on: .Ou, entries: [
+            here_and_below(RW, .Some(ATTR_GPLINK)), here_and_below(RW, .Some(ATTR_GPOPTIONS)),
+        ] },
+        Job1 { label: "Read everything", about: "See every object here and below", on: .Ou, entries: [here_and_below(MAY_READ, .None)] },
+        Job1 { label: "Full control", about: "Everything, and may give rights to others", on: .Ou, heavy: true, entries: [here_and_below(sec.FULL_CONTROL, .None)] },
+    ]
+}
+
+/// The jobs for one user, group or computer.
+pub fn object_jobs(kind: Kind) -> Vec<Job1> {
+    let out: Vec<Job1> = []
+    for j in folder_jobs() {
+        let whole = j.label == "Full control" || j.label == "Read everything"
+        let mine = j.on == kind && !j.heavy
+        if !whole && !mine { continue }
+        let list: Vec<sec.Ace> = []
+        for a in j.entries {
+            let one = a.clone()
+            one.flags = 0
+            one.inherits = .None
+            if one.object.is_none() { one.kind = sec.ALLOW }
+            list.push(one)
+        }
+        let about: str = if j.label == "Read everything" { "See all its details" } else { j.about.clone() }
+        out.push(Job1 { label: j.label.clone(), about, on: j.on, entries: list, heavy: j.heavy })
+    }
+    out
+}
+
+pub fn jobs_for(kind: Kind) -> Vec<Job1> { if kind.holds_objects() { folder_jobs() } else { object_jobs(kind) } }
+
+/// Two entries that say the same, whoever they are for and however they came here.
+priv fn alike(a: sec.Ace, b: sec.Ace) -> bool {
+    is_deny(a) == is_deny(b) && sec.map_generic(a.mask) == sec.map_generic(b.mask) && a.object == b.object && a.inherits == b.inherits
+}
+
+/// Two entries that are the same entry.
+pub fn same_entry(a: sec.Ace, b: sec.Ace) -> bool {
+    let keep = ~sec.INHERITED
+    alike(a, b) && a.sid == b.sid && a.flags & keep == b.flags & keep && a.extra == b.extra
+}
+
+priv fn is_deny(a: sec.Ace) -> bool { a.kind == sec.DENY || a.kind == sec.DENY_OBJECT }
+
+priv fn is_plain(a: sec.Ace) -> bool { a.kind == sec.ALLOW || a.kind == sec.DENY || a.kind == sec.ALLOW_OBJECT || a.kind == sec.DENY_OBJECT }
+
+/// Which objects an entry is about.
+priv fn applies_to(a: sec.Ace, folder: bool, names: Names) -> str {
+    if !folder { return "This object" }
+    let goes_down = a.flags & sec.CONTAINER_INHERIT != 0
+    if !goes_down { return "This folder only" }
+    let far: str = if a.flags & sec.NO_PROPAGATE != 0 { "directly in this folder" } else { "in this folder and below" }
+    if a.inherits is .Some(g) { return "${plural(names.guid_label(g).label)} $far" }
+    if a.flags & sec.INHERIT_ONLY != 0 { "Everything $far" } else if a.flags & sec.NO_PROPAGATE != 0 { "This folder and what is directly in it" } else { "This folder and everything below" }
+}
+
+/// `user` as `Users`.
+priv fn plural(s: str) -> str {
+    let out: str = if s.ends_with("y") { "${s[0..s.len() - 1]}ies" } else if s.ends_with("s") { s.clone() } else { "${s}s" }
+    if out.is_empty() { return out }
+    let first = std.text.lower(out[0..1].clone())
+    let upper: str = ""
+    for c in first.chars() { if c >= 'a' && c <= 'z' { std.text.push_scalar(mut upper, c - 32) } else { std.text.push_scalar(mut upper, c) } }
+    "$upper${out[1..]}"
+}
+
+/// What one entry lets somebody do.
+priv fn rights_of(a: sec.Ace, names: Names) -> Vec<str> {
+    let m = sec.map_generic(a.mask)
+    let out: Vec<str> = []
+    if a.object is .Some(g) {
+        let n = names.guid_label(g)
+        match n.means {
+            .Class => {
+                if m & sec.CREATE_CHILD != 0 && m & sec.DELETE_CHILD != 0 { out.push("Create and delete ${std.text.lower(plural(n.label))}") }
+                else if m & sec.CREATE_CHILD != 0 { out.push("Create ${std.text.lower(plural(n.label))}") }
+                else if m & sec.DELETE_CHILD != 0 { out.push("Delete ${std.text.lower(plural(n.label))}") }
+            }
+            .Right => if m & sec.CONTROL_ACCESS != 0 { out.push(plural_first(n.label)) }
+            _ => {
+                if m & sec.WRITE_PROPERTY != 0 { out.push("Change ${n.label}") }
+                else if m & sec.READ_PROPERTY != 0 { out.push("See ${n.label}") }
+                if m & sec.CONTROL_ACCESS != 0 { out.push("See ${n.label}, although it is confidential") }
+            }
+        }
+        if m & sec.VALIDATED_WRITE != 0 { out.push(if n.means == .Attribute && n.label == "members" { "Add or remove themselves as a member" } else { "Set ${n.label}, within limits" }) }
+        // Bits that do not belong with an identifier are listed all the same.
+        let rest = m & ~(sec.CREATE_CHILD | sec.DELETE_CHILD | sec.CONTROL_ACCESS | sec.WRITE_PROPERTY | sec.READ_PROPERTY | sec.VALIDATED_WRITE)
+        if rest != 0 { out.append_move(plain_rights(rest)) }
+        if out.is_empty() { out.push("Nothing that this console can name (${n.label})") }
+        return out
+    }
+    plain_rights(m)
+}
+
+/// The first letter in upper case.
+priv fn plural_first(s: str) -> str {
+    let out: str = ""
+    let first = true
+    for c in s.chars() {
+        std.text.push_scalar(mut out, if first && c >= 'a' && c <= 'z' { c - 32 } else { c })
+        first = false
+    }
+    out
+}
+
+priv fn plain_rights(m: u32) -> Vec<str> {
+    if m & sec.FULL_CONTROL == sec.FULL_CONTROL { return ["Full control"] }
+    let out: Vec<str> = []
+    let left = m
+    if m & MAY_READ == MAY_READ {
+        out.push("Read everything")
+        left = left & ~(MAY_READ | sec.LIST_OBJECT)
+    } else {
+        if m & sec.READ_PROPERTY != 0 { out.push("See all details") }
+        if m & (sec.LIST_CONTENTS | sec.LIST_OBJECT) != 0 { out.push("See what is inside") }
+        if m & sec.READ_CONTROL != 0 { out.push("See permissions") }
+    }
+    if left & sec.WRITE_PROPERTY != 0 { out.push("Change all details") }
+    if left & sec.CREATE_CHILD != 0 && left & sec.DELETE_CHILD != 0 { out.push("Create and delete anything inside") }
+    else if left & sec.CREATE_CHILD != 0 { out.push("Create anything inside") }
+    else if left & sec.DELETE_CHILD != 0 { out.push("Delete anything inside") }
+    if left & sec.CONTROL_ACCESS != 0 { out.push("Every special right, such as resetting passwords") }
+    if left & sec.VALIDATED_WRITE != 0 && left & sec.WRITE_PROPERTY == 0 { out.push("Limited changes to names and membership") }
+    if left & sec.DELETE != 0 { out.push("Delete it") }
+    if left & sec.DELETE_TREE != 0 { out.push("Delete it with everything inside") }
+    if left & sec.WRITE_DACL != 0 { out.push("Change permissions") }
+    if left & sec.WRITE_OWNER != 0 { out.push("Take ownership") }
+    if out.is_empty() { out.push("Nothing") }
+    out
+}
+
+/// Which folder above passed this entry down: the nearest that has it as its own.
+priv fn source_of(a: sec.Ace, holders: Vec<Holder>) -> str {
+    for i in 1u64..holders.len() {
+        let .Some(list) = holders[i].descriptor.dacl else { continue }
+        for x in list {
+            if x.flags & sec.INHERITED != 0 || x.flags & sec.CONTAINER_INHERIT == 0 { continue }
+            if is_deny(x) != is_deny(a) || sec.map_generic(x.mask) != sec.map_generic(a.mask) || x.object != a.object { continue }
+            let by_creator = x.sid == sec.creator_owner() || x.sid == sec.creator_group()
+            if x.sid != a.sid && !by_creator { continue }
+            // An entry loses the class it was meant for once it has reached one.
+            if x.inherits != a.inherits && a.inherits.is_some() { continue }
+            return holders[i].dn.clone()
+        }
+    }
+    ""
+}
+
+/// SIDs that stand for a great many people.
+priv fn is_crowd(s: sec.Sid) -> bool {
+    if s == sec.everyone() || s == sec.authenticated_users() || s == sec.anonymous() || s == sec.this_organization() || s == sec.builtin(545) { return true }
+    let rid = s.rid()
+    s.b.len() == 28 && (rid == 513 || rid == 514 || rid == 515)
+}
+
+priv const STRONG: u32 = 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x20 | 0x1 | 0x2 | 0x40 | 0x100
+
+/// Turn the entries of the open object into what the page lists.
+pub fn describe(kind: Kind, holders: Vec<Holder>, names: Names, defaults: Vec<sec.Ace>) -> Vec<Grant> {
+    let out: Vec<Grant> = []
+    if holders.is_empty() { return out }
+    let .Some(list) = holders[0].descriptor.dacl else { return out }
+    let folder = kind.holds_objects()
+    let used: Set<u64> = Set.new()
+    let from: Vec<str> = []
+    for a in list { from.push(if a.flags & sec.INHERITED != 0 { source_of(a, holders) } else { "" }) }
+    // What says nothing about this object: meant for things that cannot be inside it.
+    for i in 0u64..list.len() {
+        if !is_plain(list[i]) || (!folder && list[i].flags & sec.INHERIT_ONLY != 0) { let _ = used.insert(i) }
+    }
+    let all_jobs = jobs_for(kind)
+    all_jobs.sort_by({ a, b => if a.entries.len() > b.entries.len() { .Less } else if a.entries.len() < b.entries.len() { .Greater } else { .Equal } })
+    for i in 0u64..list.len() {
+        if used.contains(i) { continue }
+        let a = list[i]
+        let inherited = a.flags & sec.INHERITED != 0
+        let standard = !inherited && defaults.any({ d => same_entry(d, a) })
+        // Entries that belong together: the same person, the same way, from the same place.
+        let near: Vec<u64> = []
+        for k in i..list.len() {
+            let b = list[k]
+            if used.contains(k) || b.sid != a.sid || is_deny(b) != is_deny(a) || (b.flags & sec.INHERITED != 0) != inherited || from[k] != from[i] { continue }
+            if !inherited && defaults.any({ d => same_entry(d, b) }) != standard { continue }
+            near.push(k)
+        }
+        let mine: Vec<u64> = []
+        if !is_deny(a) && !standard {
+            for j in all_jobs {
+                if j.entries.len() < 2 && j.label != "Unlock accounts" && j.label != "Enable and disable accounts" && j.label != "Change who is in groups" { continue }
+                let found: Vec<u64> = []
+                for e in j.entries {
+                    for k in near {
+                        if !used.contains(k) && !found.contains(k) && fits_job(list[k], e, folder) {
+                            found.push(k)
+                            break
+                        }
+                    }
+                }
+                if found.len() != j.entries.len() || !found.contains(i) { continue }
+                for k in found { let _ = used.insert(k) }
+                out.push(Grant {
+                    sid: a.sid.clone(), who: names.who(a.sid), allow: true, what: [j.label.clone()],
+                    applies: applies_to(list[found[found.len() - 1]], folder, names), inherited, entries: found.clone(), from: from[i].clone(), risky: is_crowd(a.sid),
+                })
+                mine = found.clone()
+                break
+            }
+        }
+        if !mine.is_empty() { continue }
+        // The rest is listed right by right, gathered by what it applies to.
+        let applies = applies_to(a, folder, names)
+        let parts: Vec<str> = []
+        let entries: Vec<u64> = []
+        let risky = false
+        for k in near {
+            if used.contains(k) || applies_to(list[k], folder, names) != applies { continue }
+            if k != i && !standard && !is_deny(a) && part_of_job(list, near, k, all_jobs, used, folder) { continue }
+            let _ = used.insert(k)
+            entries.push(k)
+            for p in rights_of(list[k], names) { if !parts.contains(p) { parts.push(p.clone()) } }
+            if is_crowd(a.sid) && !is_deny(a) && sec.map_generic(list[k].mask) & STRONG != 0 && !is_ordinary(list[k]) { risky = true }
+        }
+        if parts.len() > 1 && parts[0] == "Full control" { parts.truncate(1) }
+        out.push(Grant { sid: a.sid.clone(), who: names.who(a.sid), allow: !is_deny(a), what: parts, applies, inherited, standard, entries, from: from[i].clone(), risky })
+    }
+    out
+}
+
+/// Rights that everyone has in any domain, such as changing their own password.
+priv fn is_ordinary(a: sec.Ace) -> bool {
+    if a.object is .Some(g) {
+        let t = std.text.lower(g.text())
+        // Change Password asks for the old one.
+        return t == "ab721a53-1e2f-11d0-9819-00aa0040529b"
+    }
+    false
+}
+
+/// An entry on an object is a job's entry if it says the same. Once it has reached the class that
+/// it was meant for, it may no longer name it.
+priv fn fits_job(a: sec.Ace, job: sec.Ace, folder: bool) -> bool {
+    if alike(a, job) { return true }
+    if folder { return false }
+    !is_deny(a) && sec.map_generic(a.mask) == sec.map_generic(job.mask) && a.object == job.object
+}
+
+/// Whether entry `k` will be told as part of a job later on, so that it is not listed twice.
+priv fn part_of_job(list: Vec<sec.Ace>, near: Vec<u64>, k: u64, all: Vec<Job1>, used: Set<u64>, folder: bool) -> bool {
+    for j in all {
+        if j.entries.len() < 2 { continue }
+        if !j.entries.any({ e => fits_job(list[k], e, folder) }) { continue }
+        let whole = true
+        for e in j.entries {
+            let there = false
+            for n in near { if !used.contains(n) && fits_job(list[n], e, folder) { there = true } }
+            if !there { whole = false }
+        }
+        if whole { return true }
+    }
+    false
+}
+
+// Changing a list.
+
+/// The object's own entries with some taken out and others put in. What came from above is left
+/// out: the server works that out again.
+pub fn changed_list(h: Holder, without: Vec<u64>, plus: Vec<sec.Ace>) -> sec.Descriptor {
+    let own: Vec<sec.Ace> = []
+    if h.descriptor.dacl is .Some(list) {
+        for i in 0u64..list.len() {
+            if list[i].flags & sec.INHERITED != 0 || without.contains(i) { continue }
+            own.push(list[i].clone())
+        }
+    }
+    for p in plus { if !own.any({ o => same_entry(o, p) }) { own.push(p.clone()) } }
+    sec.Descriptor { control: (h.descriptor.control & sec.DACL_PROTECTED) | sec.SELF_RELATIVE, dacl: .Some(own) }
+}
+
+/// The same object cut off from the folders above, keeping what it has from them as its own.
+pub fn cut_off_list(h: Holder) -> sec.Descriptor {
+    let own: Vec<sec.Ace> = []
+    if h.descriptor.dacl is .Some(list) {
+        for a in list {
+            let one = a.clone()
+            one.flags = a.flags & ~sec.INHERITED
+            if !own.any({ o => same_entry(o, one) }) { own.push(one) }
+        }
+    }
+    sec.Descriptor { control: sec.DACL_PROTECTED | sec.SELF_RELATIVE, dacl: .Some(own) }
+}
+
+/// What the object's permissions will be once the server has added what comes from above.
+pub fn outcome_of(next: sec.Descriptor, holders: Vec<Holder>) -> sec.Descriptor {
+    let base = next.clone()
+    base.owner = holders[0].descriptor.owner.clone()
+    base.group = holders[0].descriptor.group.clone()
+    let up: Option<sec.Descriptor> = if holders.len() > 1 { .Some(holders[1].descriptor.clone()) } else { .None }
+    sec.with_inheritance(base, up, guid(holders[0].class), holders[0].descriptor.owner ?? sec.system(), holders[0].descriptor.group ?? sec.system())
+}
+
+// What one person can do.
+
+pub struct Answer {
+    pub question: str
+    pub yes: bool
+    /// Through whom, or what stands in the way.
+    pub why: str = ""
+}
+
+priv struct Ask1 {
+    question: str
+    want: u32
+    chain: Vec<sec.Guid>
+}
+
+priv fn ask1(question: str, want: u32, chain: [str]) -> Ask1 {
+    let list: Vec<sec.Guid> = []
+    for x in chain { list.push(guid(x)) }
+    Ask1 { question: question.clone(), want, chain: list }
+}
+
+priv fn questions(kind: Kind) -> Vec<Ask1> {
+    let out: Vec<Ask1> = [ask1("See its details", sec.READ_PROPERTY, [ATTR_DESCRIPTION, SET_PUBLIC])]
+    if kind == .User || kind == .Contact {
+        out.push(ask1("Change contact details", sec.WRITE_PROPERTY, [ATTR_TELEPHONE, SET_PERSONAL]))
+        out.push(ask1("Change job title and department", sec.WRITE_PROPERTY, [ATTR_TITLE, SET_PUBLIC]))
+    }
+    if kind == .User || kind == .Computer {
+        out.push(ask1("Reset the password", sec.CONTROL_ACCESS, [RIGHT_RESET_PASSWORD]))
+        out.push(ask1("Unlock the account", sec.WRITE_PROPERTY, [ATTR_LOCKOUT_TIME]))
+        out.push(ask1("Enable, disable and set account options", sec.WRITE_PROPERTY, [ATTR_UAC, SET_RESTRICTIONS]))
+    }
+    if kind == .Group { out.push(ask1("Add and remove members", sec.WRITE_PROPERTY, [ATTR_MEMBER, SET_MEMBERSHIP])) }
+    if kind.holds_objects() {
+        out.push(ask1("See what is inside", sec.LIST_CONTENTS, []))
+        out.push(ask1("Create users here", sec.CREATE_CHILD, [CLASS_USER]))
+        out.push(ask1("Create groups here", sec.CREATE_CHILD, [CLASS_GROUP]))
+        out.push(ask1("Create computers here", sec.CREATE_CHILD, [CLASS_COMPUTER]))
+        out.push(ask1("Create organisational units here", sec.CREATE_CHILD, [CLASS_OU]))
+        if kind != .Container { out.push(ask1("Link Group Policy here", sec.WRITE_PROPERTY, [ATTR_GPLINK])) }
+    }
+    out.push(ask1("Change its permissions", sec.WRITE_DACL, []))
+    out.push(ask1("Take ownership", sec.WRITE_OWNER, []))
+    out
+}
+
+/// The entry that settles a question for this token: who it is for, and whether it allows.
+priv fn settled_by(d: sec.Descriptor, t: sec.Token, me: Option<sec.Sid>, want: u32, chain: Vec<sec.Guid>, names: Names) -> Option<(str, bool)> {
+    let is_self = if me is .Some(s) { t.has(s) } else { false }
+    let owns = if d.owner is .Some(o) { t.has(o) } else { false }
+    if owns && want & (sec.READ_CONTROL | sec.WRITE_DACL) == want { return .Some(("ownership", true)) }
+    let .Some(list) = d.dacl else { return .None }
+    for a in list {
+        if a.flags & sec.INHERIT_ONLY != 0 || !is_plain(a) || sec.map_generic(a.mask) & want == 0 { continue }
+        if a.object is .Some(g) { if !chain.contains(g) { continue } }
+        if !(t.has(a.sid) || (is_self && a.sid == sec.principal_self()) || (owns && a.sid == sec.owner_rights())) { continue }
+        let who: str = if a.sid == sec.authenticated_users() || a.sid == sec.everyone() { "a right that all have" } else { names.who(a.sid) }
+        return .Some((who, !is_deny(a)))
+    }
+    .None
+}
+
+/// What somebody with these SIDs can do to the object.
+pub fn answers(kind: Kind, holders: Vec<Holder>, t: sec.Token, names: Names) -> Vec<Answer> {
+    let out: Vec<Answer> = []
+    if holders.is_empty() { return out }
+    let h = holders[0]
+    for q in questions(kind) {
+        let yes = sec.allowed(h.descriptor, t, h.sid, q.want, q.chain)
+        out.push(answer(q.question, yes, settled_by(h.descriptor, t, h.sid, q.want, q.chain, names)))
+    }
+    // Deleting is allowed by the object, or by the folder that holds it.
+    let own = sec.allowed(h.descriptor, t, h.sid, sec.DELETE, [])
+    let by = settled_by(h.descriptor, t, h.sid, sec.DELETE, [], names)
+    if !own && holders.len() > 1 {
+        let up = holders[1]
+        let class: Vec<sec.Guid> = [guid(h.class)]
+        if sec.allowed(up.descriptor, t, up.sid, sec.DELETE_CHILD, class) {
+            own = true
+            by = settled_by(up.descriptor, t, up.sid, sec.DELETE_CHILD, class, names)
+        }
+    }
+    out.push(answer("Delete it", own, by))
+    out
+}
+
+priv fn answer(question: str, yes: bool, by: Option<(str, bool)>) -> Answer {
+    let why: str = if by is .Some(b) {
+        if yes && b.1 { "through ${b.0}" } else if !yes && !b.1 { "denied to ${b.0}" } else { "" }
+    } else { "" }
+    Answer { question: question.clone(), yes, why }
+}

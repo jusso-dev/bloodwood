@@ -23,7 +23,7 @@ in](docs/direction.md).
 
 A desktop program that does the job of Active Directory Users and Computers: search first, the
 directory as a tree and a list, properties beside the list instead of in a stack of windows, nested
-membership at a glance, every job from the keyboard, light and dark.
+membership at a glance, who may do what in plain words, every job from the keyboard, light and dark.
 
 ![The Bloodwood Console: a tree of folders, the people in Engineering, and one person's properties open beside the list](docs/assets/console/user-properties.png)
 
@@ -32,6 +32,8 @@ membership at a glance, every job from the keyboard, light and dark.
 ![Searching the whole domain for "ma" lists people, groups and folders with where each one is](docs/assets/console/search.png)
 
 ![The new user form open beside the list, with the domain's password rules under the password boxes](docs/assets/console/new-user.png)
+
+![Handing jobs over: the service desk is given password resets and unlocking for the folder People](docs/assets/console/give-access.png)
 
 ![Dark mode: a locked-out account, with an Unlock button and its properties](docs/assets/console/dark-mode.png)
 

@@ -30,6 +30,8 @@ pub const NOT_ON_NON_LEAF: u32 = 66
 pub const NOT_ON_RDN: u32 = 67
 pub const ALREADY_EXISTS: u32 = 68
 pub const OTHER: u32 = 80
+/// What the client said must be true was not (RFC 4528).
+pub const ASSERTION_FAILED: u32 = 122
 
 pub struct Fault {
     /// LDAP result code.

@@ -55,6 +55,14 @@ pub enum Msg {
     ToggleDark
     Help
     Escape
+    // Permissions of the open object.
+    HandOver
+    TickJob(u64)
+    TakeBack(u64)
+    Inheritance
+    CheckAccess
+    FoldStandard
+    FoldDomain
     // Editing any attribute of the open object.
     EditAttribute(str)
     Value { at: u64, text: str }

@@ -15,7 +15,7 @@ pub enum Editor {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Page { General, Account, Organisation, MemberOf, Members, Attributes }
+pub enum Page { General, Account, Organisation, MemberOf, Members, Access, Attributes }
 
 pub fn Page.label(p: Page) -> str {
     match p {
@@ -24,6 +24,7 @@ pub fn Page.label(p: Page) -> str {
         .Organisation => "Organisation"
         .MemberOf => "Member of"
         .Members => "Members"
+        .Access => "Access"
         .Attributes => "Attributes"
     }
 }
@@ -235,11 +236,11 @@ pub fn flags_for(kind: Kind) -> Vec<Flag> {
 /// The pages that an object of this kind has.
 pub fn pages_for(kind: Kind) -> Vec<Page> {
     match kind {
-        .User => [.General, .Account, .Organisation, .MemberOf, .Attributes]
-        .Computer => [.General, .Account, .Organisation, .MemberOf, .Attributes]
-        .Group => [.General, .Members, .MemberOf, .Attributes]
-        .Contact => [.General, .Organisation, .MemberOf, .Attributes]
-        _ => [.General, .Attributes]
+        .User => [.General, .Account, .Organisation, .MemberOf, .Access, .Attributes]
+        .Computer => [.General, .Account, .Organisation, .MemberOf, .Access, .Attributes]
+        .Group => [.General, .Members, .MemberOf, .Access, .Attributes]
+        .Contact => [.General, .Organisation, .MemberOf, .Access, .Attributes]
+        _ => [.General, .Access, .Attributes]
     }
 }
 

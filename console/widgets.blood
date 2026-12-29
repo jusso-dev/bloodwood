@@ -89,12 +89,12 @@ pub fn button(mut v: ui.View<admin.Msg>, key: str, label: str, tone: Tone, l: Lo
 }
 
 /// One of a row of choices, such as a page or a filter.
-pub fn chip(mut v: ui.View<admin.Msg>, key: str, label: str, on: bool, l: Look, msg: admin.Msg) {
+pub fn chip(mut v: ui.View<admin.Msg>, key: str, label: str, on: bool, l: Look, msg: admin.Msg, side: f32 = 9.0) {
     let base = tone_style(.Quiet, l, 12.0)
     let st = if on {
-        v.style(ui.Style { bg: .Some(l.picked), color: .Some(l.text), border: .Some(l.picked), pad: ui.Insets.xy(9.0, 4.0), ..base })
+        v.style(ui.Style { bg: .Some(l.picked), color: .Some(l.text), border: .Some(l.picked), pad: ui.Insets.xy(side, 4.0), ..base })
     } else {
-        v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), ..base })
+        v.style(ui.Style { pad: ui.Insets.xy(side, 4.0), ..base })
     }
     v.button_styled(key, label, st, msg.clone())
     v.on_key(.Enter, ui.Mods {}, msg.clone())

@@ -324,9 +324,16 @@ pub fn Console.choose(mut c: Console, dn: str) {
         if c.sheet.kind == .PickPerson {
             set = .Some((c.sheet.attr.clone(), row.dn.clone()))
         } else {
+            // Only one person at a time is asked about.
+            if c.sheet.kind == .CheckAccess { c.sheet.chosen.clear() }
             let had = c.sheet.chosen.len()
             c.sheet.chosen.retain({ r => !same_dn(r.dn, dn) })
             if c.sheet.chosen.len() == had { c.sheet.chosen.push(move row) }
+            c.sheet.problem = ""
+        }
+        if c.sheet.kind == .CheckAccess {
+            c.ask_token()
+            return
         }
     }
     if set is .Some(v) {
@@ -367,7 +374,8 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .Rename => if s.name.trim().is_empty() { "Type the new name." } else if s.name == rdn_value(s.targets[0].dn) { "That is its name now." } else { "" }
         .Move => if s.parent.is_empty() { "Choose where to move to." } else { "" }
         .AddMembers | .AddToGroup => if s.chosen.is_empty() { "Choose at least one." } else { "" }
-        .PickPerson => ""
+        .PickPerson | .CheckAccess => ""
+        .Delegate => if s.chosen.is_empty() { "Choose who gets it." } else if s.jobs.is_empty() { "Tick at least one job." } else { "" }
         .EditAttribute => if kept(s.values) == s.held { "Nothing is different." } else { "" }
     }
 }
@@ -455,7 +463,19 @@ pub fn Console.submit(mut c: Console) {
                     for g in c.sheet.chosen { for t in c.sheet.targets { steps.push(add_member(g.dn, g.name, t.dn, t.name)) } }
                     done = "Added ${several(c.sheet.targets, "objects")} to ${several(c.sheet.chosen, "groups")}"
                 }
-                .PickPerson => ok = false
+                .PickPerson | .CheckAccess => ok = false
+                .Delegate => {
+                    match c.hand_over_step() {
+                        .Ok(step) => {
+                            steps.push(step.clone())
+                            done = "Gave ${several(c.sheet.chosen, "accounts")} access to ${shown(c.open.entry.name())}"
+                        }
+                        .Err(why) => {
+                            c.sheet.problem = why.clone()
+                            ok = false
+                        }
+                    }
+                }
                 .EditAttribute => {
                     // What was read is removed and what was typed added, so that a change made in
                     // between stops this one.
@@ -478,6 +498,7 @@ pub fn holds_typing(s: Sheet) -> bool {
     match s.kind {
         .NewUser | .NewGroup | .NewOu => !s.name.is_empty() || !s.first.is_empty() || !s.last.is_empty() || !s.description.is_empty()
         .AddMembers | .AddToGroup => !s.chosen.is_empty()
+        .Delegate => !s.chosen.is_empty() || !s.jobs.is_empty()
         _ => false
     }
 }

@@ -148,6 +148,8 @@ pub fn Console.sign_out(mut c: Console) {
     c.refused = ""
     c.lost_while = ""
     c.recycle_bin = false
+    c.my_sids = []
+    c.asserts = false
     c.rules = ""
     c.attr_filter = ""
 }

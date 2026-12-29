@@ -64,3 +64,4 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 | NEW-035 | Events and metrics over OpenTelemetry | Sends them to the monitoring that is already there. | [OTLP](https://opentelemetry.io/docs/specs/otlp/) | not started |  |
 | NEW-036 | One program, no other services | Runs every role in one process without a database or web server beside it. | [Architecture](../../ARCHITECTURE.md) | working |  |
 | NEW-037 | Parsers without permissions | Keeps code that reads network input away from files and sockets, checked by the compiler. | [Architecture](../../ARCHITECTURE.md) | working |  |
+| NEW-038 | Changes with a condition | Makes a change only if a filter still matches the object, so that two administrators cannot undo each other. | [RFC 4528](https://www.rfc-editor.org/rfc/rfc4528) | client-tested | OpenLDAP `ldapmodify`. For changes, renames and deletions; the console uses it for permissions |

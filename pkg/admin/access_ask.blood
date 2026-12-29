@@ -1,0 +1,332 @@
+/// Reading and changing the permissions of the open object.
+///
+/// A list of permissions is always replaced as a whole. So every change here is sent with the
+/// condition that the object is still the one that was read, and the server refuses it otherwise.
+namespace admin
+
+/// The SD_FLAGS control: owner 1, group 2, permissions 4, auditing 8.
+pub fn sd_control(flags: i64) -> ldap.Control {
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    w.int(asn1.INT, flags)
+    w.close(s)
+    ldap.Control { oid: SD_FLAGS, critical: true, value: w.finish() }
+}
+
+pub fn read_sids(e: Entry, attr: str) -> Vec<sec.Sid> {
+    let out: Vec<sec.Sid> = []
+    for v in e.values(attr) {
+        let s = sec.Sid.from_bytes(v) catch { _ => continue }
+        out.push(s)
+    }
+    out
+}
+
+/// The object and every folder above it, up to the domain.
+priv fn chain_of(dn: str, domain: str) -> Vec<str> {
+    let out: Vec<str> = [dn.clone()]
+    let at = dn.clone()
+    while !same_dn(at, domain) && out.len() < 64 {
+        at = parent_dn(at)
+        if at.is_empty() { break }
+        out.push(at.clone())
+    }
+    out
+}
+
+pub fn Console.load_access(mut c: Console) {
+    if !c.has_open { return }
+    c.gen += 1
+    c.access_gen = c.gen
+    let next = Access.new()
+    if same_dn(c.access.dn, c.open.dn) {
+        // Read again, not opened anew: what was unfolded stays so.
+        next.show_standard = c.access.show_standard
+        next.show_domain = c.access.show_domain
+    }
+    next.dn = c.open.dn.clone()
+    let chain = chain_of(c.open.dn, c.domain_dn)
+    for dn in chain { next.holders.push(Holder { dn: dn.clone(), descriptor: sec.Descriptor {} }) }
+    next.waiting = chain.len()
+    c.access = move next
+    for i in 0u64..chain.len() {
+        c.link.search(.Access { gen: c.access_gen, at: i }, Search {
+            base: chain[i].clone(), scope: BASE, filter: everything(),
+            attrs: ["nTSecurityDescriptor", "objectSid", "uSNChanged", "adminCount", "objectClass"], controls: [sd_control(7)],
+        })
+    }
+}
+
+pub fn Console.access_came(mut c: Console, d: Done, at: u64) {
+    if at >= c.access.holders.len() { return }
+    if d.entries.len() > 0 {
+        let e = d.entries[0]
+        let raw = e.values("nTSecurityDescriptor")
+        if raw.len() > 0 {
+            let read = (try sec.Descriptor.from_bytes(raw[0])).ok()
+            if read is .Some(sd) { c.access.holders[at].descriptor = sd.clone() }
+        }
+        if (raw.is_empty() || c.access.holders[at].descriptor.dacl.is_none()) && at == 0 {
+            c.access.problem = "Your account may not see who has access to this."
+        }
+        c.access.holders[at].usn = e.text("uSNChanged")
+        c.access.holders[at].guarded = e.int("adminCount") == 1
+        let sids = read_sids(e, "objectSid")
+        if sids.len() > 0 { c.access.holders[at].sid = .Some(sids[0].clone()) }
+        let classes = e.texts("objectClass")
+        // The most particular class is named last. It becomes a GUID once the schema has answered.
+        if classes.len() > 0 { c.access.holders[at].class = classes[classes.len() - 1].clone() }
+    } else if at == 0 {
+        c.access.problem = if d.code != 0 { refusal("read the permissions", d.code, d.text) } else { "That object no longer exists." }
+    }
+    c.access.waiting -= 1
+    if c.access.waiting == 0 { c.ask_names() }
+}
+
+/// Everything in the entries that has no name yet is looked up in one go.
+priv fn Console.ask_names(mut c: Console) {
+    if !c.access.problem.is_empty() {
+        c.access.loaded = true
+        return
+    }
+    let sids: Vec<dir.Filter> = []
+    let schema: Vec<dir.Filter> = [.Equal { attr: "lDAPDisplayName", value: dir.text_bytes(c.access.holders[0].class) }]
+    let rights: Vec<dir.Filter> = []
+    let seen: Set<str> = Set.new()
+    let owner: Vec<sec.Sid> = if c.access.holders[0].descriptor.owner is .Some(o) { [o.clone()] } else { [] }
+    let list: Vec<sec.Ace> = if c.access.holders[0].descriptor.dacl is .Some(l) { l.clone() } else { [] }
+    for a in list { owner.push(a.sid.clone()) }
+    for s in owner {
+        let t = s.text()
+        if well_known(t).is_some() || seen.contains(t) || sids.len() >= 400 { continue }
+        let _ = seen.insert(t.clone())
+        sids.push(.Equal { attr: "objectSid", value: s.b.clone() })
+    }
+    for a in list {
+        for g in [a.object, a.inherits] {
+            let .Some(id) = g else { continue }
+            let t = std.text.lower(id.text())
+            if c.access.names.guids.contains(t) || seen.contains(t) || rights.len() >= 400 { continue }
+            let _ = seen.insert(t.clone())
+            schema.push(.Equal { attr: "schemaIDGUID", value: id.b.to_vec() })
+            rights.push(.Equal { attr: "rightsGuid", value: dir.text_bytes(t) })
+        }
+    }
+    let gen = c.access_gen
+    c.access.waiting = 1
+    c.link.search(.AccessNames { gen }, Search {
+        base: "CN=Schema,${c.config_dn}", scope: ONE, filter: .Or(move schema), attrs: ["lDAPDisplayName", "schemaIDGUID", "objectClass", "defaultSecurityDescriptor"], paged: true,
+    })
+    if !sids.is_empty() {
+        c.access.waiting += 1
+        c.link.search(.AccessNames { gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: .Or(move sids), attrs: list_attrs(), paged: true })
+    }
+    if !rights.is_empty() {
+        c.access.waiting += 1
+        c.link.search(.AccessNames { gen }, Search {
+            base: "CN=Extended-Rights,${c.config_dn}", scope: ONE, filter: .Or(move rights), attrs: ["displayName", "rightsGuid", "validAccesses", "objectClass"], paged: true,
+        })
+    }
+}
+
+pub fn Console.names_came(mut c: Console, d: Done) {
+    for e in d.entries {
+        if e.has("rightsGuid") {
+            let bits = e.int("validAccesses")
+            let name = e.text("displayName")
+            let means: Means = if bits & 0x30 != 0 { .PropertySet } else { .Right }
+            let label: str = if bits & 0x8 != 0 && std.text.lower(name).starts_with("validated write to ") { name[19..].clone() } else { name }
+            c.access.names.guids.insert(std.text.lower(e.text("rightsGuid")), GuidName { means, label: shown(label) })
+        } else if e.has("schemaIDGUID") {
+            let raw = e.values("schemaIDGUID")
+            let id = guid_text(raw[0])
+            let name = e.text("lDAPDisplayName")
+            let class = e.has_class("classSchema")
+            if !c.access.names.guids.contains(std.text.lower(id)) {
+                c.access.names.guids.insert(std.text.lower(id), GuidName { means: if class { .Class } else { .Attribute }, label: shown(name) })
+            }
+            if class && std.text.lower(name) == std.text.lower(c.access.holders[0].class) {
+                c.access.holders[0].class = id.clone()
+                c.access.defaults = c.default_entries(e.text("defaultSecurityDescriptor"), id)
+            }
+        } else if e.has("objectSid") {
+            let r = row_of(e)
+            c.access.names.sids.insert(r.sid.clone(), r)
+        }
+    }
+    if !d.complete { return }
+    c.access.waiting -= 1
+    if c.access.waiting > 0 { return }
+    let h = c.access.holders[0]
+    c.access.owner = if h.descriptor.owner is .Some(o) { c.access.names.who(o) } else { "Nobody" }
+    c.access.cut_off = h.descriptor.control & sec.DACL_PROTECTED != 0
+    c.access.grants = describe(c.open.kind, c.access.holders, c.access.names, c.access.defaults)
+    c.access.loaded = true
+}
+
+/// The entries that the schema gives every new object of a class.
+priv fn Console.default_entries(c: Console, sddl: str, class: str) -> Vec<sec.Ace> {
+    let top = c.access.holders[c.access.holders.len() - 1]
+    let .Some(domain) = top.sid else { return [] }
+    let base = (try sec.Descriptor.parse(sddl, sec.Realm { domain: domain.clone(), root: domain.clone() })).ok()
+    let .Some(b) = base else { return [] }
+    let h = c.access.holders[0].descriptor
+    let made = sec.with_inheritance(b, .None, guid(class), h.owner ?? sec.system(), h.group ?? sec.system())
+    made.dacl ?? []
+}
+
+priv fn Console.my_token(c: Console) -> sec.Token { sec.Token { sids: c.my_sids.clone() } }
+
+/// A change to the open object's permissions, which only counts if they are still what was read.
+priv fn Console.access_step(c: Console, what: str, next: sec.Descriptor) -> Step {
+    let controls: Vec<ldap.Control> = [sd_control(4)]
+    let h = c.access.holders[0]
+    if c.asserts && !h.usn.is_empty() {
+        let still: dir.Filter = .Equal { attr: "uSNChanged", value: dir.text_bytes(h.usn) }
+        controls.push(ldap.Control { oid: ASSERTION, critical: true, value: ldap.encode_filter_value(still) })
+    }
+    let mods: Vec<dir.Mod> = [dir.Mod { kind: .Replace, attr: "nTSecurityDescriptor", values: [next.to_bytes()] }]
+    Step { what: what.clone(), op: .Modify { dn: h.dn.clone(), mods }, controls }
+}
+
+/// Said before a change after which this account could not undo it.
+priv fn Console.locks_out(c: Console, next: sec.Descriptor) -> bool {
+    if c.my_sids.is_empty() { return false }
+    let h = c.access.holders[0]
+    let me = c.my_token()
+    sec.allowed(h.descriptor, me, h.sid, sec.WRITE_DACL, []) && !sec.allowed(outcome_of(next, c.access.holders), me, h.sid, sec.WRITE_DACL, [])
+}
+
+pub const LOCKS_OUT: str = "YOU LOSE THE RIGHT to change permissions here, so you could not undo this."
+
+pub fn Console.may_change_access(c: Console) -> bool {
+    if !c.access.loaded || !c.access.problem.is_empty() || c.access.holders.is_empty() { return false }
+    let h = c.access.holders[0]
+    // Without a list of who we are, the server is left to say no.
+    c.my_sids.is_empty() || sec.allowed(h.descriptor, c.my_token(), h.sid, sec.WRITE_DACL, [])
+}
+
+priv fn Console.access_ready(c: Console) -> bool {
+    c.has_open && c.open.loaded && c.access.loaded && same_dn(c.access.dn, c.open.dn) && c.access.problem.is_empty()
+}
+
+pub fn Console.hand_over(mut c: Console) {
+    if !c.access_ready() { return }
+    let s = Sheet.new(.Delegate, "Give access to ${shown(c.open.entry.name())}")
+    s.targets = [row_of(c.open.entry)]
+    c.show_sheet(move s)
+    c.run_picker()
+}
+
+pub fn Console.tick_job(mut c: Console, at: u64) {
+    if !c.has_sheet || at >= jobs_for(c.open.kind).len() { return }
+    c.sheet.problem = ""
+    if c.sheet.jobs.contains(at) { c.sheet.jobs.retain({ j => j != at }) } else { c.sheet.jobs.push(at) }
+}
+
+/// The step that gives the chosen people the ticked jobs, or why there is none.
+pub fn Console.hand_over_step(c: Console) -> Result<Step, str> {
+    if !c.access_ready() { return .Err("The permissions are being read. Try again in a moment.") }
+    let jobs = jobs_for(c.open.kind)
+    let plus: Vec<sec.Ace> = []
+    for who in c.sheet.chosen {
+        let sid = sec.Sid.parse(who.sid) catch { _ => return .Err("${shown(who.name)} cannot be given access.") }
+        for at in c.sheet.jobs {
+            for e in jobs[at].entries {
+                let one = e.clone()
+                one.sid = sid.clone()
+                plus.push(one)
+            }
+        }
+    }
+    let h = c.access.holders[0]
+    let next = changed_list(h, [], plus)
+    let before = changed_list(h, [], [])
+    let had: u64 = if before.dacl is .Some(l) { l.len() } else { 0 }
+    let has: u64 = if next.dacl is .Some(l) { l.len() } else { 0 }
+    if had == has { return .Err("They have that already, set right here.") }
+    .Ok(c.access_step("give access to ${shown(c.open.entry.name())}", next))
+}
+
+/// Ask before taking away what grant `at` gives.
+pub fn Console.take_back(mut c: Console, at: u64) {
+    if !c.access_ready() || at >= c.access.grants.len() { return }
+    let g = c.access.grants[at]
+    if g.inherited { return }
+    let name = shown(c.open.entry.name())
+    let next = changed_list(c.access.holders[0], g.entries, [])
+    let lines: Vec<str> = []
+    for w in g.what { lines.push(w.clone()) }
+    lines.push("On: ${std.text.lower(g.applies)}.")
+    lines.push(if g.allow { "They may still have it in another way, through a group or a folder above. Check access shows what is left." } else { "This entry forbids something. Without it, other entries may allow it." })
+    if c.locks_out(next) { lines.push(LOCKS_OUT.clone()) }
+    let title: str = if g.allow { "Take this away from ${g.who}?" } else { "Stop forbidding this to ${g.who}?" }
+    let step = c.access_step("change the permissions of $name", next)
+    c.question(Confirm { title, lines, verb: if g.allow { "Take away" } else { "Stop forbidding" }, steps: [move step], done_text: "Changed who has access to $name" })
+}
+
+/// Cut the object off from the folders above, or join it to them again.
+pub fn Console.switch_inheritance(mut c: Console) {
+    if !c.access_ready() { return }
+    let h = c.access.holders[0]
+    let name = shown(c.open.entry.name())
+    let next = if c.access.cut_off {
+        let one = changed_list(h, [], [])
+        one.control = one.control & ~sec.DACL_PROTECTED
+        one
+    } else { cut_off_list(h) }
+    let lines: Vec<str> = if c.access.cut_off {
+        ["It will take on the permissions of ${path_of(parent_dn(h.dn))} again.", "What is set here stays as well."]
+    } else {
+        ["Later changes to the folders above will no longer reach it, or anything inside it.", "What it has from them now is kept, as its own."]
+    }
+    if c.locks_out(next) { lines.push(LOCKS_OUT.clone()) }
+    let title: str = if c.access.cut_off { "Let $name inherit again?" } else { "Stop $name from inheriting?" }
+    let step = c.access_step("change the permissions of $name", next)
+    c.question(Confirm { title, lines, verb: if c.access.cut_off { "Inherit again" } else { "Stop inheriting" }, steps: [move step], done_text: "Changed what $name inherits" })
+}
+
+pub fn Console.check_access(mut c: Console) {
+    if !c.access_ready() { return }
+    let s = Sheet.new(.CheckAccess, "Who can do what to ${shown(c.open.entry.name())}")
+    s.targets = [row_of(c.open.entry)]
+    c.show_sheet(move s)
+    c.run_picker()
+}
+
+/// Find out who the chosen account counts as: itself, its groups, and what everyone is in.
+pub fn Console.ask_token(mut c: Console) {
+    if !c.has_sheet || c.sheet.chosen.is_empty() { return }
+    c.gen += 1
+    c.token_gen = c.gen
+    c.sheet.answers.clear()
+    c.sheet.sids = [sec.everyone(), sec.authenticated_users(), sec.this_organization()]
+    c.sheet.waiting = 2
+    let gen = c.token_gen
+    c.link.search(.Token { gen }, Search { base: c.sheet.chosen[0].dn.clone(), scope: BASE, filter: everything(), attrs: ["objectSid", "sIDHistory", "tokenGroups"] })
+    // Groups that hold everyone, or everyone who has signed in.
+    let crowd: Vec<dir.Filter> = []
+    for s in ["S-1-1-0", "S-1-5-11", "S-1-5-15"] {
+        crowd.push(.Extended { rule: dir.RULE_IN_CHAIN, attr: "member", value: dir.text_bytes("CN=$s,CN=ForeignSecurityPrincipals,${c.domain_dn}"), dn_attrs: false })
+    }
+    c.link.search(.Token { gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: .Or(move crowd), attrs: ["objectSid"], paged: true })
+}
+
+pub fn Console.token_came(mut c: Console, d: Done) {
+    if !c.has_sheet || c.sheet.kind != .CheckAccess { return }
+    if d.complete && d.code != 0 {
+        c.sheet.problem = refusal("find out which groups they are in", d.code, d.text)
+        c.sheet.waiting = 0
+        c.token_gen = 0
+        return
+    }
+    for e in d.entries {
+        for attr in ["objectSid", "sIDHistory", "tokenGroups"] {
+            for s in read_sids(e, attr) { if !c.sheet.sids.contains(s) { c.sheet.sids.push(s.clone()) } }
+        }
+    }
+    if !d.complete { return }
+    c.sheet.waiting -= 1
+    if c.sheet.waiting > 0 || !c.access_ready() { return }
+    c.sheet.answers = answers(c.open.kind, c.access.holders, sec.Token { sids: c.sheet.sids.clone() }, c.access.names)
+}

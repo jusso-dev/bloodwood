@@ -208,6 +208,14 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
     }
     opts.how.is_private = s.is_private()
     opts.how.legacy = c.config.legacy
+    if opts.only_if.is_some() {
+        // Refused, and never quietly ignored: the client counts on it.
+        let fits = match q.op { .Modify { dn, .. } => !dn.is_empty(), .Delete { .. } | .ModifyDn { .. } => true, _ => false }
+        if !fits {
+            out.push_bytes(ldap.encode_result(id, tag, result(dir.UNAVAILABLE_CRITICAL, 0x57, "An assertion goes with a change to an object, a rename or a deletion"), []))
+            return true
+        }
+    }
     match q.op {
         .Search { base, scope, size_limit, types_only, filter, attrs, .. } => {
             s.search(mut c, id, base, scope, size_limit, types_only, filter, attrs, opts, mut out)
@@ -247,6 +255,13 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
         }
         return true
     }
+    if opts.only_if is .Some(f) {
+        // Nothing else can happen between this look and the change: requests are handled one at a time.
+        if (try s.still_true(mut c, q.op, f)) is .Err(why) {
+            out.push_bytes(ldap.encode_result(id, tag, ldap.Outcome.from_fault(why), []))
+            return true
+        }
+    }
     let o = ldap.Outcome {}
     let before = c.dit.usn
     if (try c.transact(s.viewer, s.who, [q.op.clone()], opts.how)) is .Err(f) {
@@ -256,6 +271,19 @@ priv fn Session.handle(mut s: Session, mut c: Core, q: ldap.Request, mut out: Ve
     let extra: Vec<ldap.Control> = if opts.stats { [c.update_stats(before)] } else { [] }
     out.push_bytes(ldap.encode_result(id, tag, o, extra))
     true
+}
+
+/// Whether the object to be changed matches the filter, as far as this caller may read it.
+priv fn Session.still_true(mut s: Session, mut c: Core, op: ldap.Op, f: dir.Filter) fails { dir.Fault } {
+    let dn: str = match op {
+        .Modify { dn, .. } => dn.clone()
+        .Delete { dn } => dn.clone()
+        .ModifyDn { dn, .. } => dn.clone()
+        _ => return
+    }
+    let view = dir.View { show_deleted: true, show_recycled: true }
+    let r = c.dit.search(mut s.viewer, dir.Query { base: dn, scope: .Base, filter: f.clone(), attrs: ["1.1"], view })?
+    if r.entries.is_empty() { fail dir.fault(dir.ASSERTION_FAILED, 0x57, "The object is not as the request assumed. Nothing was changed") }
 }
 
 /// The change numbers that an update used, for LDAP_SERVER_UPDATE_STATS_OID.
@@ -368,6 +396,8 @@ priv struct Options {
     soft_limit: u64 = 0
     /// Fewest and most entries a search should find.
     expected: Option<(i64, i64)> = .None
+    /// What the object must still match for the change to be made.
+    only_if: Option<dir.Filter> = .None
     /// Tell the client which change numbers its update used.
     stats: bool = false
     sync: Option<dir.SyncAsk> = .None
@@ -375,18 +405,21 @@ priv struct Options {
     notify: bool = false
 }
 
-priv const CONTROLS: [str; 30] = [
+priv const CONTROLS: [str; 31] = [
     "1.2.840.113556.1.4.319", "1.2.840.113556.1.4.801", "1.2.840.113556.1.4.473", "1.2.840.113556.1.4.417",
     "1.2.840.113556.1.4.2064", "1.2.840.113556.1.4.2065", "1.2.840.113556.1.4.805", "1.2.840.113556.1.4.1339",
     "1.2.840.113556.1.4.1340", "1.2.840.113556.1.4.529", "1.2.840.113556.1.4.1413", "1.2.840.113556.1.4.619",
     "1.2.840.113556.1.4.1338", "1.2.840.113556.1.4.802", C_VLV, C_VLV_RESULT, C_ASQ, C_STATS,
     "1.2.840.113556.1.4.1948", "1.2.840.113556.1.4.2066", "1.2.840.113556.1.4.2206", "1.2.840.113556.1.4.2211", "1.2.840.113556.1.4.2239",
     "1.2.840.113556.1.4.2255", "1.2.840.113556.1.4.2256", "1.2.840.113556.1.4.2330", "1.2.840.113556.1.4.2354",
-    C_SYNC, C_SYNC_EX, "1.2.840.113556.1.4.528",
+    C_SYNC, C_SYNC_EX, "1.2.840.113556.1.4.528", C_ASSERT,
 ]
 
 priv const C_SYNC: str = "1.2.840.113556.1.4.841"
 priv const C_SYNC_EX: str = "1.2.840.113556.1.4.2090"
+
+/// Change the object only if a filter still matches it (RFC 4528).
+priv const C_ASSERT: str = "1.3.6.1.1.12"
 
 priv const C_VLV: str = "2.16.840.1.113730.3.4.9"
 priv const C_VLV_RESULT: str = "2.16.840.1.113730.3.4.10"
@@ -446,6 +479,7 @@ priv fn read_controls(list: Vec<ldap.Control>) -> Options fails { dir.Fault } {
             _ if c.oid == C_VLV => o.window = .Some(ldap.decode_vlv(c.value) catch { _ => fail bad_control() })
             _ if c.oid == C_ASQ => o.through = .Some(ldap.decode_string(c.value) catch { _ => fail bad_control() })
             _ if c.oid == C_STATS => o.stats = true
+            _ if c.oid == C_ASSERT => o.only_if = .Some(ldap.decode_filter_value(c.value) catch { _ => fail bad_control() })
             _ if c.oid == C_SYNC || c.oid == C_SYNC_EX => {
                 if o.sync.is_some() { fail dir.fault(dir.UNWILLING, 0x57, "Use one of the DirSync controls") }
                 let ask = ldap.decode_sync(c.value) catch { _ => fail bad_control() }

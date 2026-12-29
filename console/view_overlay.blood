@@ -28,7 +28,7 @@ priv fn question(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         let title = fit(mut v, q.title, WIDTH - 44.0, 16.0)
         strong(mut v, "title", title, l.text, 16.0)
         for i in 0u64..q.lines.len() {
-            let loud = q.lines[i].starts_with("WHAT IS INSIDE")
+            let loud = q.lines[i].starts_with("WHAT IS INSIDE") || q.lines[i] == admin.LOCKS_OUT
             paragraph(mut v, i, q.lines[i], if loud { l.bad } else { l.muted }, 12.5)
         }
         if q.counting { say(mut v, "counting", "Counting what is inside…", l.warn, 12.5) }
