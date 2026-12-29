@@ -9,6 +9,7 @@ Package {
         Dep { name: "dc", caps: [] }
         Dep { name: "dir", caps: [] }
         Dep { name: "dns", caps: [] }
+        Dep { name: "http", caps: [] }
         Dep { name: "krb", caps: [] }
         Dep { name: "ldap", caps: [] }
         Dep { name: "pki", caps: [] }

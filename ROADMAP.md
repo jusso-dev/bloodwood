@@ -13,17 +13,17 @@ used it successfully.
 | Area | Items | Client-tested | Working | Partial | Not started | Left out |
 |---|---:|---:|---:|---:|---:|---:|
 | [administration](docs/roadmap/administration.md) | 728 | 11 | 0 | 0 | 708 | 9 |
-| [authentication](docs/roadmap/authentication.md) | 679 | 135 | 24 | 70 | 318 | 132 |
+| [authentication](docs/roadmap/authentication.md) | 679 | 138 | 24 | 71 | 314 | 132 |
 | [authorization-policy](docs/roadmap/authorization-policy.md) | 709 | 27 | 81 | 109 | 470 | 22 |
 | [companion-roles](docs/roadmap/companion-roles.md) | 1073 | 1 | 0 | 0 | 1050 | 22 |
 | [directory](docs/roadmap/directory.md) | 321 | 68 | 50 | 53 | 139 | 11 |
 | [dns-locator](docs/roadmap/dns-locator.md) | 653 | 40 | 22 | 34 | 536 | 21 |
 | [domain-services-rpc](docs/roadmap/domain-services-rpc.md) | 540 | 172 | 4 | 42 | 297 | 25 |
 | [ldap](docs/roadmap/ldap.md) | 327 | 131 | 32 | 49 | 106 | 9 |
-| [modern](docs/roadmap/modern.md) | 37 | 5 | 2 | 0 | 30 | 0 |
+| [modern](docs/roadmap/modern.md) | 37 | 6 | 2 | 0 | 29 | 0 |
 | [releases](docs/roadmap/releases.md) | 197 | 9 | 2 | 3 | 164 | 19 |
 | [schema](docs/roadmap/schema.md) | 268 | 3 | 46 | 154 | 59 | 6 |
 | [settings](docs/roadmap/settings.md) | 213 | 8 | 2 | 39 | 147 | 17 |
 | [topology](docs/roadmap/topology.md) | 634 | 10 | 22 | 41 | 539 | 22 |
-| **Total** | **6379** | **620** | **287** | **594** | **4563** | **315** |
+| **Total** | **6379** | **624** | **287** | **595** | **4558** | **315** |
 <!-- summary:end -->

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every client suite, each against its own lab, JOBS of them (3) at a time.
-#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc cards spake
+#   tests/interop/all.sh [SUITE...]     SUITE: host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc cards spake proxy
 # DOCKER names the docker command, such as "docker --context colima".
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.." || exit 1
 docker=${DOCKER:-docker}
 root=${LAB_ROOT:-$(mktemp -d)}
 mkdir -p "$root"
-suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc cards spake}
+suites=${*:-host smb rpc join kerberos winbind channel policy web trust roles ldap changes armor tickets directory pdc cards spake proxy}
 run() { # suite, offset
     local lab=$root/lab-$1 settings=
     local script=$1 extra=
@@ -16,6 +16,7 @@ run() { # suite, offset
         winbind | policy) settings=allow_netlogon=true ;;
         # The same client, with its secure channel resting on Kerberos and the older one switched off.
         armor) settings=kerberos_armoring=required ;;
+        proxy) settings=kdc_proxy=true ;;
         # adcli and SSSD get by without encrypted timestamps too.
         spake | join) settings=encrypted_timestamps=false ;;
         channel) settings=netlogon_kerberos=true script=winbind extra="-e KERBEROS_CHANNEL=1" ;;
@@ -39,7 +40,7 @@ run() { # suite, offset
         tests/interop/lab.sh stop "$lab"
         return $r
     fi
-    if [ "$1" = cards ] || [ "$1" = spake ]; then
+    if [ "$1" = cards ] || [ "$1" = spake ] || [ "$1" = proxy ]; then
         "tests/interop/$1.sh" "$lab" "$2"; local r=$?
         tests/interop/lab.sh stop "$lab"
         return $r

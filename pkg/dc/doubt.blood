@@ -167,6 +167,14 @@ pub fn Session.bind_doubt(mut s: Session, c: Core) -> Option<Vec<u8>> {
     .Some(out)
 }
 
+/// It said so only after the client had its answer. That still helps the next one, unless the newer password
+/// has arrived in the meantime. Returns whether this server is behind.
+pub fn Core.heard_late(mut c: Core, d: Doubt, question: Vec<u8>) -> bool {
+    if c.question(d.kind, d.account) != question { return false }
+    c.await_password(d.account)
+    true
+}
+
 /// The PDC emulator's side. The answer is a ticket for a Kerberos request, one byte for a password,
 /// and nothing at all for a no.
 pub fn Core.second_opinion(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs { Store, std.sys.Random } fails { dir.Fault } {

@@ -2,7 +2,7 @@
 namespace bloodwood
 
 @derive(Copy, Eq)
-pub enum Kind { Ldap, Ldaps, Catalog, Catalogs, Local, Kerberos, Kpasswd, Dns, Smb, Rpc, Web, Partner }
+pub enum Kind { Ldap, Ldaps, Catalog, Catalogs, Local, Kerberos, Kpasswd, Dns, Smb, Rpc, Web, Partner, Proxy }
 
 /// A connection's transport. Exactly one of the three is set.
 pub struct Wire {
@@ -20,11 +20,14 @@ pub struct Conn {
     web: Option<dc.WebSession> = .None
     /// Bytes of a length-prefixed message that is not complete yet.
     rx: Vec<u8> = []
+    /// How many bytes an HTTP request will have at least.
+    needs: u64 = 0
     tx: std.bytes.Bytes
     sent: u64 = 0
     /// Close once everything is sent.
     closing: bool = false
     last_ns: u64
+    opened_ns: u64 = 0
     /// What arrived and how much of it has been handled. `more` means that TLS holds further data that
     /// no event will announce, and `ended` that the other side has finished sending.
     inbox: std.bytes.Bytes
@@ -111,6 +114,7 @@ pub struct Loop {
     max_asks: u64
     /// Seconds on a clock that nobody can set, and when upkeep is next due by it.
     pub tick: i64 = 0
+    swept: i64 = 0
     protect_at: i64 = 0
     collect_at: i64 = 0
     pulls: Vec<Pull>
@@ -183,6 +187,7 @@ pub fn datagram_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fail
 priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_path: str) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll } fails { Failure } {
     let tcp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Ldaps, s.ldaps_port), (.Catalog, s.gc_port), (.Catalogs, s.gcs_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port), (.Smb, s.smb_port), (.Rpc, s.mapper_port), (.Rpc, s.rpc_port)]
     if s.web_services { tcp.push((.Web, s.web_port)) }
+    if s.kdc_proxy { tcp.push((.Proxy, s.https_port)) }
     for t in tcp { l.listeners.push(Listener { kind: t.0, fd: listen_on(s.listen, t.1)? }) }
     let udp: Vec<(Kind, u16)> = [(.Ldap, s.ldap_port), (.Kerberos, s.kerberos_port), (.Kpasswd, s.kpasswd_port), (.Dns, s.dns_port)]
     for t in udp { l.datagrams.push(Datagram { kind: t.0, fd: datagram_on(s.listen, t.1)? }) }
@@ -279,6 +284,10 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
             l.put_conn(mut poller, a.0, move c)
             l.drive(mut poller, server, a.0)
         }
+        if l.tick != l.swept {
+            l.swept = l.tick
+            l.end_slow_proxies(mut poller)
+        }
         if l.tick >= next_chore {
             l.sweep(mut poller)
             // The shortage may be over by now. If not, the limit comes down again.
@@ -367,6 +376,7 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
                 return
             }
         }
+        if kind is .Proxy { l.limit_proxies(mut poller) }
         if l.open_conns() >= l.max_conns && !l.make_room(mut poller) {
             std.sys.Net.close_quiet(move fd)
             continue
@@ -387,7 +397,7 @@ priv fn Loop.accept(mut l: Loop, mut poller: std.sys.Poller, index: u64) needs {
         let smb: Option<dc.SmbSession> = if kind is .Smb { .Some(dc.SmbSession.new()) } else { .None }
         let rpc: Option<dc.RpcSession> = if kind is .Rpc { .Some(dc.RpcSession.over_tcp(l.core)) } else { .None }
         let web: Option<dc.WebSession> = if kind is .Web { .Some(dc.WebSession.new(l.core)) } else { .None }
-        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, web, tx: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now() })
+        l.put_conn(mut poller, slot, Conn { kind, wire: Wire { fd: .Some(fd) }, session, smb, rpc, web, tx: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), last_ns: std.sys.Clock.now(), opened_ns: std.sys.Clock.now() })
     }
 }
 
@@ -424,7 +434,7 @@ pub fn Loop.drive(mut l: Loop, mut poller: std.sys.Poller, server: tls.TlsServer
     let alive = true
     if c.kind is .Partner && c.step is .Connecting { alive = l.partner_connected(mut c) }
     // LDAPS starts its handshake with the first bytes that arrive.
-    if c.kind is .Ldaps | .Catalogs && c.wire.stream.is_none() && c.wire.shake.is_none() { alive = start_tls(mut c.wire, server) }
+    if c.kind is .Ldaps | .Catalogs | .Proxy && c.wire.stream.is_none() && c.wire.shake.is_none() { alive = start_tls(mut c.wire, server) }
     if alive && c.wire.shake.is_some() {
         alive = c.shake()
         if alive && c.wire.stream.is_some() && c.kind is .Partner { l.partner_sign_in(mut c) }
@@ -772,6 +782,7 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
     }
     c.rx.push_bytes(data)
     if c.kind is .Partner { return l.partner_reply(mut c) }
+    if c.kind is .Proxy { return l.proxy_piece(mut c) }
     // Kerberos puts a 4-byte length in front of each message on TCP, and DNS a 2-byte one.
     let head: u64 = if c.kind is .Dns { 2 } else { 4 }
     while c.rx.len() >= head {
@@ -808,7 +819,7 @@ priv fn Loop.process_piece(mut l: Loop, mut c: Conn, data: [u8]) needs { dc.Stor
     }
 }
 
-priv fn Loop.answer(mut l: Loop, kind: Kind, q: [u8], max: u64) -> Vec<u8> needs { dc.Store, dc.Files, std.sys.Random } {
+pub fn Loop.answer(mut l: Loop, kind: Kind, q: [u8], max: u64) -> Vec<u8> needs { dc.Store, dc.Files, std.sys.Random } {
     match kind {
         .Kerberos => {
             let secret = l.secret.clone()

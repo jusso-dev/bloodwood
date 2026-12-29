@@ -1,0 +1,35 @@
+/// Kerberos inside HTTPS (MS-KKDCP section 2.2.2).
+namespace krb
+
+pub struct ProxyMessage {
+    /// A Kerberos message, or one that changes a password, without the length in front of it.
+    pub message: Vec<u8>
+    /// The realm that it is for.
+    pub realm: str
+}
+
+pub fn decode_proxy(d: [u8]) -> ProxyMessage fails { Bad } { proxy_message(d) catch { asn1.Bad { at } => fail Bad { at } } }
+
+priv fn proxy_message(d: [u8]) -> ProxyMessage fails { asn1.Bad } {
+    let r = asn1.Reader.new(d)
+    let s = r.open(asn1.SEQ)?
+    if !r.done() { fail asn1.Bad { at: 0 } }
+    let m = get_octets(mut s, 0)?
+    let realm = get_text(mut s, 1)?
+    if m.len() < 5 { fail asn1.Bad { at: 0 } }
+    let n: u64 = 0
+    for i in 0u64..4 { n = (n << 8) | m[i].to_u64() }
+    if n != m.len() - 4 { fail asn1.Bad { at: 0 } }
+    ProxyMessage { message: m.slice(4, m.len()), realm }
+}
+
+pub fn encode_proxy(message: [u8]) -> Vec<u8> {
+    let m: Vec<u8> = []
+    m.push_u32_be(message.len().to_u32())
+    m.push_bytes(message)
+    let w = asn1.Writer.new()
+    let s = w.open(asn1.SEQ)
+    w.ctx_octets(0, m)
+    w.close(s)
+    w.finish()
+}

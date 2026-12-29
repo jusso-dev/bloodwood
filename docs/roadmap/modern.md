@@ -15,7 +15,7 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 | NEW-006 | Passkey sign-in | Signs a user in with a passkey in the browser. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | not started |  |
 | NEW-007 | Passkey policy | Chooses which authenticators are accepted, by attestation and user verification. | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) | not started |  |
 | NEW-008 | Security keys for Kerberos | Turns a sign-in with a security key into a ticket. | [CTAP 2.2](https://fidoalliance.org/specs/fido-v2.2-ps-20250714/fido-client-to-authenticator-protocol-v2.2-ps-20250714.html) | not started | Needs a client part |
-| NEW-009 | Kerberos over HTTPS | Relays Kerberos for clients outside the network. | [MS-KKDCP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-kkdcp/5bcebb8d-b747-4ee5-9453-428aec1c5c38) | not started | See AUT-438 to AUT-441 |
+| NEW-009 | Kerberos over HTTPS | Relays Kerberos for clients outside the network. | [MS-KKDCP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-kkdcp/5bcebb8d-b747-4ee5-9453-428aec1c5c38) | client-tested | MIT kinit, kvno and kpasswd. `kdc_proxy = true` |
 
 ## Web applications
 

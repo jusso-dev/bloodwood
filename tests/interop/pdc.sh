@@ -30,7 +30,7 @@ add_server() {
     if [ -e "$2" ]; then [ -f "$2/.interop-lab" ] || { echo "$2 exists and is not a test lab" >&2; exit 1; }; rm -rf "$2"; fi
     echo Red-Gum-Sap-2027 | $bw join --server dc1.corp.example.test --address "127.0.0.1:$((10636 + OA))" --ca "$A/tls/ca.pem" --host "$1" --port-offset "$3" --home "$2" > /dev/null || exit 1
     touch "$2/.interop-lab"
-    sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 600/" "$2/bloodwood.conf"
+    sed -i.bak "s/^replicate_seconds.*/replicate_seconds = 600/; s/^kdc_proxy.*/kdc_proxy = true/" "$2/bloodwood.conf"
     serve "$2"
 }
 add_server dc2 "$B" "$OB"
@@ -72,6 +72,7 @@ check "over UDP" t 'fresh 2 sign udp'
 check "and with a simple bind" t 'fresh 3 bind'
 check "after that the second server fetches the password for itself" t 'n=$(opinions); password Red-Fern-Leaf-91; soon "sign tcp Red-Fern-Leaf-91" && sleep 1.5 && m=$(opinions) && sign tcp Red-Fern-Leaf-91 && [ "$(opinions)" = "$m" ]'
 check "a wrong password stays wrong, and counts once on each of them" t 'a=$(count $A) b=$(count $B); ! sign tcp wrong-one && [ $(count $A) = $((a + 1)) ] && [ $(count $B) = $((b + 1)) ] && ! bind wrong-one && [ $(count $A) = $((a + 2)) ] && [ $(count $B) = $((b + 2)) ]'
+check "over HTTPS it waits for the same answer, and counts the same" t 'a=$(count $A) b=$(count $B); python3 -I tests/interop/guess_check.py https $((10443 + OB)) pip "$B/tls/ca.pem" dc2.corp.example.test && echo "$a to $(count $A), $b to $(count $B)" && [ $(count $A) = $((a + 1)) ] && [ $(count $B) = $((b + 1)) ]'
 check "requests behind a doubtful bind wait for it" t 'python3 -I tests/interop/pipeline_check.py $((10636 + OB)) pip@corp.example.test wrong-one Red-Fern-Leaf-91'
 check "two Kerberos requests on one connection both get an answer" t 'python3 -I tests/interop/guess_check.py pair $((10088 + OB)) pip'
 locked() { $bw user show pip --home "$1" | grep -Eq '^ *locked +yes'; }
@@ -117,7 +118,8 @@ check "an old password never works again, however far behind the PDC emulator is
 check "after an unlock elsewhere the count starts again" t 'for i in 1 2 3 4 5; do sign tcp wrong-$i; done; soon "locked $B" && $bw user unlock pip --home $A > /dev/null && soon "! locked $B" && ! sign tcp wrong-6 && ! locked $B && sign tcp Red-Fern-Leaf-91'
 check "somebody who no longer has to change the password gets in" t 'for n in 1 2 3 4 5 6; do b=$(opinions); $bw user set pip pwdLastSet=0 --home $A > /dev/null; soon "! sign tcp Red-Fern-Leaf-91 < /dev/null" || exit 1; sleep 1.2; echo Tall-Tree-Fern-$n | $bw user password quin --home $A > /dev/null; $bw user set pip pwdLastSet=-1 --home $A > /dev/null; bind Red-Fern-Leaf-91 || exit 1; [ $(opinions) -gt $b ] && exit 0; sleep 1; done; exit 1'
 add_server dc3 "$B-c" $((OB + 250))
-check "the question goes to a new holder of the role, and no longer to the old one" t 'C=$B-c; soon "sign tcp Red-Fern-Leaf-91" && ! bind wrong-one && $bw roles take pdc --home $C && echo Blue-Moss-Leaf-20 | $bw user password quin --home $C > /dev/null && soon "$bw roles --home $B | grep -i pdc | grep -q CN=DC3," && soon "$bw user show pip --home $C" && a=$(count $A) c=$(count $C) && sleep 1.5 && ! bind wrong-two && echo "first $a to $(count $A), third $c to $(count $C)" && [ $(count $A) = $a ] && [ $(count $C) = $((c + 1)) ] && $bw roles take pdc --home $A && echo Blue-Moss-Leaf-21 | $bw user password quin --home $A > /dev/null && soon "$bw roles --home $B | grep -i pdc | grep -q CN=DC1," && unlock'
+# The role moves only once the third server has a copy of all policy files.
+check "the question goes to a new holder of the role, and no longer to the old one" t 'C=$B-c; soon "sign tcp Red-Fern-Leaf-91" && ! bind wrong-one && soon "$bw roles take pdc --home $C" && echo Blue-Moss-Leaf-20 | $bw user password quin --home $C > /dev/null && soon "$bw roles --home $B | grep -i pdc | grep -q CN=DC3," && soon "$bw user show pip --home $C" && a=$(count $A) c=$(count $C) && sleep 1.5 && ! bind wrong-two && echo "first $a to $(count $A), third $c to $(count $C)" && [ $(count $A) = $a ] && [ $(count $C) = $((c + 1)) ] && $bw roles take pdc --home $A && echo Blue-Moss-Leaf-21 | $bw user password quin --home $A > /dev/null && soon "$bw roles --home $B | grep -i pdc | grep -q CN=DC1," && unlock'
 signal_lab "$B-c"; rm -f "$B-c.pid"
 # Stopped, it takes connections and says nothing.
 # How often the second server waited for nothing. Times say little on a busy machine.

@@ -1,0 +1,52 @@
+/// What must be read, and what must not be guessed at.
+namespace http
+
+priv fn status(text: str) -> u32 {
+    match read(std.bytes.of_str(text), 100) {
+        .More { .. } => 0
+        .Bad { status } => status
+        .Got { .. } => 200
+    }
+}
+
+test "a request arrives in pieces and is read when it is whole" {
+    let all = "POST /KdcProxy?a=b HTTP/1.1\r\nHost: dc1\r\nContent-Length: 5\r\nX-Thing:  two words \r\n\r\nhello"
+    for n in 0..all.len() { assert status(all[..n].clone()) == 0 }
+    let r = read(std.bytes.of_str("${all}more"), 100)
+    if r is .Got { request } {
+        assert request.method == "POST" && request.path == "/KdcProxy" && request.query == "a=b" && request.body == b"hello".to_vec()
+        assert request.header("x-thing") == .Some("two words") && request.header("nothing").is_none()
+    } else { assert false }
+    assert status("GET / HTTP/1.0\r\n\r\n") == 200
+    if read(std.bytes.of_str(all[..all.len() - 3].clone()), 100) is .More { need } { assert need == all.len() } else { assert false }
+}
+
+test "requests that two readers could take differently are refused" {
+    let ok = "POST / HTTP/1.1\r\nHost: a\r\n"
+    let cases: Vec<(str, u32)> = [
+        ("${ok}Content-Length: 1\r\nContent-Length: 1\r\n\r\nx", 400), ("${ok}Content-Length: +1\r\n\r\nx", 400), ("${ok}Content-Length: 1,1\r\n\r\nx", 400),
+        ("${ok}Content-Length: 0x1\r\n\r\nx", 400), ("${ok}Content-Length: \r\n\r\nx", 400), ("${ok}Content-Length: 99999999999999999999999\r\n\r\n", 400),
+        ("${ok}Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 501), ("${ok}Transfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\nx", 501),
+        ("${ok}Content-Length : 1\r\n\r\nx", 400), ("${ok}Content-Length: 1\r\n folded\r\n\r\nx", 400), ("${ok}\r\n", 411), ("${ok}Content-Length: 101\r\n\r\n", 413),
+        ("${ok}Host: b\r\nContent-Length: 0\r\n\r\n", 400), ("GET / HTTP/1.1\r\n\r\n", 400), ("GET / HTTP/1.1\nHost: a\n\r\n\r\n", 400), ("GET / HTTP/1.1\r\nHost: a\rb\r\n\r\n", 400),
+        ("GET  / HTTP/1.1\r\nHost: a\r\n\r\n", 400), ("GET http://a/ HTTP/1.1\r\nHost: a\r\n\r\n", 400), ("G(T / HTTP/1.1\r\nHost: a\r\n\r\n", 400),
+        ("GET / HTTP/2.0\r\nHost: a\r\n\r\n", 505), ("GET /\r\n\r\n", 400), ("\r\n\r\n", 400), ("GET / HTTP/1.1\r\nHost\r\n\r\n", 400), ("GET / HTTP/1.1\r\nHost: \u{e9}\r\n\r\n", 400),
+    ]
+    for c in cases { assert status(c.0) == c.1 }
+    let long: str = "GET / HTTP/1.1\r\nHost: a\r\nX: "
+    while long.len() < MAX_HEAD { long.push("aaaaaaaaaaaaaaaa") }
+    assert status(long) == 431 && status("$long\r\n\r\n") == 431
+}
+
+test "random bytes never stop the reader" (seed: u64, d: [u8; 300]) {
+    let _ = read(d[..seed % 300], 100)
+    let lines: Vec<u8> = std.bytes.of_str("GET / HTTP/1.1\r\n")
+    lines.push_bytes(d)
+    lines.push_bytes(b"\r\n\r\n")
+    let _ = read(lines, 100)
+}
+
+test "a response says how long it is and that it is the last" {
+    let text = std.text.from_utf8_slice(respond(200, "text/plain", b"hi")) ?? ""
+    assert text.starts_with("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n") && text.contains("Connection: close\r\n") && text.ends_with("\r\n\r\nhi")
+}

@@ -2,6 +2,7 @@
   guess_check.py burst LDAPS_PORT NAME THRESHOLD   wrong binds on 40 connections at once
   guess_check.py pair KERBEROS_PORT ACCOUNT        two wrong Kerberos requests in one TCP message
   guess_check.py offer KERBEROS_PORT ACCOUNT       offer SPAKE over UDP and go away
+  guess_check.py https HTTPS_PORT ACCOUNT CA HOST  a wrong one over HTTPS, checked against HOST
   guess_check.py repeat KERBEROS_PORT ACCOUNT      the same one from two UDP ports and over TCP"""
 import os, socket, ssl, struct, sys, threading, time
 
@@ -32,6 +33,17 @@ def request(nonce, account, offer=False):
 
 
 port, who = int(sys.argv[2]), sys.argv[3].encode()
+if sys.argv[1] == "https":
+    m = request(14, who)
+    m = struct.pack(">I", len(m)) + m
+    body = tl(0x30, tl(0xA0, tl(4, m)) + tl(0xA1, tl(0x1B, b"CORP.EXAMPLE.TEST")))
+    with ssl.create_default_context(cafile=sys.argv[4]).wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=8), server_hostname=sys.argv[5]) as s:
+        s.sendall(f"POST /KdcProxy HTTP/1.1\r\nHost: {sys.argv[5]}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        got = b""
+        while part := s.recv(4096):
+            got += part
+    print(got[:40])
+    sys.exit(0 if got.startswith(b"HTTP/1.1 200 ") and b"\xa6\x03\x02\x01\x18" in got else 1)
 if sys.argv[1] == "offer":
     socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(request(13, who, True), ("127.0.0.1", port))
     sys.exit(0)

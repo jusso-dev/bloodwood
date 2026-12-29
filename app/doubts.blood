@@ -33,6 +33,8 @@ priv const ASK_FIRST_NS: u64 = 500_000_000
 /// Sign-ins that may wait at a time. The rest are answered from here.
 priv const MAX_CHECKS: u64 = 64
 priv const MAX_OFFERS: u64 = 16
+/// Clients that may wait for one answer, which are really one client that tries in several ways.
+priv const MAX_ASKERS: u64 = 16
 /// Seconds without questions after the PDC emulator could not be reached, or did not answer.
 priv const REST: i64 = 30
 
@@ -76,7 +78,7 @@ pub fn Loop.is_waiting_for(l: Loop, request: [u8]) -> bool { l.checks.any({ x =>
 pub fn Loop.join_check(mut l: Loop, request: [u8], asker: Asker) {
     for i in 0..l.checks.len() {
         if l.checks[i].request != request.to_vec() { continue }
-        if !l.checks[i].askers.any({ x => same_asker(x, asker) }) { l.checks[i].askers.push(asker.clone()) }
+        if l.checks[i].askers.len() < MAX_ASKERS && !l.checks[i].askers.any({ x => same_asker(x, asker) }) { l.checks[i].askers.push(asker.clone()) }
         return
     }
 }
@@ -129,10 +131,7 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
         l.checks.retain({ y => y.id != x.id })
         if x.answered {
             // Too late for that client, but not for the next.
-            if v.1 == [dc.NEWER].to_vec() {
-                l.core.await_password(x.doubt.account)
-                l.fetch_from_pdc()
-            }
+            if v.1 == [dc.NEWER].to_vec() && l.core.heard_late(x.doubt, x.value) { l.fetch_from_pdc() }
             continue
         }
         l.settle_check(mut poller, server, x, v.1)
@@ -211,8 +210,7 @@ priv fn Loop.settle_check(mut l: Loop, mut poller: std.sys.Poller, server: tls.T
                 if l.ages[slot] != age { continue }
                 let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { continue }
                 c.checking = false
-                c.tx.push_u32_be(a.len().to_u32())
-                c.tx.push_bytes(a)
+                c.reply(a)
                 l.put_conn(mut poller, slot, move c)
                 l.drive(mut poller, server, slot)
             }

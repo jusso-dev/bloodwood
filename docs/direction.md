@@ -46,14 +46,14 @@ Each goes when current clients stop needing it.
 [The modern list](roadmap/modern.md) has everything, with sources. The order is by how much each one
 protects or helps, and by whether real clients can test it:
 
-1. **Kerberos over HTTPS**, for people outside the network.
-2. **Passkeys**, for people and for the Kerberos tickets that follow.
-3. **OpenID Connect**, so that web applications can use the same accounts.
-4. **SCIM and events**, so that other systems hear about joiners, leavers and risky sign-ins at once.
-5. **Keys that quantum computers cannot break**, first for TLS.
+1. **Passkeys**, for people and for the Kerberos tickets that follow.
+2. **OpenID Connect**, so that web applications can use the same accounts.
+3. **SCIM and events**, so that other systems hear about joiners, leavers and risky sign-ins at once.
+4. **Keys that quantum computers cannot break**, first for TLS.
 
 Here already:
 
 - **Passwords that cannot be guessed from a recording.** SPAKE replaces the encrypted timestamp, so
   somebody who listens to a sign-in has nothing to try passwords against.
 - **[Certificates](certificates.md)** in their modern form only.
+- **Kerberos over HTTPS**, for people outside the network.

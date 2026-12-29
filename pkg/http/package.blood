@@ -1,0 +1,6 @@
+/// HTTP requests and responses (RFC 9112), as little of them as a server needs. No host access.
+Package {
+    name: "http"
+    version: "0.1.0"
+    caps: []
+}

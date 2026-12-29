@@ -1,0 +1,90 @@
+/// Kerberos over HTTPS (MS-KKDCP), for clients that cannot reach the KDC's own port. Microsoft's service
+/// passes messages on to any domain controller. This one answers for its own domain and passes on nothing.
+namespace bloodwood
+
+priv const PATH: str = "/kdcproxy"
+priv const KIND: str = "application/kerberos"
+/// Tickets with many groups make long requests, but not longer than this.
+priv const MAX_BODY: u64 = 131072
+
+/// Read a request, and answer it or put it with those that wait for the PDC emulator.
+pub fn Loop.proxy_piece(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random } {
+    if c.rx.len() < c.needs || c.closing || c.checking { return }
+    let r = match http.read(c.rx, MAX_BODY) {
+        .More { need } => {
+            c.needs = need
+            return
+        }
+        .Bad { status } => return c.refuse(status)
+        .Got { request } => request.clone()
+    }
+    c.rx = []
+    if dir.fold(r.path) != PATH { return c.refuse(404) }
+    if r.method != "POST" { return c.refuse(405) }
+    let m = krb.decode_proxy(r.body) catch { _ => return c.refuse(400) }
+    let realm = dir.fold(m.realm)
+    if realm != l.core.dit.dns_domain() && realm != dir.fold(l.core.dit.netbios_name()) { return c.refuse(404) }
+    // Requests for tickets start with an application tag. A password change starts with its length.
+    let first = m.message[0]
+    if first == 0x6a || first == 0x6c {
+        if l.is_waiting_for(m.message) {
+            c.repeats.push(m.message.clone())
+            c.checking = true
+            return
+        }
+        let a = l.answer(.Kerberos, m.message, 65535)
+        if std.mem.replace(mut l.core.doubt, .None) is .Some(d) {
+            c.doubts.push((l.core.doubt_request(d, m.message), m.message.clone(), d, a))
+            c.checking = true
+            return
+        }
+        c.reply(a)
+    } else { c.reply(l.answer(.Kpasswd, m.message, 65535)) }
+}
+
+priv fn Conn.refuse(mut c: Conn, status: u32) {
+    c.tx.push_bytes(http.respond(status, "", []))
+    c.closing = true
+}
+
+/// Send the answer to a Kerberos request in the form that this connection uses.
+pub fn Conn.reply(mut c: Conn, a: Vec<u8>) {
+    if !(c.kind is .Proxy) {
+        c.tx.push_u32_be(a.len().to_u32())
+        c.tx.push_bytes(a)
+        return
+    }
+    if a.is_empty() { return c.refuse(400) }
+    c.tx.push_bytes(http.respond(200, KIND, krb.encode_proxy(a)))
+    c.closing = true
+}
+
+/// How long a connection may last, from its first byte on. What arrives does not make it longer, or a client
+/// that sends a byte now and then could keep it for good.
+priv const PROXY_NS: u64 = 20_000_000_000
+
+/// Close connections that have had their time.
+pub fn Loop.end_slow_proxies(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for i in 0..l.conns.len() {
+        let over = if l.conns[i] is .Some(c) { c.kind is .Proxy && now - c.opened_ns > PROXY_NS } else { false }
+        if over { if std.mem.replace(mut l.conns[i], .None) is .Some(c) { c.close(mut poller) } }
+    }
+}
+
+/// Make sure that people outside cannot take the places of those inside: these connections get a quarter of
+/// all places, and then the oldest one goes.
+pub fn Loop.limit_proxies(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let n: u64 = 0
+    let oldest: Option<(u64, u64)> = .None
+    for i in 0..l.conns.len() {
+        if l.conns[i] is .Some(c) {
+            if !(c.kind is .Proxy) { continue }
+            n += 1
+            if oldest is .Some(o) { if c.opened_ns >= o.1 { continue } }
+            oldest = .Some((i, c.opened_ns))
+        }
+    }
+    if n < std.num.max(l.max_conns / 4, 4) { return }
+    if oldest is .Some(o) { if std.mem.replace(mut l.conns[o.0], .None) is .Some(c) { c.close(mut poller) } }
+}

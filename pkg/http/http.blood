@@ -1,0 +1,123 @@
+/// One request, one response, and the connection ends.
+///
+/// Servers and proxies that read the same bytes differently can be played off against each other. So this
+/// reads one form only: exact line ends, one length in plain digits, and nothing that needs guessing.
+namespace http
+
+/// The most that a request line and its headers may take.
+pub const MAX_HEAD: u64 = 8192
+
+pub struct Request {
+    pub method: str
+    /// The path without what follows a question mark.
+    pub path: str
+    pub query: str = ""
+    /// Header names in lower case.
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+}
+
+pub enum Step {
+    /// The request is not complete yet. Nothing can come of asking again before there are this many bytes.
+    More { need: u64 }
+    /// It cannot be read. The status says why.
+    Bad { status: u32 }
+    Got { request: Request }
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    for h in r.headers { if h.0 == name { return .Some(h.1.clone()) } }
+    .None
+}
+
+/// Characters that names and methods are made of (RFC 9110 section 5.6.2).
+priv fn is_token(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in std.bytes.of_str(s) {
+        let fine = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c is '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~') || c == 39
+        if !fine { return false }
+    }
+    true
+}
+
+/// Where the headers end, looking no further than they may go.
+priv fn end_of_head(d: [u8]) -> Option<u64> {
+    let last = std.num.min(d.len(), MAX_HEAD)
+    let i: u64 = 0
+    while i + 4 <= last {
+        if d[i] == '\r' && d[i + 1] == '\n' && d[i + 2] == '\r' && d[i + 3] == '\n' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Read a request from everything that has arrived so far. `max_body` is the longest body to take.
+pub fn read(d: [u8], max_body: u64) -> Step {
+    let .Some(end) = end_of_head(d) else { return if d.len() >= MAX_HEAD { .Bad { status: 431 } } else { .More { need: d.len() + 1 } } }
+    // Nothing but visible characters, spaces and the line ends.
+    for i in 0..end {
+        let c = d[i]
+        let ends = (c == '\r' && d[i + 1] == '\n') || (c == '\n' && i > 0 && d[i - 1] == '\r')
+        if (c < 0x20 && c != '\t' && !ends) || c >= 0x7f { return .Bad { status: 400 } }
+    }
+    let text = std.text.from_utf8_slice(d[..end]) catch { _ => return .Bad { status: 400 } }
+    let lines = text.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !is_token(first[0]) || !first[1].starts_with("/") { return .Bad { status: 400 } }
+    if first[2] != "HTTP/1.1" && first[2] != "HTTP/1.0" { return .Bad { status: if first[2].starts_with("HTTP/") { 505 } else { 400 } } }
+    let mark = first[1].find("?") ?? first[1].len()
+    let r = Request { method: first[0].clone(), path: first[1][..mark].clone(), query: if mark < first[1].len() { first[1][mark + 1..].clone() } else { "" } }
+    let length: Option<u64> = .None
+    let hosts: u64 = 0
+    for i in 1..lines.len() {
+        let colon = lines[i].find(":") catch { _ => return .Bad { status: 400 } }
+        let name = std.text.ascii_lower_str(lines[i][..colon].clone())
+        // This also refuses a line that continues the one before.
+        if !is_token(name) { return .Bad { status: 400 } }
+        let value = lines[i][colon + 1..].clone().trim()
+        if name == "transfer-encoding" { return .Bad { status: 501 } }
+        if name == "host" { hosts += 1 }
+        if name == "content-length" {
+            if length.is_some() || value.is_empty() || value.len() > 12 { return .Bad { status: 400 } }
+            let n: u64 = 0
+            for c in std.bytes.of_str(value) {
+                if c < '0' || c > '9' { return .Bad { status: 400 } }
+                n = n * 10 + (c - '0').to_u64()
+            }
+            length = .Some(n)
+        }
+        r.headers.push((name, value.clone()))
+    }
+    if hosts > 1 || (hosts == 0 && first[2] == "HTTP/1.1") { return .Bad { status: 400 } }
+    let n: u64 = 0
+    if length is .Some(v) { n = v } else if r.method is "POST" | "PUT" | "PATCH" { return .Bad { status: 411 } }
+    if n > max_body { return .Bad { status: 413 } }
+    if d.len() < end + 4 + n { return .More { need: end + 4 + n } }
+    r.body = d[end + 4..end + 4 + n].to_vec()
+    .Got { request: r }
+}
+
+priv fn reason(status: u32) -> str {
+    match status {
+        200 => "OK"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        411 => "Length Required"
+        413 => "Content Too Large"
+        415 => "Unsupported Media Type"
+        431 => "Request Header Fields Too Large"
+        501 => "Not Implemented"
+        503 => "Service Unavailable"
+        505 => "HTTP Version Not Supported"
+        _ => "Error"
+    }
+}
+
+/// A response that ends the connection. Nothing in between may keep it.
+pub fn respond(status: u32, kind: str, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n${if kind.is_empty() { "" } else { "Content-Type: $kind\r\n" }}\r\n")
+    out.push_bytes(body)
+    out
+}

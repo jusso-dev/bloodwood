@@ -403,6 +403,15 @@ test "SPAKE proves a password once, for one account, within minutes" {
         let _ = c.dit.commit()
         assert error_code(c.kdc(spake_answer(who, PW, midway, 18)?)) == 90 && (c.dit.edit(id)?.int(dir.A_BAD_PWD_COUNT) ?? 0) == 1
 
+        // An answer that comes late says nothing about a password that has arrived since.
+        let before = c.question(OFFER, id)
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "unicodePwd", values: [crypt.utf16le("\"$PW\"")] }], dir.How { is_private: true })?
+        let _ = c.dit.commit()
+        assert !c.heard_late(d1, before) && !c.awaits_password(id)
+        assert c.heard_late(d1, c.question(OFFER, id)) && c.awaits_password(id)
+        c.dit.now += 31
+
         // An offer beside a wrong timestamp does not change what is asked about.
         c.asks_pdc = true
         let sealed = asn1.Writer.new()

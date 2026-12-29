@@ -57,6 +57,8 @@ The `pdc` suite runs two servers on the host and checks that sign-ins which fail
 tried again on the PDC emulator (`pdc.sh`).
 The `spake` suite signs in with passwords on a server that refuses encrypted timestamps
 (`spake.sh`).
+The `proxy` suite signs in over HTTPS (`proxy.sh`), and `proxy_check.py` sends requests that no
+proper client would.
 The `cards` suite signs in with certificates, using MIT Kerberos and an authority made by OpenSSL
 (`cards.sh`). `card_check.py` then sends requests that no proper client would.
 The `tickets` suite checks ticket rules with MIT Kerberos (`linux-tickets.sh`).
