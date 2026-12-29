@@ -1,0 +1,14 @@
+/// The administration console: a window that signs in to a server and manages its directory.
+/// What it does is in the `admin` package; this one draws it and owns the socket.
+Package {
+    name: "console"
+    version: "0.1.0"
+    entry: "console.main"
+    deps: [
+        Dep { name: "admin", caps: [] }
+        Dep { name: "dir", caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

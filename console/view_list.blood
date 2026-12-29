@@ -1,0 +1,263 @@
+/// The list in the middle: what is in a folder, what a search found, or what was deleted.
+namespace console
+
+priv const STATUS_W: f32 = 112.0
+priv const CHECK_W: f32 = 22.0
+
+struct Columns {
+    name: f32
+    account: f32
+    detail: f32
+}
+
+/// How the room is shared between the columns.
+priv fn columns(width: f32, bin: bool) -> Columns {
+    let room = std.num.max(width - CHECK_W - STATUS_W - 72.0, 260.0)
+    if bin { return Columns { name: room * 0.34, account: room * 0.22, detail: room * 0.44 + STATUS_W } }
+    let name = room * 0.36
+    let account = room * 0.25
+    Columns { name, account, detail: room - name - account }
+}
+
+priv fn quick_typed(move s: str) -> admin.Msg { .Type { which: .Quick, text: s.clone() } }
+
+priv fn folder_name(c: admin.Console) -> str {
+    if admin.same_dn(c.folder, c.domain_dn) { return c.domain_dns.clone() }
+    admin.rdn_value(c.folder)
+}
+
+priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32) {
+    let l2 = c.shown()
+    let title: str = match c.place {
+        .Folder => admin.shown(folder_name(c))
+        .Search => "Results for “${admin.shown_up_to(c.asked, 40)}”"
+        .Bin => "Recycle bin"
+    }
+    let under: str = match c.place {
+        .Folder => admin.path_of(c.folder)
+        .Search => if c.found_capped() { "The first ${admin.SEARCH_LIMIT} matches in ${c.domain_dns}. Type more to narrow them." } else { "Everywhere in ${c.domain_dns}" }
+        .Bin => if c.recycle_bin { "Deleted objects can be restored with their groups." } else { "The recycle bin is off: restored objects come back without their groups or most details." }
+    }
+    v.row("head", ui.Box { h: .Fixed { pt: 66.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        let room = std.num.max(width - (if c.place == .Folder { 410.0 } else { 160.0 }), 160.0)
+        v.col("titles", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            let t = fit(mut v, title, room, 18.0)
+            strong(mut v, "title", t, l.text, 18.0)
+            let u = fit(mut v, under, room, 11.5)
+            say(mut v, "under", u, l.muted, 11.5)
+        }
+        match c.place {
+            .Folder => {
+                if !admin.same_dn(c.folder, c.domain_dn) { button(mut v, "props", "Properties", .Quiet, l, .OpenDn(c.folder.clone())) }
+                button(mut v, "ou", "New OU", .Soft, l, .NewOu)
+                button(mut v, "group", "New group", .Soft, l, .NewGroup)
+                button(mut v, "user", "New user", .Main, l, .NewUser)
+            }
+            .Search => button(mut v, "back", "Close search", .Soft, l, .ClearSearch)
+            .Bin => button(mut v, "back", "Back to folders", .Soft, l, .ShowFolder)
+        }
+    }
+    let _ = l2
+}
+
+priv fn filters(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32) {
+    let picked = c.shown().marked.len()
+    let back = v.style(ui.Style { bg: .Some(if picked > 0 { l.side } else { l.bg }) })
+    v.row("filters", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: back }) { mut v =>
+        if picked > 0 {
+            let can = c.can()
+            strong(mut v, "count", "$picked picked", l.text, 12.5)
+            v.spacer("sp", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+            if c.place == .Bin {
+                button(mut v, "restore", "Restore", .Soft, l, .Restore)
+            } else {
+                if can.group { button(mut v, "togroup", "Add to group", .Soft, l, .AddToGroup) }
+                button(mut v, "move", "Move", .Soft, l, .Move)
+                if can.enable { button(mut v, "enable", "Enable", .Soft, l, .Enable) }
+                if can.disable { button(mut v, "disable", "Disable", .Soft, l, .Disable) }
+                if can.unlock { button(mut v, "unlock", "Unlock", .Soft, l, .Unlock) }
+                if can.delete { button(mut v, "delete", "Delete", .Danger, l, .Delete) }
+            }
+            gap(mut v, "far")
+            button(mut v, "clear", "Clear", .Quiet, l, .Unmark)
+        } else {
+            let only = c.shown().only
+            let all: Vec<admin.Only> = [.All, .Users, .Groups, .Computers, .Folders]
+            for i in 0u64..all.len() {
+                let o = all[i]
+                chip(mut v, o.label(), o.label(), only == o, l, .Show1(o))
+            }
+            gap(mut v, "far")
+            let w = std.num.min(std.num.max(width - 440.0, 120.0), 240.0)
+            input(mut v, "quick", "Filter this list", c.shown().quick, "Filter this list", .Fixed { pt: w }, l, quick_typed)
+        }
+    }
+}
+
+priv fn header_cell(mut v: ui.View<admin.Msg>, key: str, label: str, col: admin.Column, width: f32, c: admin.Console, l: Look) {
+    let list = c.shown()
+    let arrow: str = if list.sort != col { "" } else if list.ascending { "  ▲" } else { "  ▼" }
+    let st = v.style(ui.Style { bg: .Some(l.clear), hover_bg: .Some(l.hover), color: .Some(l.muted), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(6.0, 0.0), radius: 4.0, border_w: 1.5, border: .Some(l.clear), pressed_border: .Some(l.accent) })
+    v.button_box(key, "$label$arrow", .Fixed { pt: width }, .Fixed { pt: 26.0 }, st, .SortBy(col))
+    v.on_key(.Enter, ui.Mods {}, .SortBy(col))
+}
+
+priv fn column_heads(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns) {
+    v.row("columns", ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.spacer("check", .Fixed { pt: CHECK_W + 26.0 }, .Fixed { pt: 1.0 })
+        header_cell(mut v, "name", "NAME", .Name, w.name, c, l)
+        header_cell(mut v, "account", "ACCOUNT", .Account, w.account, c, l)
+        let third: str = match c.place { .Folder => "DETAILS", .Search => "LOCATION", .Bin => "WAS IN" }
+        header_cell(mut v, "detail", third, .Detail, w.detail, c, l)
+        if c.place != .Bin { header_cell(mut v, "status", "STATUS", .Status, STATUS_W, c, l) }
+    }
+}
+
+priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns, at: u64, r: admin.Row) {
+    let list = c.shown()
+    let picked = list.is_marked(r.dn)
+    let here = at == list.cursor
+    let open = c.has_open && admin.same_dn(c.open.dn, r.dn)
+    let fill = if picked || open { l.picked } else if here { l.hover } else { l.bg }
+    let row = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(if picked || open { l.picked } else { l.hover }), pressed_bg: .Some(l.picked) })
+    v.row_ix(at, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0), style: row }) { mut v =>
+        let square = v.style(ui.Style {
+            bg: .Some(if picked { l.strong } else { l.bg }), color: .Some(l.cream), border_w: 1.2, border: .Some(if picked { l.strong } else { l.line }),
+            radius: 3.5, font: ui.Font.sized(10.0, ui.FACE_BOLD), text_align: .Some(ui.TextAlign.Center),
+        })
+        v.button_box("pick", if picked { "✓" } else { "" }, .Fixed { pt: 15.0 }, .Fixed { pt: 15.0 }, square, .Mark(at))
+        v.spacer("s", .Fixed { pt: CHECK_W - 15.0 }, .Fixed { pt: 1.0 })
+        v.col("icon", ui.Box { w: .Fixed { pt: 18.0 } }) { mut v => icon(mut v, "k", r.kind, if picked || open { l.accent } else { l.muted }) }
+        let quiet = r.status == .Disabled
+        v.col("name", ui.Box { w: .Fixed { pt: w.name } }) { mut v =>
+            let t = fit(mut v, admin.shown(r.name), w.name - 4.0, 13.0)
+            say(mut v, "t", t, if quiet { l.muted } else { l.text }, 13.0)
+        }
+        v.col("account", ui.Box { w: .Fixed { pt: w.account } }) { mut v =>
+            let t = fit(mut v, admin.shown(r.account), w.account - 4.0, 12.0)
+            say(mut v, "t", t, l.muted, 12.0)
+        }
+        v.col("detail", ui.Box { w: .Fixed { pt: w.detail } }) { mut v =>
+            let text: str = if c.place == .Search { admin.path_of(admin.parent_dn(r.dn)) } else { admin.shown(r.detail) }
+            let t = fit(mut v, text, w.detail - 4.0, 12.0)
+            say(mut v, "t", t, l.muted, 12.0)
+        }
+        if c.place != .Bin {
+            v.row("status", ui.Box { w: .Fixed { pt: STATUS_W }, align: .Center }) { mut v =>
+                // Only what differs from the ordinary is worth a colour.
+                if r.status != .Enabled { badge(mut v, "b", r.status.label(), status_color(r.status, l), l) }
+            }
+        }
+    }
+    v.on_click(.Open(at))
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { .. } => if e.mods.cmd { ui.Reply<admin.Msg>.Send(.Mark(at)) } else if e.mods.shift { .Send(.MarkTo(at)) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+priv fn empty_words(c: admin.Console) -> str {
+    let list = c.shown()
+    if list.loading { return "Loading…" }
+    if !list.problem.is_empty() { return list.problem.clone() }
+    if !list.quick.is_empty() || list.only != .All { return "Nothing here matches the filter." }
+    match c.place {
+        .Folder => "This folder is empty."
+        .Search => "Nothing matches “${admin.shown_up_to(c.asked, 40)}”."
+        .Bin => "Nothing has been deleted."
+    }
+}
+
+priv fn footer(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let list = c.shown()
+    let total = list.rows.len()
+    let showing = list.len()
+    let text: str = if list.loading { "Loading… $total so far" }
+        else if showing == total { "$showing ${if showing == 1 { "object" } else { "objects" }}" }
+        else { "$showing of $total objects" }
+    let back = v.style(ui.Style { bg: .Some(l.panel) })
+    v.row("footer", ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0), style: back }) { mut v =>
+        say(mut v, "count", text, l.muted, 11.5)
+        if showing > c.height { say(mut v, "where", "rows ${list.top + 1}–${std.num.min(list.top + c.height, showing)}", l.faint, 11.5) }
+        gap(mut v, "far")
+        if c.has_job { say(mut v, "busy", "Working…", l.accent, 11.5) }
+    }
+}
+
+priv fn notice_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32) {
+    let .Some(n) = c.notice else { return }
+    let ink = if n.bad { l.bad } else { l.good }
+    let back = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(l.bg, ink, if l.dark { 0.20 } else { 0.10 })) })
+    v.row("notice", ui.Box { h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 7.0), style: back }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            let parts = wrap_words(mut v, n.text, width - 130.0, 12.5, 4)
+            for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "t", parts[i], l.text, 12.5) } }
+        }
+        button(mut v, "dismiss", "Dismiss", .Quiet, l, .Dismiss)
+    }
+}
+
+/// `s` broken at spaces into lines that fit, at most `most` of them.
+pub fn wrap_words<Msg>(mut v: ui.View<Msg>, s: str, width: f32, size: f32, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: str = ""
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    let words = s.split(" ")
+    for i in 0u64..words.len() {
+        let next: str = if line.is_empty() { words[i].clone() } else { "$line ${words[i]}" }
+        if !line.is_empty() && v.measure_text(next, font) > width {
+            out.push(line.clone())
+            line = words[i].clone()
+            if out.len() + 1 == most {
+                for k in i + 1..words.len() {
+                    line.push(" ")
+                    line.push(words[k])
+                }
+                break
+            }
+        } else {
+            line = next
+        }
+    }
+    if !line.is_empty() { out.push(fit(mut v, line, width, size)) }
+    out
+}
+
+pub fn center(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let vp = v.vp()
+    let pane: f32 = if c.has_sheet || c.has_open { PANE + 1.0 } else { 0.0 }
+    let width = std.num.max(vp.w - SIDE - 1.0 - pane, 320.0)
+    let cols = columns(width, c.place == .Bin)
+    v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        heading(mut v, c, l, width)
+        filters(mut v, c, l, width)
+        rule(mut v, "r1", l)
+        column_heads(mut v, c, l, cols)
+        rule(mut v, "r2", l)
+        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+            let list = c.shown()
+            if list.len() == 0 {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                    let parts = wrap_words(mut v, empty_words(c), std.num.min(width - 60.0, 440.0), 13.0, 4)
+                    for i in 0u64..parts.len() { v.row_ix(i, ui.Box { w: .Hug }) { mut v => say(mut v, "t", parts[i], l.muted, 13.0) } }
+                }
+            } else {
+                let end = std.num.min(list.top + c.height, list.len())
+                for at in list.top..end {
+                    let r = list.rows[list.order[at]]
+                    one_row(mut v, c, l, cols, at, r)
+                }
+            }
+        }
+        v.on_input({ move e =>
+            match e.kind {
+                .Wheel { dy, .. } => ui.Reply<admin.Msg>.Send(.Wheel(dy.to_i64()))
+                _ => .Pass
+            }
+        })
+        notice_bar(mut v, c, l, width)
+        footer(mut v, c, l)
+    }
+}

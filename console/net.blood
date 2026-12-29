@@ -1,0 +1,162 @@
+/// The connection to a server: TLS only, with the server's certificate checked against the
+/// authority that the administrator named. Nothing is sent before that check has passed.
+namespace console
+
+pub struct Trouble {
+    pub why: str
+}
+
+priv fn trouble(why: str) -> Trouble { Trouble { why: why.clone() } }
+
+pub struct Wire {
+    stream: Option<tls.io.Stream> = .None
+    /// Plain bytes that the socket has not taken yet.
+    priv pending: Vec<u8> = []
+    priv sent: u64 = 0
+}
+
+pub fn Wire.open(w: Wire) -> bool { w.stream.is_some() }
+
+priv fn address_of(server: admin.Server) -> std.sys.SocketAddr
+    needs { std.sys.Dns }
+    fails { Trouble }
+{
+    let port = std.num.parse_u64(server.port.trim()) catch { _ => fail trouble("The port is a number, usually 636.") }
+    if port == 0 || port > 65535 { fail trouble("The port is a number, usually 636.") }
+    let p = port.to_u16()
+    let given = server.address.trim()
+    if !given.is_empty() {
+        return std.sys.SocketAddr.parse_ip(given, p) catch { _ => fail trouble("'${admin.shown(given.clone())}' is not an IP address.") }
+    }
+    let host = server.host.trim()
+    let found = std.sys.Dns.resolve(host) catch { _ => fail trouble("There is no address for ${admin.shown(host.clone())}. Type one in the address box, or check the name.") }
+    if found.len() == 0 { fail trouble("There is no address for ${admin.shown(host.clone())}.") }
+    std.sys.SocketAddr.parse_ip(found[0], p) catch { _ => fail trouble("The address of ${admin.shown(host.clone())} is not usable.") }
+}
+
+/// Reach the server and make it prove that it is the server named. It waits at most `10` seconds.
+pub fn Wire.connect(mut w: Wire, server: admin.Server)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock }
+    fails { Trouble }
+{
+    w.close()
+    let path = server.ca_path.trim()
+    let pem = std.sys.Fs.read(path) catch { _ => fail trouble("Cannot read the certificate file ${admin.shown(path.clone())}.") }
+    let roots = tls.TrustStore.from_pem(pem) catch { _ => fail trouble("${admin.shown(path.clone())} does not hold a certificate.") }
+    let host = std.text.lower(server.host.trim())
+    let name = tls.ServerName.parse(host) catch { _ => fail trouble("'${admin.shown(host)}' is not a server name.") }
+    let addr = address_of(server)?
+    let random = std.sys.Random.bytes(32) catch { _ => fail trouble("The system has no random bytes.") }
+    let seed: [u8; 32] = [0; 32]
+    for i in 0u64..32 { seed[i] = random[i] }
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 })) catch { _ => fail trouble("Cannot reach ${addr.text()}. Is the server running?") }
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => {} }
+    let config = tls.ClientConfig { server_name: name, roots }
+    let hs = tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall())
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    let stream = loop {
+        let next = hs.advance() catch { _ => fail trouble("The server did not prove that it is ${admin.shown(host.clone())}, so nothing was sent. Check the name and the certificate file.") }
+        match move next {
+            .Open { stream } => break stream
+            .Waiting { hs: still } => {
+                if std.sys.Clock.now() > deadline {
+                    still.close()
+                    fail trouble("The server did not answer.")
+                }
+                std.sys.Clock.sleep(std.time.millis(5))
+                hs = still
+            }
+        }
+    }
+    w.keep(move stream)
+}
+
+/// Put a stream back in its place, which is empty by then.
+priv fn Wire.keep(mut w: Wire, move s: tls.io.Stream) needs { std.sys.Net } {
+    if std.mem.replace(mut w.stream, .Some(s)) is .Some(old) { old.close() }
+}
+
+/// Close for good.
+pub fn Wire.dispose(move w: Wire) needs { std.sys.Net } {
+    let Wire { stream, .. } = move w
+    if move stream is .Some(s) { s.close() }
+}
+
+pub fn Wire.close(mut w: Wire) needs { std.sys.Net } {
+    if std.mem.replace(mut w.stream, .None) is .Some(s) { s.close() }
+    for i in 0u64..w.pending.len() { w.pending[i] = 0 }
+    w.pending.clear()
+    w.sent = 0
+}
+
+priv fn Wire.lost(mut w: Wire, mut c: admin.Console, why: str) needs { std.sys.Net } {
+    w.close()
+    c.disconnected(why)
+}
+
+/// Send what the console has to say and hand it what the server said. True when anything moved.
+pub fn Wire.pump(mut w: Wire, mut c: admin.Console) -> bool needs { std.sys.Net } {
+    if w.stream.is_none() { return false }
+    let moved = false
+    if !c.link.out.is_empty() {
+        w.pending.push_bytes(c.link.out)
+        // What was copied may hold a password.
+        for i in 0u64..c.link.out.len() { c.link.out[i] = 0 }
+        c.link.out.clear()
+    }
+    while w.sent < w.pending.len() {
+        let .Some(stream) = std.mem.replace(mut w.stream, .None) else { return moved }
+        let got = stream.write(w.pending.view_of()[w.sent..])
+        let (next, flow) = move got
+        w.keep(move next)
+        match flow {
+            .Moved { n } => {
+                w.sent += n
+                moved = true
+            }
+            .Blocked => break
+            .Ended | .Failed { .. } => {
+                w.lost(mut c, "The connection to the server was closed.")
+                return true
+            }
+        }
+    }
+    if w.sent >= w.pending.len() && w.sent > 0 {
+        for i in 0u64..w.pending.len() { w.pending[i] = 0 }
+        w.pending.clear()
+        w.sent = 0
+    }
+    if !w.flush() {
+        w.lost(mut c, "The connection to the server was closed.")
+        return true
+    }
+    // One turn takes a bounded amount, so that a flood cannot freeze the window.
+    for _turn in 0..64 {
+        let .Some(stream) = std.mem.replace(mut w.stream, .None) else { return true }
+        let plain: std.bytes.Bytes = std.bytes.Bytes.new()
+        let got = stream.read(mut plain)
+        let (next, flow) = move got
+        w.keep(move next)
+        if plain.len() > 0 {
+            c.receive(plain.view_of())
+            moved = true
+            if c.wants.hang_up { return true }
+        }
+        match flow {
+            .Moved { .. } => {}
+            .Blocked => break
+            .Ended | .Failed { .. } => {
+                w.lost(mut c, "The server closed the connection.")
+                return true
+            }
+        }
+    }
+    moved
+}
+
+priv fn Wire.flush(mut w: Wire) -> bool needs { std.sys.Net } {
+    let .Some(stream) = std.mem.replace(mut w.stream, .None) else { return true }
+    let state = stream.flush()
+    w.keep(move stream)
+    !(state is .Failed { .. })
+}

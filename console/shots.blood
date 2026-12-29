@@ -1,0 +1,177 @@
+/// Takes the console's pictures: it runs the real window against a running lab server, does what a
+/// person would do by sending the same messages, and saves what the toolkit drew.
+///
+///   tests/console/lab.sh start LAB
+///   echo PASSWORD | build/bloodwood-shots LAB/tls/ca.pem 30636 OUTPUT_DIR
+namespace console.shots
+
+priv const DOMAIN: str = "DC=corp,DC=example,DC=test"
+
+priv struct Studio {
+    r: console.Runtime
+    c: admin.Console
+    out: str
+    failed: u64 = 0
+}
+
+/// Run the loop until nothing is on its way.
+priv fn settle(mut s: Studio) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let quiet: u64 = 0
+    let deadline = console.now_ms() + 15_000
+    while quiet < 6 && console.now_ms() < deadline {
+        let _ = s.r.events_in(mut s.c, 10)
+        s.r.turn(mut s.c)
+        let busy = s.c.link.waiting() > 0 || s.c.wants.connect || s.c.has_job || s.c.waiting_on_time()
+        quiet = if busy { 0 } else { quiet + 1 }
+    }
+}
+
+priv fn does(mut s: Studio, move m: admin.Msg) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    s.c.apply(move m)
+    s.r.w.invalidate()
+    settle(mut s)
+}
+
+priv fn take(mut s: Studio, name: str)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+{
+    settle(mut s)
+    for _i in 0..3 {
+        s.r.w.invalidate()
+        s.r.turn(mut s.c)
+        let _ = s.r.events_in(mut s.c, 30)
+    }
+    let path = "${s.out}/$name.png"
+    if s.r.sh.screenshot(path) {
+        std.sys.Stdio.eprintln("saved $path")
+    } else {
+        s.failed += 1
+        std.sys.Stdio.eprintln("could not save $path")
+    }
+    if s.c.notice is .Some(n) {
+        if n.bad { std.sys.Stdio.eprintln("  the window says: ${n.text}") }
+    }
+}
+
+priv fn typed(mut s: Studio, which: admin.Box1, text: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    does(mut s, .Type { which, text: text.clone() })
+}
+
+/// The position of a row in the list on screen.
+priv fn row(s: Studio, name: str) -> u64 {
+    let l = s.c.shown()
+    for i in 0u64..l.len() {
+        if l.row(i) is .Some(r) { if r.name == name { return i } }
+    }
+    0
+}
+
+priv fn tour(mut s: Studio, password: str)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+{
+    typed(mut s, .User, "morgan.reid@corp.example.test")
+    s.c.secret_type(.SignIn, password)
+    take(mut s, "sign-in")
+    does(mut s, .SignIn)
+    if s.c.phase != .Ready {
+        std.sys.Stdio.eprintln("sign-in failed: ${s.c.refused}")
+        s.failed += 1
+        return
+    }
+    let people = "OU=People,$DOMAIN"
+    does(mut s, .Branch(people.clone()))
+    does(mut s, .OpenFolder("OU=Operations,$people"))
+    take(mut s, "main-window")
+
+    does(mut s, .OpenFolder("OU=Engineering,$people"))
+    does(mut s, .Open(row(s, "Priya Nair")))
+    take(mut s, "user-properties")
+    does(mut s, .Turn(.Organisation))
+    take(mut s, "user-organisation")
+    does(mut s, .Turn(.MemberOf))
+    take(mut s, "member-of")
+    does(mut s, .Turn(.Attributes))
+    take(mut s, "all-attributes")
+    does(mut s, .Turn(.General))
+    does(mut s, .CloseObject)
+
+    does(mut s, .OpenFolder("OU=Groups,$DOMAIN"))
+    does(mut s, .Open(row(s, "All staff")))
+    does(mut s, .Turn(.Members))
+    take(mut s, "group-members")
+    does(mut s, .CloseObject)
+
+    typed(mut s, .Query, "ma")
+    does(mut s, .Search)
+    take(mut s, "search")
+    does(mut s, .ClearSearch)
+
+    does(mut s, .OpenFolder("OU=Finance,$people"))
+    does(mut s, .NewUser)
+    typed(mut s, .First, "Yusuf")
+    typed(mut s, .Last, "Demir")
+    s.c.secret_type(.New, "Gum-Nut-Harbour-2027")
+    s.c.secret_type(.Again, "Gum-Nut-Harbour-2027")
+    typed(mut s, .Description, "Starts Monday 4 January")
+    take(mut s, "new-user")
+    does(mut s, .Submit)
+    take(mut s, "user-created")
+
+    does(mut s, .CloseObject)
+    does(mut s, .OpenFolder("OU=Operations,$people"))
+    does(mut s, .Open(row(s, "Ethan Brooks")))
+    does(mut s, .ResetPassword)
+    s.c.secret_type(.New, "Banksia-Ferry-Slate-64")
+    s.c.secret_type(.Again, "Banksia-Ferry-Slate-64")
+    take(mut s, "reset-password")
+    does(mut s, .Cancel)
+
+    does(mut s, .Mark(row(s, "Mateo Alvarez")))
+    does(mut s, .Mark(row(s, "Zara Ahmed")))
+    does(mut s, .Delete)
+    take(mut s, "confirm-delete")
+    does(mut s, .No)
+    does(mut s, .Unmark)
+    does(mut s, .CloseObject)
+
+    does(mut s, .ShowBin)
+    take(mut s, "recycle-bin")
+    does(mut s, .ShowFolder)
+
+    does(mut s, .ToggleDark)
+    does(mut s, .OpenFolder("OU=Operations,$people"))
+    does(mut s, .Open(row(s, "Ethan Brooks")))
+    take(mut s, "dark-mode")
+    does(mut s, .CloseObject)
+    does(mut s, .OpenFolder("OU=Groups,$DOMAIN"))
+    does(mut s, .Open(row(s, "Engineering")))
+    does(mut s, .Turn(.Members))
+    take(mut s, "dark-group")
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            std.sys.Stdio.eprintln("use: bloodwood-shots CA_FILE LDAPS_PORT OUTPUT_DIR   (the password on standard input)")
+            return 2
+        }
+        let password = (try std.sys.Stdio.read_all_bytes(4096)).ok()
+        let .Some(bytes) = password else { return 2 }
+        let text = std.text.from_utf8_lossy(bytes.view_of()).trim().clone()
+        let c = admin.Console.new()
+        c.server = admin.Server { host: "dc1.corp.example.test", port: args[1].clone(), address: "127.0.0.1", ca_path: args[0].clone() }
+        let r = console.Runtime.open("Bloodwood Console", c)
+        if !r.sh.is_open() {
+            r.close()
+            return 2
+        }
+        r.w.prefer(.Instant)
+        let s = Studio { r: move r, c: move c, out: args[2].clone() }
+        tour(mut s, text)
+        let failed = s.failed
+        let Studio { r, .. } = move s
+        r.close()
+        if failed == 0 { 0 } else { 1 }
+    }
+}

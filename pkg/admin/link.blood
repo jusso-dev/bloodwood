@@ -1,0 +1,195 @@
+/// One LDAP connection as bytes in and bytes out. It numbers requests, collects their answers and
+/// asks for the next page by itself. A server that misbehaves is an error here, never a hang or an
+/// unbounded amount of memory.
+namespace admin
+
+/// The largest message taken from a server. Active Directory's own are far smaller.
+pub const MAX_MESSAGE: u64 = 4_194_304
+
+/// The most entries one search may gather.
+pub const MAX_ENTRIES: u64 = 100_000
+
+priv const PAGE: i64 = 500
+priv const PAGED: str = "1.2.840.113556.1.4.319"
+pub const SHOW_DELETED: str = "1.2.840.113556.1.4.417"
+pub const TREE_DELETE: str = "1.2.840.113556.1.4.805"
+
+/// What a request was for, so that its answer finds its way. `gen` tells an answer to the present
+/// question from one that was overtaken.
+@derive(Copy, Eq, Show)
+pub enum Purpose {
+    Bind
+    RootDse
+    Me
+    Tree { gen: u64 }
+    Listing { gen: u64 }
+    Found { gen: u64 }
+    Object { gen: u64 }
+    Groups { gen: u64 }
+    Members { gen: u64 }
+    Picker { gen: u64 }
+    Deleted { gen: u64 }
+    Children { gen: u64 }
+    Features
+    Step { job: u64 }
+}
+
+pub struct Done {
+    pub purpose: Purpose
+    pub code: u32 = 0
+    /// The server's own words.
+    pub text: str = ""
+    pub entries: Vec<Entry> = []
+    /// False while further pages are on the way.
+    pub complete: bool = true
+}
+
+pub enum LinkError {
+    /// The bytes are not LDAP, or answer nothing that was asked.
+    Garbled
+    TooMuch
+}
+
+priv struct Flight {
+    id: i64
+    purpose: Purpose
+    search: Option<Search> = .None
+    entries: Vec<Entry> = []
+    total: u64 = 0
+    pages: u64 = 0
+}
+
+pub struct Search {
+    pub base: str
+    pub scope: i64
+    pub filter: dir.Filter
+    pub attrs: Vec<str>
+    pub controls: Vec<ldap.Control> = []
+    /// Ask for the answer a page at a time, to the end of it.
+    pub paged: bool = false
+    pub limit: i64 = 0
+}
+
+pub const BASE: i64 = 0
+pub const ONE: i64 = 1
+pub const SUBTREE: i64 = 2
+
+pub struct Link {
+    priv next: i64 = 1
+    /// Bytes that are waiting to be sent. The owner of the socket takes them.
+    pub out: Vec<u8> = []
+    priv rx: Vec<u8> = []
+    priv flights: Vec<Flight> = []
+}
+
+pub fn Link.new() -> Link { Link {} }
+
+/// Requests still waiting for their answer.
+pub fn Link.waiting(l: Link) -> u64 { l.flights.len() }
+
+pub fn Link.waiting_for(l: Link, purpose: Purpose) -> bool {
+    for f in l.flights { if f.purpose == purpose { return true } }
+    false
+}
+
+priv fn Link.put(mut l: Link, id: i64, op: ldap.Op, controls: Vec<ldap.Control>) {
+    let bytes = ldap.Request { id, op: op.clone(), controls: controls.clone() }.encode()
+    l.out.push_bytes(bytes)
+}
+
+/// Send a change, a sign-in or any request that has one answer.
+pub fn Link.send(mut l: Link, purpose: Purpose, op: ldap.Op, controls: Vec<ldap.Control>) {
+    let id = l.next
+    l.next += 1
+    l.put(id, op, controls)
+    l.flights.push(Flight { id, purpose })
+}
+
+priv fn page_controls(s: Search, cookie: [u8]) -> Vec<ldap.Control> {
+    let out = s.controls.clone()
+    if s.paged { out.push(ldap.Control { oid: PAGED, critical: false, value: ldap.encode_paged(PAGE, cookie) }) }
+    out
+}
+
+priv fn search_op(s: Search) -> ldap.Op {
+    .Search { base: s.base.clone(), scope: s.scope, size_limit: s.limit, time_limit: 30, types_only: false, filter: s.filter.clone(), attrs: s.attrs.clone() }
+}
+
+pub fn Link.search(mut l: Link, purpose: Purpose, move s: Search) {
+    let id = l.next
+    l.next += 1
+    l.put(id, search_op(s), page_controls(s, []))
+    l.flights.push(Flight { id, purpose, search: .Some(move s) })
+}
+
+priv fn flight_at(l: Link, id: i64) -> Option<u64> {
+    for i in 0u64..l.flights.len() { if l.flights[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Take what arrived. Every answer that is complete, or a whole page of one, comes back.
+pub fn Link.feed(mut l: Link, bytes: [u8]) -> Vec<Done> fails { LinkError } {
+    l.rx.push_bytes(bytes)
+    let done: Vec<Done> = []
+    let at: u64 = 0
+    loop {
+        let rest = l.rx.view_of()[at..]
+        let len = ldap.message_len(rest) catch { _ => fail .Garbled }
+        let .Some(n) = len else { break }
+        if n > MAX_MESSAGE { fail .TooMuch }
+        if rest.len < n { break }
+        let reply = ldap.decode_response(rest[0u64..n]) catch { _ => fail .Garbled }
+        at += n
+        take_reply(mut l, move reply, mut done)?
+    }
+    if at > 0 {
+        let left: Vec<u8> = l.rx.view_of()[at..].to_vec()
+        l.rx = move left
+    }
+    if l.rx.len() > MAX_MESSAGE { fail .TooMuch }
+    done
+}
+
+priv fn take_reply(mut l: Link, move reply: ldap.Response, mut done: Vec<Done>) fails { LinkError } {
+    // Message 0 is the server's word that it is about to hang up.
+    if reply.id == 0 { fail .Garbled }
+    let .Some(i) = flight_at(l, reply.id) else { fail .Garbled }
+    match reply.reply {
+        .Entry { dn, attrs } => {
+            if !(l.flights[i].search is .Some(_)) { fail .Garbled }
+            l.flights[i].total += 1
+            if l.flights[i].total > MAX_ENTRIES { fail .TooMuch }
+            l.flights[i].entries.push(Entry { dn: dn.clone(), attrs: attrs.clone() })
+        }
+        .Reference(_) => {}
+        .Result { outcome, .. } => {
+            let cookie: Vec<u8> = []
+            for c in reply.controls {
+                if c.oid == PAGED {
+                    let page = ldap.decode_paged(c.value) catch { _ => fail .Garbled }
+                    cookie = page.1.clone()
+                }
+            }
+            let purpose = l.flights[i].purpose
+            let entries = std.mem.take(mut l.flights[i].entries)
+            if outcome.code == 0 && !cookie.is_empty() {
+                l.flights[i].pages += 1
+                // A server that never ends its pages is not believed for ever.
+                if l.flights[i].pages > MAX_ENTRIES / PAGE.to_u64() + 2 { fail .TooMuch }
+                let id = l.next
+                l.next += 1
+                l.flights[i].id = id
+                let again: Option<(ldap.Op, Vec<ldap.Control>)> = match l.flights[i].search {
+                    .Some(s) => .Some((search_op(s), page_controls(s, cookie)))
+                    .None => .None
+                }
+                let .Some(next) = again else { fail .Garbled }
+                l.put(id, next.0, next.1.clone())
+                done.push(Done { purpose, entries, complete: false })
+            } else {
+                let _ = try l.flights.swap_remove(i)
+                done.push(Done { purpose, code: outcome.code, text: outcome.text.clone(), entries })
+            }
+        }
+    }
+}

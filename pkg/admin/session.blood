@@ -1,0 +1,329 @@
+/// The connection's life, and the requests that fill the window.
+namespace admin
+
+/// Attributes of the open object that only come when they are asked for by name.
+priv fn object_attrs() -> Vec<str> {
+    ["*", "allowedAttributesEffective", "msDS-User-Account-Control-Computed", "tokenGroups", "canonicalName",
+        "msDS-ResultantPSO", "msDS-UserPasswordExpiryTimeComputed", "whenCreated", "whenChanged"]
+}
+
+/// How long a server may stay silent about something it was asked.
+priv const SILENCE_MS: u64 = 60_000
+
+/// How long typing must pause before a search is sent.
+priv const PAUSE_MS: u64 = 250
+
+pub const SEARCH_LIMIT: i64 = 500
+
+priv fn wipe(mut secret: Vec<u8>) {
+    for i in 0u64..secret.len() { secret[i] = 0 }
+    secret.clear()
+}
+
+priv fn any_of(move list: Vec<dir.Filter>) -> dir.Filter { .Or(list) }
+
+priv fn class(name: str) -> dir.Filter { .Equal { attr: "objectClass", value: dir.text_bytes(name) } }
+
+pub fn everything() -> dir.Filter { .Present("objectClass") }
+
+/// Objects with `what` somewhere in their name, account name or e-mail address. The text travels
+/// as a value, so nothing in it is read as a filter.
+pub fn matching(what: str) -> dir.Filter {
+    let list: Vec<dir.Filter> = []
+    for attr in ["name", "sAMAccountName", "displayName", "mail", "userPrincipalName"] {
+        list.push(.Substring { attr: attr.clone(), initial: [], any: [dir.text_bytes(what)], last: [] })
+    }
+    any_of(move list)
+}
+
+priv fn folder_filter() -> dir.Filter {
+    any_of([class("organizationalUnit"), class("container"), class("builtinDomain"), class("domainDNS")])
+}
+
+pub fn Console.note(mut c: Console, text: str) { c.notice = .Some(Notice { text: text.clone() }) }
+
+pub fn Console.complain(mut c: Console, text: str) { c.notice = .Some(Notice { text: text.clone(), bad: true }) }
+
+priv fn fresh_gen(mut c: Console) -> u64 {
+    c.gen += 1
+    c.gen
+}
+
+// Signing in.
+
+pub fn is_port(s: str) -> bool {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n is .Some(v) { return v > 0 && v <= 65535 }
+    false
+}
+
+pub fn Console.sign_in(mut c: Console) {
+    if c.phase == .Connecting || c.phase == .SigningIn || c.phase == .Ready { return }
+    let problem: str = if c.server.host.trim().is_empty() { "Type the server's name." }
+        else if !is_port(c.server.port.trim()) { "The port is a number, usually 636." }
+        else if c.server.ca_path.trim().is_empty() { "Choose the certificate authority's file, usually tls/ca.pem in the server's folder." }
+        else if c.user.trim().is_empty() { "Type your account, such as ann@corp.example.test." }
+        else if c.password.is_empty() { "Type your password." }
+        else { "" }
+    c.refused = problem.clone()
+    if !problem.is_empty() { return }
+    c.phase = .Connecting
+    c.wants.connect = true
+}
+
+/// The program that owns the socket has reached the server, and the server proved who it is.
+pub fn Console.connected(mut c: Console) {
+    if c.phase != .Connecting { return }
+    c.link = Link.new()
+    c.phase = .SigningIn
+    c.heard_ms = c.now_ms
+    let password: Vec<u8> = c.password.clone()
+    c.link.send(.Bind, .Bind { version: 3, name: c.user.trim().clone(), auth: .Simple(move password) }, [])
+    wipe(mut c.password)
+}
+
+/// The server could not be reached, or did not prove who it is.
+pub fn Console.unreachable(mut c: Console, why: str) {
+    wipe(mut c.password)
+    c.refused = why.clone()
+    c.phase = if c.domain_dn.is_empty() { .SignedOut } else { .Lost }
+}
+
+/// The connection went while the window was in use.
+pub fn Console.disconnected(mut c: Console, why: str) {
+    if c.phase == .SignedOut || c.phase == .Lost { return }
+    let working = c.phase != .Ready
+    let lost: Option<str> = if c.has_job { c.job.current() } else { .None }
+    c.link = Link.new()
+    c.drop_job()
+    c.wants.hang_up = true
+    c.list.loading = false
+    c.found.loading = false
+    c.bin.loading = false
+    if c.has_sheet {
+        c.sheet.busy = false
+        c.sheet.searching = false
+    }
+    if c.has_open { c.open.saving = false }
+    if working {
+        c.unreachable(why)
+        return
+    }
+    c.phase = .Lost
+    c.refused = why.clone()
+    if lost is .Some(what) {
+        c.complain(lost_while(what))
+        // The question, if one was up, is about a change that must be looked at again.
+        c.close_question()
+    }
+}
+
+pub fn Console.sign_out(mut c: Console) {
+    wipe(mut c.password)
+    wipe(mut c.fresh)
+    wipe(mut c.again)
+    c.link = Link.new()
+    c.wants.hang_up = true
+    c.phase = .SignedOut
+    c.who = ""
+    c.domain_dn = ""
+    c.domain_dns = ""
+    c.tree.clear()
+    c.opened = Set.new()
+    c.folder = ""
+    c.list.clear()
+    c.found.clear()
+    c.bin.clear()
+    c.place = .Folder
+    c.query = ""
+    c.asked = ""
+    c.close_object()
+    c.drop_sheet()
+    c.close_question()
+    c.drop_job()
+    c.notice = .None
+    c.held = .None
+    c.refused = ""
+}
+
+// What fills the window.
+
+pub fn Console.load_tree(mut c: Console) {
+    c.tree_gen = fresh_gen(mut c)
+    c.tree_rows.clear()
+    c.link.search(.Tree { gen: c.tree_gen }, Search {
+        base: c.domain_dn.clone(), scope: SUBTREE, filter: folder_filter(),
+        attrs: ["objectClass", "name", "showInAdvancedViewOnly", "msDS-Approx-Immed-Subordinates"], paged: true,
+    })
+}
+
+pub fn Console.load_folder(mut c: Console, keep: bool) {
+    c.list_gen = fresh_gen(mut c)
+    if !keep { c.list.clear() } else { c.list.empty_for_reload() }
+    c.list.loading = true
+    c.list.problem = ""
+    c.link.search(.Listing { gen: c.list_gen }, Search { base: c.folder.clone(), scope: ONE, filter: everything(), attrs: list_attrs(), paged: true })
+}
+
+pub fn Console.load_bin(mut c: Console) {
+    c.bin_gen = fresh_gen(mut c)
+    c.bin.clear()
+    c.bin.loading = true
+    c.link.search(.Deleted { gen: c.bin_gen }, Search {
+        base: "CN=Deleted Objects,${c.domain_dn}", scope: ONE, filter: .Equal { attr: "isDeleted", value: dir.text_bytes("TRUE") },
+        attrs: ["objectClass", "name", "sAMAccountName", "lastKnownParent", "msDS-LastKnownRDN", "userAccountControl"], paged: true,
+        controls: [ldap.Control { oid: SHOW_DELETED, critical: true }],
+    })
+}
+
+pub fn Console.run_search(mut c: Console) {
+    c.search_due = 0
+    let what = c.query.trim().clone()
+    if what.is_empty() {
+        c.place = .Folder
+        c.asked = ""
+        return
+    }
+    c.found_gen = fresh_gen(mut c)
+    c.found.clear()
+    c.found.loading = true
+    c.found_capped = false
+    c.asked = what.clone()
+    c.place = .Search
+    c.link.search(.Found { gen: c.found_gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: matching(what), attrs: list_attrs(), limit: SEARCH_LIMIT })
+}
+
+/// Read the object that is open, or about to be.
+pub fn Console.load_object(mut c: Console, dn: str) {
+    c.object_gen = fresh_gen(mut c)
+    c.link.search(.Object { gen: c.object_gen }, Search { base: dn.clone(), scope: BASE, filter: everything(), attrs: object_attrs() })
+}
+
+pub fn Console.load_groups(mut c: Console) {
+    if !c.has_open { return }
+    c.groups_gen = c.gen + 1
+    c.gen += 1
+    let list: Vec<dir.Filter> = [.Extended { rule: dir.RULE_IN_CHAIN, attr: "member", value: dir.text_bytes(c.open.dn), dn_attrs: false }]
+    // The token names the groups that come with the primary group, which no `member` value shows.
+    let sids = c.open.entry.values("tokenGroups")
+    for i in 0u64..std.num.min(sids.len(), 500) { list.push(.Equal { attr: "objectSid", value: sids[i].clone() }) }
+    let filter: dir.Filter = .And([class("group"), .Or(move list)])
+    c.link.search(.Groups { gen: c.groups_gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter, attrs: list_attrs(), paged: true })
+}
+
+pub fn Console.load_members(mut c: Console) {
+    if !c.has_open { return }
+    let rid = sid_rid(c.open.entry)
+    let dn = c.open.dn.clone()
+    c.members_gen = fresh_gen(mut c)
+    let list: Vec<dir.Filter> = [.Extended { rule: dir.RULE_IN_CHAIN, attr: "memberOf", value: dir.text_bytes(dn), dn_attrs: false }]
+    if rid != 0 { list.push(.Equal { attr: "primaryGroupID", value: dir.text_bytes("$rid") }) }
+    c.link.search(.Members { gen: c.members_gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: .Or(move list), attrs: list_attrs(), paged: true })
+}
+
+/// Ask for the objects that a picker offers.
+pub fn Console.run_picker(mut c: Console) {
+    c.picker_due = 0
+    if !c.has_sheet { return }
+    let kinds: dir.Filter = match c.sheet.kind {
+        .AddToGroup => class("group")
+        .PickPerson => .Or([class("user"), class("contact")])
+        _ => .Or([class("user"), class("group"), class("computer"), class("contact")])
+    }
+    let what = c.sheet.query.trim().clone()
+    let filter: dir.Filter = if what.is_empty() { kinds } else { .And([kinds, matching(what)]) }
+    c.picker_gen = fresh_gen(mut c)
+    if c.has_sheet { c.sheet.searching = true }
+    c.link.search(.Picker { gen: c.picker_gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter, attrs: list_attrs(), limit: 30 })
+}
+
+pub fn Console.count_inside(mut c: Console, dn: str) {
+    c.link.search(.Children { gen: c.count_gen }, Search { base: dn.clone(), scope: SUBTREE, filter: everything(), attrs: ["1.1"], paged: true })
+}
+
+pub fn Console.new_count(mut c: Console) { c.count_gen = fresh_gen(mut c) }
+
+/// Read again what is on screen, after a change or on request.
+pub fn Console.refresh(mut c: Console) {
+    if c.phase != .Ready { return }
+    c.load_folder(true)
+    if c.place == .Search && !c.asked.is_empty() {
+        let kept = c.query.clone()
+        c.query = c.asked.clone()
+        c.run_search()
+        c.query = kept
+    }
+    if c.place == .Bin { c.load_bin() }
+    let again: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }
+    if again is .Some(dn) { c.load_object(dn) }
+}
+
+/// Time has passed: send searches that were waiting for typing to stop, and give up on a server
+/// that no longer answers.
+pub fn Console.tick(mut c: Console, now_ms: u64) {
+    c.now_ms = now_ms
+    if c.link.waiting() == 0 {
+        c.heard_ms = now_ms
+    } else if now_ms > c.heard_ms + SILENCE_MS {
+        c.disconnected("The server stopped answering.")
+        return
+    }
+    if c.phase != .Ready { return }
+    if c.search_due != 0 && now_ms >= c.search_due { c.run_search() }
+    if c.picker_due != 0 && now_ms >= c.picker_due { c.run_picker() }
+}
+
+pub fn Console.search_soon(mut c: Console) { c.search_due = c.now_ms + PAUSE_MS }
+
+pub fn Console.pick_soon(mut c: Console) { c.picker_due = c.now_ms + PAUSE_MS }
+
+/// Something is waiting for time to pass, so the window should not sleep long.
+pub fn Console.waiting_on_time(c: Console) -> bool { c.search_due != 0 || c.picker_due != 0 }
+
+// Passwords are kept as bytes, wiped as soon as they are used, and never shown or logged.
+
+pub fn Console.secret_type(mut c: Console, which: Secret, text: str) {
+    let clean = typed(text)
+    let bytes = dir.text_bytes(clean)
+    match which {
+        .SignIn => if c.password.len() + bytes.len() <= 512 { c.password.push_bytes(bytes) }
+        .New => if c.fresh.len() + bytes.len() <= 512 { c.fresh.push_bytes(bytes) }
+        .Again => if c.again.len() + bytes.len() <= 512 { c.again.push_bytes(bytes) }
+    }
+}
+
+priv fn drop_char(mut b: Vec<u8>) {
+    while b.len() > 0 {
+        let last = b[b.len() - 1]
+        b[b.len() - 1] = 0
+        b.truncate(b.len() - 1)
+        if last & 0xc0 != 0x80 { break }
+    }
+}
+
+pub fn Console.secret_erase(mut c: Console, which: Secret) {
+    match which {
+        .SignIn => drop_char(mut c.password)
+        .New => drop_char(mut c.fresh)
+        .Again => drop_char(mut c.again)
+    }
+}
+
+pub fn Console.secret_clear(mut c: Console, which: Secret) {
+    match which {
+        .SignIn => wipe(mut c.password)
+        .New => wipe(mut c.fresh)
+        .Again => wipe(mut c.again)
+    }
+}
+
+/// The new password of a form, when both boxes agree.
+pub fn Console.new_password(c: Console) -> Option<Vec<u8>> {
+    if c.fresh.is_empty() || !std.slice.eq(c.fresh.view_of(), c.again.view_of()) { return .None }
+    .Some(c.fresh.clone())
+}
+
+pub fn Console.drop_new_password(mut c: Console) {
+    wipe(mut c.fresh)
+    wipe(mut c.again)
+}

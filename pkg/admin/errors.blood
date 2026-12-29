@@ -1,0 +1,60 @@
+/// What a refusal means, in words an administrator can act on. The server's own text follows.
+namespace admin
+
+/// The server's text without the number that Active Directory puts in front of it.
+pub fn server_words(text: str) -> str {
+    if text.len() > 10 && text.byte(8) == ':' {
+        let hex = true
+        for i in 0u64..8 {
+            let c = text.byte(i)
+            if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) { hex = false }
+        }
+        if hex { return shown(text[9..].trim()) }
+    }
+    shown(text)
+}
+
+/// Why a sign-in failed. The server puts the reason behind `data` in its message.
+pub fn sign_in_failure(code: u32, text: str) -> str {
+    if code == dir.INVALID_CREDENTIALS {
+        if text.contains("data 533") { return "This account is disabled." }
+        if text.contains("data 775") { return "This account is locked out. Wait, or ask another administrator to unlock it." }
+        if text.contains("data 532") { return "The password has expired. Change it before signing in." }
+        if text.contains("data 773") { return "The password must be changed before this account can sign in." }
+        if text.contains("data 701") { return "This account has expired." }
+        return "The name or password is wrong."
+    }
+    "The server refused the sign-in: ${server_words(text)}"
+}
+
+/// Why a change was refused. `what` is what was being done, such as `disable Ann Lee`.
+pub fn refusal(what: str, code: u32, text: str) -> str {
+    let why: str = match code {
+        16 | 20 => "it was changed by someone else at the same time"
+        19 => if text.contains("password") { "the password was not accepted" } else { "a value is not allowed" }
+        21 => "a value has the wrong form"
+        32 => "it no longer exists. Someone may have moved or deleted it"
+        50 => "your account does not have the right to do this"
+        53 => "the server does not allow it"
+        64 => "that name is not allowed there"
+        65 => "the object would not fit the schema"
+        66 => "it still has objects inside it"
+        68 => "something with that name is already there"
+        51 | 52 => "the server is busy or unavailable"
+        3 => "the server took too long"
+        11 => "the server's limit for one request was reached"
+        _ => "the server refused (code $code)"
+    }
+    let out = "Could not $what: $why."
+    let words = server_words(text)
+    if !words.is_empty() {
+        out.push(" The server said: ")
+        out.push(words)
+    }
+    out
+}
+
+/// A change that may or may not have reached the server.
+pub fn lost_while(what: str) -> str {
+    "The connection was lost while trying to $what. It may or may not have happened. Sign in again to see."
+}

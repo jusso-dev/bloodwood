@@ -1,0 +1,192 @@
+/// Changes, as steps that run one after another. One object is one step, so a job over several
+/// objects can say which of them it could not do.
+namespace admin
+
+pub struct Step {
+    /// What this step does, such as `disable Ann Lee`.
+    pub what: str
+    pub op: ldap.Op
+    pub controls: Vec<ldap.Control> = []
+}
+
+/// What to do once every step has been answered.
+@derive(Copy, Eq, Show)
+pub enum After {
+    /// Read the listing and the open object again.
+    Reload
+    /// Also read the tree: containers were added, moved or removed.
+    ReloadTree
+    /// The open form was saved.
+    Saved
+    /// A new object was made. Show it.
+    Created
+    /// Objects were restored from the bin.
+    Restored
+}
+
+pub struct Job {
+    pub id: u64 = 0
+    /// Said when everything worked, such as `Disabled 3 accounts`.
+    pub done_text: str = ""
+    pub steps: Vec<Step> = []
+    pub at: u64 = 0
+    pub failures: Vec<str> = []
+    pub last_code: u32 = 0
+    pub after: After = .Reload
+    /// The object to show afterwards.
+    pub show: str = ""
+}
+
+pub fn Job.current(j: Job) -> Option<str> {
+    if j.at < j.steps.len() { .Some(j.steps[j.at].what.clone()) } else { .None }
+}
+
+// Operations. Names and values are passed as they are: LDAP carries them in their own fields, so
+// there is nothing to escape and nothing that a value can turn into.
+
+priv fn text(attr: str, value: str) -> dir.Mod { .{ kind: .Add, attr: attr.clone(), values: [dir.text_bytes(value)] } }
+
+priv fn classes(list: [str]) -> dir.Mod {
+    let values: Vec<Vec<u8>> = []
+    for c in list { values.push(dir.text_bytes(c)) }
+    .{ kind: .Add, attr: "objectClass", values }
+}
+
+pub fn child_dn(attr: str, name: str, parent: str) -> str { "$attr=${dir.escape_rdn(name)},$parent" }
+
+/// A password the way unicodePwd takes it: in quotes, in UTF-16LE.
+pub fn quoted_utf16(password: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = ['"', 0]
+    let s = std.text.from_utf8_lossy(password)
+    for c in s.chars() {
+        if c < 0x10000 {
+            out.push((c & 0xff).to_u8())
+            out.push((c >> 8).to_u8())
+        } else {
+            let v = c - 0x10000
+            for unit in [0xd800u32 + (v >> 10), 0xdc00u32 + (v & 0x3ff)] {
+                out.push((unit & 0xff).to_u8())
+                out.push((unit >> 8).to_u8())
+            }
+        }
+    }
+    out.push('"')
+    out.push(0)
+    out
+}
+
+pub struct NewUser {
+    pub parent: str
+    pub name: str
+    pub first: str
+    pub last: str
+    pub account: str
+    pub upn: str
+    pub description: str
+    pub enabled: bool
+    pub must_change: bool
+}
+
+/// One request that makes the account with its password, so a failure leaves nothing behind.
+pub fn add_user(u: NewUser, password: [u8]) -> Step {
+    let attrs: Vec<dir.Mod> = [classes(["top", "person", "organizationalPerson", "user"])]
+    attrs.push(text("sAMAccountName", u.account))
+    if !u.upn.is_empty() { attrs.push(text("userPrincipalName", u.upn)) }
+    if !u.first.is_empty() { attrs.push(text("givenName", u.first)) }
+    if !u.last.is_empty() { attrs.push(text("sn", u.last)) }
+    if !u.description.is_empty() { attrs.push(text("description", u.description)) }
+    attrs.push(text("displayName", u.name))
+    attrs.push(text("userAccountControl", "${if u.enabled { UAC_NORMAL } else { UAC_NORMAL | UAC_DISABLED }}"))
+    attrs.push(dir.Mod { kind: .Add, attr: "unicodePwd", values: [quoted_utf16(password)] })
+    if u.must_change { attrs.push(text("pwdLastSet", "0")) }
+    Step { what: "create ${shown(u.name)}", op: .Add { dn: child_dn("CN", u.name, u.parent), attrs } }
+}
+
+// The scope bits of groupType (MS-ADTS section 2.2.12).
+pub const GROUP_GLOBAL: i64 = 0x2
+pub const GROUP_LOCAL: i64 = 0x4
+pub const GROUP_UNIVERSAL: i64 = 0x8
+pub const GROUP_SECURITY: i64 = -0x80000000
+
+pub fn add_group(parent: str, name: str, account: str, scope: i64, security: bool, description: str) -> Step {
+    let attrs: Vec<dir.Mod> = [classes(["top", "group"])]
+    attrs.push(text("sAMAccountName", account))
+    attrs.push(text("groupType", "${if security { scope | GROUP_SECURITY } else { scope }}"))
+    if !description.is_empty() { attrs.push(text("description", description)) }
+    Step { what: "create the group ${shown(name)}", op: .Add { dn: child_dn("CN", name, parent), attrs } }
+}
+
+pub fn add_ou(parent: str, name: str, description: str) -> Step {
+    let attrs: Vec<dir.Mod> = [classes(["top", "organizationalUnit"])]
+    if !description.is_empty() { attrs.push(text("description", description)) }
+    Step { what: "create the organisational unit ${shown(name)}", op: .Add { dn: child_dn("OU", name, parent), attrs } }
+}
+
+priv fn put(attr: str, move value: Vec<u8>) -> dir.Mod { .{ kind: .Replace, attr: attr.clone(), values: [move value] } }
+
+/// A new password, in one request with what usually goes with it.
+pub fn reset_password(dn: str, name: str, password: [u8], must_change: bool, unlock: bool) -> Step {
+    let mods: Vec<dir.Mod> = [put("unicodePwd", quoted_utf16(password))]
+    if must_change { mods.push(put("pwdLastSet", dir.text_bytes("0"))) }
+    if unlock { mods.push(put("lockoutTime", dir.text_bytes("0"))) }
+    Step { what: "reset the password of ${shown(name)}", op: .Modify { dn: dn.clone(), mods } }
+}
+
+pub fn unlock(dn: str, name: str) -> Step {
+    Step { what: "unlock ${shown(name)}", op: .Modify { dn: dn.clone(), mods: [put("lockoutTime", dir.text_bytes("0"))] } }
+}
+
+/// Switch an account on or off, keeping the other options as they were read.
+pub fn set_enabled(dn: str, name: str, uac: i64, enabled: bool) -> Step {
+    let next = if enabled { uac & ~UAC_DISABLED } else { uac | UAC_DISABLED }
+    let mods: Vec<dir.Mod> = [
+        dir.Mod { kind: .Delete, attr: "userAccountControl", values: [dir.text_bytes("$uac")] },
+        dir.Mod { kind: .Add, attr: "userAccountControl", values: [dir.text_bytes("$next")] },
+    ]
+    let what = if enabled { "enable ${shown(name)}" } else { "disable ${shown(name)}" }
+    Step { what, op: .Modify { dn: dn.clone(), mods } }
+}
+
+pub fn add_member(group: str, group_name: str, member: str, member_name: str) -> Step {
+    let mods: Vec<dir.Mod> = [dir.Mod { kind: .Add, attr: "member", values: [dir.text_bytes(member)] }]
+    Step { what: "add ${shown(member_name)} to ${shown(group_name)}", op: .Modify { dn: group.clone(), mods } }
+}
+
+pub fn remove_member(group: str, group_name: str, member: str, member_name: str) -> Step {
+    let mods: Vec<dir.Mod> = [dir.Mod { kind: .Delete, attr: "member", values: [dir.text_bytes(member)] }]
+    Step { what: "remove ${shown(member_name)} from ${shown(group_name)}", op: .Modify { dn: group.clone(), mods } }
+}
+
+pub fn move_to(dn: str, name: str, parent: str) -> Step {
+    let parts = dir.parse_dn(dn) catch { _ => [] }
+    let rdn: str = if parts.len() > 0 { "${parts[0].attr}=${dir.escape_rdn(parts[0].value)}" } else { dn.clone() }
+    Step { what: "move ${shown(name)}", op: .ModifyDn { dn: dn.clone(), rdn, delete_old: true, parent: .Some(parent.clone()) } }
+}
+
+/// The new name of an object, keeping what kind of name it is (CN or OU).
+pub fn renamed_dn(dn: str, new_name: str) -> str {
+    let parts = dir.parse_dn(dn) catch { _ => return dn.clone() }
+    if parts.len() == 0 { return dn.clone() }
+    child_dn(parts[0].attr, new_name, parent_dn(dn))
+}
+
+pub fn rename(dn: str, name: str, new_name: str) -> Step {
+    let parts = dir.parse_dn(dn) catch { _ => [] }
+    let attr: str = if parts.len() > 0 { parts[0].attr.clone() } else { "CN" }
+    Step { what: "rename ${shown(name)}", op: .ModifyDn { dn: dn.clone(), rdn: "$attr=${dir.escape_rdn(new_name)}", delete_old: true, parent: .None } }
+}
+
+/// `everything` also deletes what is inside the object.
+pub fn delete(dn: str, name: str, everything: bool) -> Step {
+    let controls: Vec<ldap.Control> = if everything { [ldap.Control { oid: TREE_DELETE, critical: true }] } else { [] }
+    Step { what: "delete ${shown(name)}", op: .Delete { dn: dn.clone() }, controls }
+}
+
+/// Bring a deleted object back to `parent` under the name it had.
+pub fn restore(dn: str, name: str, attr: str, parent: str) -> Step {
+    let mods: Vec<dir.Mod> = [
+        dir.Mod { kind: .Delete, attr: "isDeleted", values: [] },
+        dir.Mod { kind: .Replace, attr: "distinguishedName", values: [dir.text_bytes(child_dn(attr, name, parent))] },
+    ]
+    Step { what: "restore ${shown(name)}", op: .Modify { dn: dn.clone(), mods }, controls: [ldap.Control { oid: SHOW_DELETED, critical: true }] }
+}

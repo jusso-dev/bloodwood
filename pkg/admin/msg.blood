@@ -1,0 +1,93 @@
+/// Everything a person can ask of the console.
+namespace admin
+
+/// The text boxes, other than the password boxes and the fields of an object.
+@derive(Copy, Eq, Show)
+pub enum Box1 { Host, Port, Address, CaPath, User, Query, Quick, Name, First, Last, Account, Upn, Description, Picker }
+
+@derive(Copy, Eq, Show)
+pub enum Tick1 { Enabled, MustChange, Unlock, AlsoDisplay, Security }
+
+@derive(Eq)
+pub enum Msg {
+    // Text and ticks.
+    Type { which: Box1, text: str }
+    SecretType { which: Secret, text: str }
+    SecretErase(Secret)
+    SecretClear(Secret)
+    Paste(Secret)
+    /// A password box got or lost the keyboard.
+    SecretFocus { which: Secret, on: bool }
+    FocusSearch
+    Nothing
+    Toggle(Tick1)
+    Scope(i64)
+    // Signing in and out.
+    SignIn
+    SignOut
+    // Looking around.
+    OpenFolder(str)
+    Branch(str)
+    ShowFolder
+    ShowBin
+    Search
+    ClearSearch
+    SortBy(Column)
+    Show1(Only)
+    Cursor(i64)
+    CursorPage(i64)
+    CursorFirst
+    CursorLast
+    /// Scrolled by this many points.
+    Wheel(i64)
+    Open(u64)
+    OpenCursor
+    OpenDn(str)
+    Mark(u64)
+    MarkTo(u64)
+    MarkCursor
+    MarkAll
+    Unmark
+    CloseObject
+    Turn(Page)
+    Refresh
+    ToggleAdvanced
+    ToggleDark
+    Help
+    Escape
+    // Editing the open object.
+    Field { attr: str, text: str }
+    Flag(i64)
+    MustChangeNext
+    PickPerson(str)
+    ClearPerson(str)
+    Save
+    Discard
+    // Jobs.
+    NewUser
+    NewGroup
+    NewOu
+    ResetPassword
+    Unlock
+    Enable
+    Disable
+    Delete
+    Rename
+    Move
+    AddMembers
+    AddToGroup
+    RemoveMember(str)
+    Restore
+    Choose(str)
+    Unchoose(str)
+    MoveInto(str)
+    Submit
+    Cancel
+    Yes
+    No
+    // The question about unsaved changes.
+    KeepEditing
+    DropEdits
+    Dismiss
+    CloseWindow
+}

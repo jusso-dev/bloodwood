@@ -1,0 +1,57 @@
+/// Directory text is written by whoever may write to the directory, so it is shown as plain data:
+/// nothing in it can reorder, hide or break up what stands around it.
+namespace admin
+
+/// The longest value that is put on screen.
+pub const SHOWN_CHARS: u64 = 300
+
+/// Characters that change how other characters are drawn, or that cannot be seen at all.
+priv fn hidden(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f)
+        || c == 0x00ad || c == 0x061c || c == 0x180e
+        || (c >= 0x200b && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202e)
+        || (c >= 0x2060 && c <= 0x2069)
+        || c == 0xfeff
+        || (c >= 0xfff9 && c <= 0xfffb)
+        || (c >= 0xe0000 && c <= 0xe007f)
+}
+
+/// `s` on one line, with every hidden character written out as its number, so that a name made
+/// to look like another name shows what it is.
+pub fn shown(s: str) -> str { shown_up_to(s, SHOWN_CHARS) }
+
+pub fn shown_up_to(s: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if n >= most {
+            out.push("…")
+            break
+        }
+        if hidden(c) {
+            let code: std.bytes.Bytes = std.bytes.Bytes.new()
+            code.push_hex(c.to_u64(), 4, .Upper)
+            out.push("⟨U+")
+            out.push(code.to_str() ?? "")
+            out.push("⟩")
+            n += 8
+        } else {
+            std.text.push_scalar(mut out, c)
+            n += 1
+        }
+    }
+    out
+}
+
+/// What a person typed, without the control characters that a paste can carry in.
+pub fn typed(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if !hidden(c) { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+/// The name to sort and filter by.
+pub fn folded(s: str) -> str { std.text.lower(s) }

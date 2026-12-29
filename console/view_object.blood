@@ -1,0 +1,307 @@
+/// The pane for one object: its pages, its actions and the bar that saves.
+namespace console
+
+priv const INNER: f32 = 420.0 - 36.0
+
+priv fn row_box() -> ui.Box { ui.Box { h: .Hug, gap: 8.0, align: .Center } }
+
+priv fn value_line(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, l: Look) {
+    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+        say(mut v, "label", label, l.muted, 11.5)
+        let shown: str = if value.is_empty() { "—" } else { value.clone() }
+        let t = fit(mut v, shown, INNER, 13.0)
+        say(mut v, "value", t, if value.is_empty() { l.faint } else { l.text }, 13.0)
+    }
+}
+
+priv fn field_row(mut v: ui.View<admin.Msg>, at: u64, f: admin.Field, l: Look) {
+    v.col_ix(at, ui.Box { gap: 4.0 }) { mut v =>
+        if f.editor == .Person {
+            say(mut v, "label", f.label, l.muted, 11.5)
+            v.row("who", row_box()) { mut v =>
+                let name: str = if f.now.is_empty() { "—" } else { admin.shown(admin.rdn_value(f.now)) }
+                let t = fit(mut v, name, INNER - 160.0, 13.0)
+                say(mut v, "name", t, if f.now.is_empty() { l.faint } else { l.text }, 13.0)
+                gap(mut v, "far")
+                if f.writable {
+                    button(mut v, "choose", "Choose…", .Soft, l, .PickPerson(f.attr.clone()))
+                    if !f.now.is_empty() { button(mut v, "clear", "Clear", .Quiet, l, .ClearPerson(f.attr.clone())) }
+                }
+            }
+        } else if f.writable {
+            let changed = f.changed()
+            say(mut v, "label", if changed { "${f.label} · changed" } else { f.label.clone() }, if changed { l.accent } else { l.muted }, 11.5)
+            let attr = f.attr.clone()
+            let hint: str = if f.editor == .Date { "Never (or a date like 2027-03-31)" } else { "" }
+            field_input(mut v, f.label, f.now, hint, l, attr)
+        } else {
+            say(mut v, "label", f.label, l.muted, 11.5)
+            let t = fit(mut v, if f.now.is_empty() { "—" } else { admin.shown(f.now) }, INNER, 13.0)
+            say(mut v, "value", t, if f.now.is_empty() { l.faint } else { l.text }, 13.0)
+        }
+        if f.theirs is .Some(other) {
+            let t = fit(mut v, "Someone else set it to: ${if other.is_empty() { "(nothing)" } else { admin.shown(other) }}", INNER, 11.5)
+            say(mut v, "theirs", t, l.warn, 11.5)
+        }
+    }
+}
+
+/// A text box for one attribute. It is the box of [[input]] with the attribute in its message.
+priv fn field_input(mut v: ui.View<admin.Msg>, label: str, value: str, hint: str, l: Look, attr: str) {
+    let boxed = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 7.0 })
+    v.stack("input", ui.Box { h: .Fixed { pt: 32.0 }, style: boxed }) { mut v =>
+        if value.is_empty() && !hint.is_empty() {
+            v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v => say(mut v, "h", hint, l.faint, 12.5) }
+        }
+        v.row("line", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(l.clear), color: .Some(l.text), border_w: 0.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0), caret_ink: .Some(l.accent) })
+            v.field("in", label, value, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }, { move s => admin.Msg.Field { attr: attr.clone(), text: s.clone() } })
+        }
+    }
+}
+
+priv fn fields_of(mut v: ui.View<admin.Msg>, o: admin.Inspector, page: admin.Page, l: Look) {
+    let fields = o.draft.fields.view_of()
+    for i in 0u64..fields.len {
+        if fields[i].page == page { field_row(mut v, i, fields[i], l) }
+    }
+}
+
+priv fn general_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    if o.kind == .Group { value_line(mut v, "kind", "Kind", admin.group_kind(o.entry.int("groupType")), l) }
+    if o.kind == .Computer {
+        value_line(mut v, "dns", "DNS name", admin.shown(o.entry.text("dNSHostName")), l)
+        value_line(mut v, "os", "Operating system", admin.shown("${o.entry.text("operatingSystem")} ${o.entry.text("operatingSystemVersion")}".trim().clone()), l)
+    }
+    fields_of(mut v, o, .General, l)
+}
+
+priv fn time_of(o: admin.Inspector, attr: str) -> str {
+    if !o.entry.has(attr) { return "" }
+    admin.filetime_text(o.entry.int(attr))
+}
+
+priv fn account_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    fields_of(mut v, o, .Account, l)
+    v.col("options", ui.Box { gap: 2.0 }) { mut v =>
+        say(mut v, "h", "Account options", l.muted, 11.5)
+        if o.draft.must_writable { tick(mut v, "must", "Must change password at next sign-in", o.draft.must_now, l, .MustChangeNext) }
+        let flags = admin.flags_for(o.kind)
+        for i in 0u64..flags.len() {
+            let on = o.draft.uac_now & flags[i].bit != 0
+            v.row_ix(i, ui.Box {}) { mut v =>
+                if o.draft.uac_writable { tick(mut v, "f", flags[i].label, on, l, .Flag(flags[i].bit)) }
+                else { say(mut v, "f", "${if on { "✓ " } else { "✗ " }}${flags[i].label}", if on { l.text } else { l.faint }, 12.5) }
+            }
+        }
+    }
+    value_line(mut v, "lastset", "Password last set", time_of(o, "pwdLastSet"), l)
+    value_line(mut v, "lastlogon", "Last sign-in", time_of(o, "lastLogon"), l)
+}
+
+/// One object in a tree of groups or members.
+priv fn membership_line(mut v: ui.View<admin.Msg>, at: u64, line: admin.Line, removable: bool, l: Look) {
+    let back = v.style(ui.Style { bg: .Some(l.clear), hover_bg: .Some(l.hover), radius: 6.0 })
+    v.row_ix(at, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(4.0, 0.0), style: back }) { mut v =>
+        let indent = std.num.min(line.depth, 8).to_f32() * 20.0
+        if line.depth > 0 {
+            v.spacer("indent", .Fixed { pt: indent - 20.0 }, .Fixed { pt: 1.0 })
+            say(mut v, "elbow", "└", l.faint, 12.0)
+        }
+        icon(mut v, "icon", line.row.kind, if line.depth == 0 { l.accent } else { l.muted })
+        let room = INNER - indent - 130.0
+        v.row("link", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            let t = fit(mut v, admin.shown(line.row.name), room, 13.0)
+            say(mut v, "name", t, l.text, 13.0)
+            if line.again { say(mut v, "again", "(above)", l.faint, 11.0) }
+            if line.row.status == .Disabled { badge(mut v, "off", "Disabled", l.muted, l) }
+        }
+        v.on_click(.OpenDn(line.row.dn.clone()))
+        if removable { button(mut v, "remove", "Remove", .Quiet, l, .RemoveMember(line.row.dn.clone())) }
+    }
+}
+
+priv fn member_of_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    if !o.groups_loaded {
+        say(mut v, "loading", "Working out the groups…", l.muted, 12.5)
+        return
+    }
+    let lines = o.group_lines()
+    let direct = o.direct_count(lines)
+    let distinct: Set<str> = Set.new()
+    for x in lines { let _ = distinct.insert(std.text.lower(x.row.dn)) }
+    say(mut v, "sum", "Directly in $direct ${if direct == 1 { "group" } else { "groups" }}, ${distinct.len()} in all through nesting", l.muted, 12.0)
+    button(mut v, "add", "Add to groups…", .Soft, l, .AddToGroup)
+    let listed = o.entry.texts("memberOf")
+    v.col("tree", ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0u64..lines.len() {
+            // The primary group is not held in `member`, so it cannot be removed from here.
+            let removable = lines[i].depth == 0 && listed.any({ d => admin.same_dn(d, lines[i].row.dn) })
+            membership_line(mut v, i, lines[i], removable, l)
+        }
+    }
+}
+
+priv fn members_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    if !o.members_loaded {
+        say(mut v, "loading", "Working out the members…", l.muted, 12.5)
+        return
+    }
+    let lines = o.member_lines()
+    let direct = o.direct_count(lines)
+    let people: Set<str> = Set.new()
+    for x in lines { if x.row.kind == .User { let _ = people.insert(std.text.lower(x.row.dn)) } }
+    say(mut v, "sum", "$direct direct ${if direct == 1 { "member" } else { "members" }}, ${people.len()} ${if people.len() == 1 { "person" } else { "people" }} in all through nesting", l.muted, 12.0)
+    button(mut v, "add", "Add members…", .Soft, l, .AddMembers)
+    let listed = o.entry.texts("member")
+    let ranged = listed.is_empty()
+    v.col("tree", ui.Box { gap: 1.0 }) { mut v =>
+        // A very large group is cut off here; search finds the rest.
+        for i in 0u64..std.num.min(lines.len(), 300) {
+            let removable = lines[i].depth == 0 && (ranged || listed.any({ d => admin.same_dn(d, lines[i].row.dn) }))
+            membership_line(mut v, i, lines[i], removable, l)
+        }
+    }
+    if lines.len() > 300 { say(mut v, "more", "and ${lines.len() - 300} more. Search finds any of them.", l.faint, 12.0) }
+}
+
+priv fn attributes_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    let names: Vec<(str, u64)> = []
+    for i in 0u64..o.entry.attrs.len() { names.push((std.text.lower(o.entry.attrs[i].0), i)) }
+    names.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    say(mut v, "dn-label", "distinguishedName", l.muted, 11.0)
+    let mono = v.style(ui.Style { color: .Some(l.text), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let parts = wrap_names(mut v, admin.shown_up_to(o.entry.dn, 600))
+    for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("dn", parts[i], mono) } }
+    for n in 0u64..names.len() {
+        let a = names[n].1
+        let attr = o.entry.attrs[a].0.clone()
+        if std.text.lower(attr) == "distinguishedname" { continue }
+        v.col_ix(n + 100, ui.Box { gap: 1.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+            say(mut v, "attr", admin.shown(attr), l.muted, 11.0)
+            let count = o.entry.attrs[a].1.len()
+            for k in 0u64..std.num.min(count, 40) {
+                let text = admin.value_text(attr, o.entry.attrs[a].1[k].view_of())
+                let t = fit(mut v, text, INNER, 11.0)
+                let st = v.style(ui.Style { color: .Some(l.text), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+                v.row_ix(k, ui.Box {}) { mut v => v.text("v", t, st) }
+            }
+            if count > 40 { say(mut v, "more", "and ${count - 40} more values", l.faint, 11.0) }
+        }
+    }
+}
+
+/// A long name of an object, broken after commas.
+priv fn wrap_names(mut v: ui.View<admin.Msg>, s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: str = ""
+    let pieces = s.split(",")
+    for i in 0u64..pieces.len() {
+        let piece: str = if i + 1 < pieces.len() { "${pieces[i]}," } else { pieces[i].clone() }
+        let next: str = "$line$piece"
+        if !line.is_empty() && v.measure_text(next, ui.Font.sized(11.0, ui.FACE_MONO)) > INNER {
+            out.push(line.clone())
+            line = piece
+        } else {
+            line = next
+        }
+    }
+    if !line.is_empty() { out.push(fit(mut v, line, INNER, 11.0)) }
+    out
+}
+
+priv fn actions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    let status = o.entry.status()
+    let account = o.kind == .User || o.kind == .Computer
+    v.col("actions", ui.Box { gap: 6.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        v.row("first", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            if account {
+                button(mut v, "reset", "Reset password", .Soft, l, .ResetPassword)
+                if status == .Disabled { button(mut v, "enable", "Enable", .Soft, l, .Enable) }
+                else { button(mut v, "disable", "Disable", .Soft, l, .Disable) }
+                if status == .Locked { button(mut v, "unlock", "Unlock", .Main, l, .Unlock) }
+            }
+            if o.kind == .Group { button(mut v, "members", "Add members", .Soft, l, .AddMembers) }
+        }
+        v.row("second", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            if o.kind != .Domain {
+                button(mut v, "move", "Move", .Soft, l, .Move)
+                button(mut v, "rename", "Rename", .Soft, l, .Rename)
+                button(mut v, "delete", "Delete", .Danger, l, .Delete)
+            }
+        }
+    }
+}
+
+pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    let status = o.entry.status()
+    v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 12.0) }) { mut v =>
+        v.col("icon", ui.Box { w: .Fixed { pt: 20.0 } }) { mut v => icon(mut v, "k", o.kind, l.accent) }
+        v.col("names", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            let name: str = if o.loaded { admin.shown(o.entry.name()) } else { admin.shown(admin.rdn_value(o.dn)) }
+            let t = fit(mut v, name, INNER - 110.0, 16.0)
+            strong(mut v, "name", t, l.text, 16.0)
+            let where: str = "${o.kind.label()} in ${admin.path_of(admin.parent_dn(o.dn))}"
+            let w = fit(mut v, where, INNER - 70.0, 11.5)
+            say(mut v, "where", w, l.muted, 11.5)
+        }
+        if o.loaded { badge(mut v, "status", status.label(), status_color(status, l), l) }
+        button(mut v, "close", "✕", .Quiet, l, .CloseObject)
+    }
+    if !o.loaded {
+        v.col("loading", ui.Box { h: .Fill, pad: ui.Insets.all(18.0) }) { mut v => say(mut v, "t", "Loading…", l.muted, 12.5) }
+        return
+    }
+    actions(mut v, c, l)
+    v.row("pages", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        let pages = admin.pages_for(o.kind)
+        for i in 0u64..pages.len() {
+            let p = pages[i]
+            chip(mut v, p.label(), p.label(), o.page == p, l, .Turn(p))
+        }
+    }
+    rule(mut v, "under-pages", l)
+    v.scroll("page", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+        match o.page {
+            .General => general_page(mut v, c, l)
+            .Account => account_page(mut v, c, l)
+            .Organisation => fields_of(mut v, o, .Organisation, l)
+            .MemberOf => member_of_page(mut v, c, l)
+            .Members => members_page(mut v, c, l)
+            .Attributes => attributes_page(mut v, c, l)
+        }
+    }
+    save_bar(mut v, c, l)
+}
+
+priv fn save_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let o = c.open
+    let changes = o.draft.changes()
+    let writes_nothing = !o.draft.uac_writable && !o.draft.fields.any({ f => f.writable })
+    if changes == 0 && o.clash.is_empty() {
+        if writes_nothing && (o.page == .General || o.page == .Account || o.page == .Organisation) {
+            v.row("readonly", ui.Box { h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v => say(mut v, "t", "Your account can read this object but not change it.", l.muted, 11.5) }
+        }
+        return
+    }
+    let back = v.style(ui.Style { bg: .Some(l.side) })
+    v.col("save", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(18.0, 10.0), style: back }) { mut v =>
+        if !o.clash.is_empty() {
+            let parts = wrap_words(mut v, o.clash, INNER, 12.0, 4)
+            for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "clash", parts[i], l.warn, 12.0) } }
+        }
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            strong(mut v, "count", "$changes ${if changes == 1 { "change" } else { "changes" }} not saved", l.text, 12.5)
+            gap(mut v, "far")
+            button(mut v, "discard", "Discard", .Soft, l, .Discard)
+            if !o.gone && changes > 0 { button(mut v, "save", if o.saving { "Saving…" } else { "Save  ⌘S" }, .Main, l, .Save) }
+        }
+    }
+}

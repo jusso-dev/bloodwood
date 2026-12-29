@@ -1,0 +1,633 @@
+/// The console's logic against the real server, without sockets: what the console would send goes
+/// into a server session, and the answers come back.
+namespace admin
+
+layer Counted(): std.sys.Random {
+    let state: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(1)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = []
+        while out.len() < n {
+            let v = state.with({ a => a.fetch_add(1, .SeqCst) })
+            out.push_bytes(std.crypto.sha256(dir.id_bytes(v)))
+        }
+        out.truncate(n)
+        out
+    }
+}
+
+layer NoFiles: dc.Files {
+    fn stat(path: str) -> Option<dc.FileInfo> { if path.is_empty() { .Some(dc.FileInfo { name: "", is_dir: true, size: 0, modified: 0 }) } else { .None } }
+    fn list(_path: str) -> Option<Vec<dc.FileInfo>> { .Some([]) }
+    fn read(_path: str, _offset: u64, _len: u64) -> Option<Vec<u8>> { .None }
+    fn make(_path: str, _is_dir: bool) -> bool { false }
+    fn write(_path: str, _offset: u64, _data: [u8]) -> bool { false }
+    fn replace(_path: str, _data: [u8]) -> bool { false }
+    fn resize(_path: str, _len: u64) -> bool { false }
+    fn remove(_path: str) -> bool { false }
+    fn rename(_from: str, _to: str) -> bool { false }
+}
+
+layer NoStore: dc.Store { fn save(_writes: Vec<dir.Write>) {} }
+
+priv const PW: str = "Red-Gum-Sap-2027"
+priv const OTHER_PW: str = "Blue-Gum-Leaf-88-x"
+priv const DOMAIN: str = "DC=corp,DC=example,DC=test"
+
+priv fn lab() -> dc.Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+    let attrs = dir.read_attributes(std.sys.Fs.read_text("share/schema/attributes.tsv")?)?
+    let classes = dir.read_classes(std.sys.Fs.read_text("share/schema/classes.tsv")?)?
+    let d = dir.Dit.new(dir.Schema.build(move attrs, move classes)?, std.crypto.SipKey.from_bytes([7; 16]), Vec.filled(32, 9), sec.Guid { b: [5; 16] })
+    d.now = 1800000000
+    d.begin()
+    d.provision(dir.NewForest { dns: "corp.example.test", netbios: "CORP", host: "dc1", admin_password: PW, machine_password: "machine-secret" })?
+    let c = dc.Core.new(move d, dc.Config {})
+    c.setup_dns()?
+    let _ = c.dit.commit()
+    c
+}
+
+/// A console and the server session at the other end of its connection.
+priv struct Desk {
+    console: Console
+    session: dc.Session
+    clock: u64 = 0
+}
+
+/// Let time pass, long enough for a search that waits for typing to stop.
+priv fn later(mut d: Desk, mut core: dc.Core) needs { dc.Store, dc.Files, std.sys.Random } {
+    d.clock += 1000
+    d.console.tick(d.clock)
+    pump(mut d, mut core)
+}
+
+priv fn pump(mut d: Desk, mut core: dc.Core) needs { dc.Store, dc.Files, std.sys.Random } {
+    for _round in 0..200 {
+        if d.console.link.out.is_empty() { return }
+        let sent = std.mem.take(mut d.console.link.out)
+        let out: Vec<u8> = []
+        let _ = d.session.feed(mut core, sent, mut out)
+        while d.session.paused { let _ = d.session.feed(mut core, [], mut out) }
+        d.console.receive(out)
+    }
+}
+
+priv fn does(mut d: Desk, mut core: dc.Core, move m: Msg) needs { dc.Store, dc.Files, std.sys.Random } {
+    d.console.apply(move m)
+    pump(mut d, mut core)
+}
+
+priv fn fill(mut d: Desk, user: str, password: str) {
+    d.console.server = Server { host: "dc1.corp.example.test", port: "636", ca_path: "/lab/ca.pem" }
+    d.console.apply(.Type { which: .User, text: user.clone() })
+    d.console.apply(.SecretClear(.SignIn))
+    d.console.apply(.SecretType { which: .SignIn, text: password.clone() })
+}
+
+priv fn open_desk(mut core: dc.Core, user: str, password: str) -> Desk needs { dc.Store, dc.Files, std.sys.Random } {
+    let d = Desk { console: Console.new(), session: dc.Session.new(core, .Tls, false) }
+    fill(mut d, user, password)
+    d.console.apply(.SignIn)
+    d.console.connected()
+    pump(mut d, mut core)
+    d
+}
+
+priv fn admin_desk(mut core: dc.Core) -> Desk needs { dc.Store, dc.Files, std.sys.Random } {
+    open_desk(mut core, "administrator@corp.example.test", PW)
+}
+
+/// The row of the folder on screen whose name is `name`.
+priv fn row_at(d: Desk, name: str) -> u64 {
+    let l = d.console.shown()
+    for i in 0u64..l.len() {
+        if l.row(i) is .Some(r) { if r.name == name { return i } }
+    }
+    999_999
+}
+
+priv fn names(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    let l = d.console.shown()
+    for i in 0u64..l.len() {
+        if l.row(i) is .Some(r) { out.push(r.name.clone()) }
+    }
+    out
+}
+
+priv fn expect_quiet(d: Desk) {
+    if d.console.notice is .Some(n) {
+        if n.bad { dbg(n.text.clone()) }
+        assert !n.bad
+    }
+}
+
+priv fn new_person(mut d: Desk, mut core: dc.Core, first: str, last: str, password: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .NewUser)
+    does(mut d, mut core, .Type { which: .First, text: first.clone() })
+    does(mut d, mut core, .Type { which: .Last, text: last.clone() })
+    does(mut d, mut core, .SecretType { which: .New, text: password.clone() })
+    does(mut d, mut core, .SecretType { which: .Again, text: password.clone() })
+    does(mut d, mut core, .Toggle(.MustChange))
+    does(mut d, mut core, .Submit)
+}
+
+priv fn new_ou(mut d: Desk, mut core: dc.Core, name: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .NewOu)
+    does(mut d, mut core, .Type { which: .Name, text: name.clone() })
+    does(mut d, mut core, .Submit)
+}
+
+priv fn new_group(mut d: Desk, mut core: dc.Core, name: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .NewGroup)
+    does(mut d, mut core, .Type { which: .Name, text: name.clone() })
+    does(mut d, mut core, .Submit)
+}
+
+/// Put `member` into the open group, choosing it in the picker.
+priv fn add_to_open_group(mut d: Desk, mut core: dc.Core, member: str) needs { dc.Store, dc.Files, std.sys.Random } {
+    does(mut d, mut core, .AddMembers)
+    does(mut d, mut core, .Type { which: .Picker, text: member.clone() })
+    later(mut d, mut core)
+    let found: str = ""
+    for r in d.console.sheet.results { if r.name == member { found = r.dn.clone() } }
+    assert !found.is_empty()
+    does(mut d, mut core, .Choose(found))
+    does(mut d, mut core, .Submit)
+}
+
+test "signing in shows the domain, the account and its folders" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        assert d.console.phase == .Ready
+        assert d.console.who == "CORP\\Administrator"
+        assert d.console.domain_dns == "corp.example.test"
+        let folders: Vec<str> = []
+        for i in d.console.tree_lines() { folders.push(d.console.tree[i].name.clone()) }
+        assert folders.contains("corp.example.test")
+        assert folders.contains("Users")
+        assert folders.contains("Domain Controllers")
+        assert !folders.contains("System")
+        assert names(d).contains("Users")
+        // No password is left in the console once it has been sent.
+        assert d.console.secret_len(.SignIn) == 0
+        assert d.console.link.out.is_empty()
+    }
+}
+
+test "a wrong password says so and keeps nothing" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = open_desk(mut core, "administrator@corp.example.test", "not-the-password")
+        assert d.console.phase == .SignedOut
+        assert d.console.refused == "The name or password is wrong."
+        assert d.console.secret_len(.SignIn) == 0
+        assert d.console.who.is_empty()
+    }
+}
+
+test "a user is made in an organisational unit, edited, disabled, reset and can sign in" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        new_ou(mut d, mut core, "People")
+        expect_quiet(d)
+        does(mut d, mut core, .OpenFolder("OU=People,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        expect_quiet(d)
+        assert !d.console.has_sheet
+        assert d.console.has_open
+        assert d.console.open.entry.text("sAMAccountName") == "ann.lee"
+        assert d.console.open.entry.text("userPrincipalName") == "ann.lee@corp.example.test"
+        assert names(d).contains("Ann Lee")
+        // Ann signs in with the password that was set.
+        let ann = open_desk(mut core, "ann.lee@corp.example.test", OTHER_PW)
+        assert ann.console.phase == .Ready
+
+        does(mut d, mut core, .Field { attr: "title", text: "Analyst" })
+        does(mut d, mut core, .Field { attr: "department", text: "Finance" })
+        assert d.console.open.draft.changes() == 2
+        does(mut d, mut core, .Save)
+        expect_quiet(d)
+        assert d.console.open.entry.text("title") == "Analyst"
+        assert !d.console.dirty()
+
+        does(mut d, mut core, .Disable)
+        assert d.console.has_confirm
+        assert d.console.confirm.lines[0].contains("Ann Lee")
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert d.console.open.entry.status() == .Disabled
+        let refused = open_desk(mut core, "ann.lee@corp.example.test", OTHER_PW)
+        assert refused.console.refused == "This account is disabled."
+        does(mut d, mut core, .Enable)
+        assert d.console.open.entry.status() == .Enabled
+
+        does(mut d, mut core, .ResetPassword)
+        does(mut d, mut core, .SecretType { which: .New, text: "short" })
+        does(mut d, mut core, .SecretType { which: .Again, text: "short" })
+        does(mut d, mut core, .Toggle(.MustChange))
+        does(mut d, mut core, .Submit)
+        // The policy refuses it, and the form stays to say why.
+        assert d.console.has_sheet
+        assert d.console.sheet.problem.contains("password")
+        does(mut d, mut core, .SecretClear(.New))
+        does(mut d, mut core, .SecretClear(.Again))
+        does(mut d, mut core, .SecretType { which: .New, text: "Ironbark-Ridge-Lamp-5" })
+        does(mut d, mut core, .SecretType { which: .Again, text: "Ironbark-Ridge-Lamp-5" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert !d.console.has_sheet
+        assert d.console.secret_len(.New) == 0
+        assert open_desk(mut core, "ann.lee@corp.example.test", "Ironbark-Ridge-Lamp-5").console.phase == .Ready
+    }
+}
+
+test "a locked account is shown as locked and unlocked" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+        for _i in 0..12 { let _ = open_desk(mut core, "bob.tan@corp.example.test", "wrong-wrong-wrong") }
+        does(mut d, mut core, .Refresh)
+        assert d.console.open.entry.status() == .Locked
+        assert d.console.can().unlock
+        does(mut d, mut core, .Unlock)
+        expect_quiet(d)
+        assert d.console.open.entry.status() == .Enabled
+        assert open_desk(mut core, "bob.tan@corp.example.test", OTHER_PW).console.phase == .Ready
+    }
+}
+
+test "nested groups show what a user is really in" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        new_group(mut d, mut core, "Developers")
+        expect_quiet(d)
+        does(mut d, mut core, .Turn(.Members))
+        add_to_open_group(mut d, mut core, "Ann Lee")
+        expect_quiet(d)
+        new_group(mut d, mut core, "Engineering")
+        does(mut d, mut core, .Turn(.Members))
+        add_to_open_group(mut d, mut core, "Developers")
+        expect_quiet(d)
+
+        let lines = d.console.open.member_lines()
+        assert lines.len() == 2
+        assert lines[0].depth == 0 && lines[0].row.name == "Developers"
+        assert lines[1].depth == 1 && lines[1].row.name == "Ann Lee"
+
+        does(mut d, mut core, .OpenDn("CN=Ann Lee,CN=Users,$DOMAIN"))
+        does(mut d, mut core, .Turn(.MemberOf))
+        let groups = d.console.open.group_lines()
+        let seen: Vec<str> = []
+        for l in groups { seen.push("${l.depth} ${l.row.name}") }
+        assert seen.contains("0 Developers")
+        assert seen.contains("1 Engineering")
+        assert seen.contains("0 Domain Users")
+        // The group that the primary group is in counts too.
+        assert seen.contains("1 Users")
+
+        does(mut d, mut core, .RemoveMember("CN=Developers,CN=Users,$DOMAIN"))
+        assert d.console.confirm.title == "Remove Ann Lee from Developers?"
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        let after: Vec<str> = []
+        for l in d.console.open.group_lines() { after.push(l.row.name.clone()) }
+        assert !after.contains("Developers")
+    }
+}
+
+test "two administrators cannot undo each other without seeing it" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = admin_desk(mut core)
+        does(mut one, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut one, mut core, "Ann", "Lee", OTHER_PW)
+        let two = admin_desk(mut core)
+        does(mut two, mut core, .OpenDn("CN=Ann Lee,CN=Users,$DOMAIN"))
+        assert two.console.open.loaded
+
+        does(mut one, mut core, .Field { attr: "title", text: "Analyst" })
+        does(mut two, mut core, .Field { attr: "title", text: "Manager" })
+        does(mut two, mut core, .Field { attr: "department", text: "Finance" })
+        does(mut one, mut core, .Save)
+        expect_quiet(one)
+        does(mut two, mut core, .Save)
+        // Nothing of the second save went through, and nothing typed is lost.
+        assert two.console.open.entry.text("title") == "Analyst"
+        assert two.console.open.entry.text("department") == ""
+        assert two.console.open.clash.contains("Job title")
+        let typed_title: str = ""
+        let theirs: str = ""
+        for f in two.console.open.draft.fields {
+            if f.attr == "title" {
+                typed_title = f.now.clone()
+                if f.theirs is .Some(t) { theirs = t.clone() }
+            }
+        }
+        assert typed_title == "Manager"
+        assert theirs == "Analyst"
+        does(mut two, mut core, .Save)
+        expect_quiet(two)
+        assert two.console.open.entry.text("title") == "Manager"
+        assert two.console.open.entry.text("department") == "Finance"
+    }
+}
+
+test "account options changed by two people are merged flag by flag" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let one = admin_desk(mut core)
+        does(mut one, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut one, mut core, "Ann", "Lee", OTHER_PW)
+        let two = admin_desk(mut core)
+        does(mut two, mut core, .OpenDn("CN=Ann Lee,CN=Users,$DOMAIN"))
+        does(mut two, mut core, .Flag(UAC_NEVER_EXPIRES))
+        does(mut one, mut core, .Flag(UAC_DISABLED))
+        does(mut one, mut core, .Save)
+        does(mut two, mut core, .Save)
+        assert !two.console.open.clash.is_empty()
+        does(mut two, mut core, .Save)
+        let uac = two.console.open.entry.int("userAccountControl")
+        assert uac & UAC_DISABLED != 0
+        assert uac & UAC_NEVER_EXPIRES != 0
+    }
+}
+
+test "moving away from unsaved edits asks first" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        does(mut d, mut core, .Field { attr: "title", text: "Analyst" })
+        does(mut d, mut core, .OpenDn("CN=Guest,CN=Users,$DOMAIN"))
+        assert d.console.held.is_some()
+        assert d.console.open.entry.name() == "Ann Lee"
+        does(mut d, mut core, .KeepEditing)
+        assert d.console.held.is_none()
+        assert d.console.dirty()
+        does(mut d, mut core, .OpenDn("CN=Guest,CN=Users,$DOMAIN"))
+        does(mut d, mut core, .Save)
+        assert d.console.open.entry.name() == "Guest"
+        does(mut d, mut core, .OpenDn("CN=Ann Lee,CN=Users,$DOMAIN"))
+        assert d.console.open.entry.text("title") == "Analyst"
+        does(mut d, mut core, .Field { attr: "title", text: "Other" })
+        does(mut d, mut core, .CloseObject)
+        does(mut d, mut core, .DropEdits)
+        assert !d.console.has_open
+    }
+}
+
+test "objects are renamed, moved and deleted, and a folder says what goes with it" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        new_ou(mut d, mut core, "People")
+        new_ou(mut d, mut core, "Leavers")
+        does(mut d, mut core, .OpenFolder("OU=People,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+
+        does(mut d, mut core, .OpenDn("CN=Ann Lee,OU=People,$DOMAIN"))
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .Name, text: "Ann Lee-Smith" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert d.console.open.entry.dn == "CN=Ann Lee-Smith,OU=People,$DOMAIN"
+        assert d.console.open.entry.text("displayName") == "Ann Lee-Smith"
+
+        does(mut d, mut core, .CloseObject)
+        does(mut d, mut core, .MarkAll)
+        assert d.console.targets().len() == 2
+        does(mut d, mut core, .Move)
+        does(mut d, mut core, .MoveInto("OU=Leavers,$DOMAIN"))
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert names(d).is_empty()
+
+        does(mut d, mut core, .OpenFolder(DOMAIN))
+        does(mut d, mut core, .Cursor(0))
+        let at = row_at(d, "Leavers")
+        does(mut d, mut core, .Mark(at))
+        does(mut d, mut core, .Delete)
+        assert !d.console.confirm.counting
+        assert d.console.confirm.lines.any({ l => l.contains("2 objects") })
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert !names(d).contains("Leavers")
+    }
+}
+
+test "the recycle bin brings a user back into its groups" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        let on: ldap.Op = .Modify { dn: "", mods: [dir.Mod { kind: .Replace, attr: "enableOptionalFeature", values: [dir.text_bytes("CN=Partitions,CN=Configuration,$DOMAIN:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")] }] }
+        d.console.start("on", [Step { what: "turn on the recycle bin", op: on }], .Reload, "")
+        pump(mut d, mut core)
+        expect_quiet(d)
+        d.console.link.search(.Features, Search { base: "CN=Partitions,CN=Configuration,$DOMAIN", scope: BASE, filter: everything(), attrs: ["msDS-EnabledFeature"] })
+        pump(mut d, mut core)
+        assert d.console.recycle_bin
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_group(mut d, mut core, "Developers")
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        does(mut d, mut core, .AddToGroup)
+        does(mut d, mut core, .Type { which: .Picker, text: "Develop" })
+        later(mut d, mut core)
+        does(mut d, mut core, .Choose("CN=Developers,CN=Users,$DOMAIN"))
+        assert d.console.sheet.chosen.len() == 1
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert d.console.open.entry.texts("memberOf").contains("CN=Developers,CN=Users,$DOMAIN")
+        does(mut d, mut core, .Delete)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert !d.console.has_open
+
+        does(mut d, mut core, .ShowBin)
+        assert names(d).contains("Ann Lee")
+        let at = row_at(d, "Ann Lee")
+        does(mut d, mut core, .Mark(at))
+        does(mut d, mut core, .Restore)
+        assert d.console.confirm.lines[0].contains("Users")
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert !names(d).contains("Ann Lee")
+        does(mut d, mut core, .ShowFolder)
+        does(mut d, mut core, .OpenDn("CN=Ann Lee,CN=Users,$DOMAIN"))
+        assert d.console.open.entry.texts("memberOf").contains("CN=Developers,CN=Users,$DOMAIN")
+    }
+}
+
+test "an account with few rights sees what it may not do" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+        let ann = open_desk(mut core, "ann.lee@corp.example.test", OTHER_PW)
+        does(mut ann, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        does(mut ann, mut core, .OpenDn("CN=Bob Tan,CN=Users,$DOMAIN"))
+        for f in ann.console.open.draft.fields { assert !f.writable }
+        assert !ann.console.open.draft.uac_writable
+        does(mut ann, mut core, .Disable)
+        does(mut ann, mut core, .Yes)
+        if ann.console.notice is .Some(n) {
+            assert n.bad
+            assert n.text.contains("does not have the right")
+        } else {
+            assert false
+        }
+        does(mut ann, mut core, .Delete)
+        does(mut ann, mut core, .Yes)
+        does(mut d, mut core, .Refresh)
+        assert names(d).contains("Bob Tan")
+    }
+}
+
+test "hostile names are stored as they are and shown as plain text" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        does(mut d, mut core, .NewGroup)
+        let nasty: str = "a,b=c+d<e>f#g;h\\i\"j)(objectClass=*"
+        does(mut d, mut core, .Type { which: .Name, text: nasty.clone() })
+        does(mut d, mut core, .Type { which: .Account, text: "nasty" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert names(d).contains(nasty)
+        does(mut d, mut core, .Type { which: .Query, text: ")(objectClass=*" })
+        does(mut d, mut core, .Search)
+        assert names(d).len() == 1
+        does(mut d, mut core, .ClearSearch)
+
+        // A name made to read backwards shows the character that does it.
+        d.console.link.send(.Me, .Modify { dn: "CN=Guest,CN=Users,$DOMAIN", mods: [dir.Mod { kind: .Replace, attr: "description", values: [dir.text_bytes("safe‮gnp.exe\nsecond line")] }] }, [])
+        pump(mut d, mut core)
+        does(mut d, mut core, .OpenDn("CN=Guest,CN=Users,$DOMAIN"))
+        let text = d.console.open.entry.text("description")
+        assert shown(text) == "safe⟨U+202E⟩gnp.exe⟨U+000A⟩second line"
+        assert !shown(text).contains("\n")
+    }
+}
+
+test "a lost connection in the middle of a save keeps the edits and says the change may not have happened" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        does(mut d, mut core, .Field { attr: "title", text: "Analyst" })
+        d.console.apply(.Save)
+        // The request never arrives.
+        d.console.link.out.clear()
+        d.console.disconnected("The connection was closed.")
+        assert d.console.phase == .Lost
+        assert d.console.dirty()
+        if d.console.notice is .Some(n) { assert n.text.contains("may or may not") } else { assert false }
+        // Nothing can be sent until the password is typed again.
+        does(mut d, mut core, .Save)
+        assert d.console.link.out.is_empty()
+        d.session = dc.Session.new(core, .Tls, false)
+        fill(mut d, "administrator@corp.example.test", PW)
+        d.console.apply(.SignIn)
+        d.console.connected()
+        pump(mut d, mut core)
+        assert d.console.phase == .Ready
+        assert d.console.dirty()
+        does(mut d, mut core, .Save)
+        expect_quiet(d)
+        assert d.console.open.entry.text("title") == "Analyst"
+    }
+}
+
+test "a server that sends junk or endless data is dropped" {
+    let c = Console.new()
+    c.phase = .Ready
+    c.domain_dn = DOMAIN
+    c.link.send(.Me, .Unbind, [])
+    c.receive([0x30, 0x84, 0x7f, 0xff, 0xff, 0xff, 0x00])
+    assert c.phase == .Lost
+    assert c.refused.contains("more than the console accepts")
+
+    let d = Console.new()
+    d.phase = .Ready
+    d.domain_dn = DOMAIN
+    d.link.send(.Me, .Unbind, [])
+    d.receive(dir.text_bytes("HTTP/1.1 200 OK\r\n\r\n"))
+    assert d.phase == .Lost
+
+    // An answer to a question that was never asked.
+    let e = Console.new()
+    e.phase = .Ready
+    e.domain_dn = DOMAIN
+    e.receive(ldap.encode_result(77, ldap.R_DONE, ldap.Outcome {}, []))
+    assert e.phase == .Lost
+}
+
+test "a silent server is given up on" {
+    let c = Console.new()
+    c.phase = .Ready
+    c.domain_dn = DOMAIN
+    c.tick(1000)
+    c.link.send(.Me, .Unbind, [])
+    c.tick(30_000)
+    assert c.phase == .Ready
+    c.tick(62_000)
+    assert c.phase == .Lost
+}
+
+test "search finds people by name, account and e-mail" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Priya", "Nair", OTHER_PW)
+        does(mut d, mut core, .Field { attr: "mail", text: "pn@example.test" })
+        does(mut d, mut core, .Save)
+        expect_quiet(d)
+        for q in ["priya", "priya.nair", "pn@example"] {
+            does(mut d, mut core, .Type { which: .Query, text: q.clone() })
+            does(mut d, mut core, .Search)
+            assert d.console.place == .Search
+            assert names(d).contains("Priya Nair")
+        }
+        does(mut d, mut core, .Type { which: .Query, text: "nobody-at-all" })
+        later(mut d, mut core)
+        assert names(d).is_empty()
+    }
+}
+
+test "ten thousand objects are filtered, sorted and paged through" {
+    let l = Listing.new()
+    for i in 0u64..10_000 {
+        let n = (i * 7919) % 10_000
+        l.rows.push(row_of(Entry { dn: "CN=u$n,$DOMAIN", attrs: [("objectClass", [dir.text_bytes("user")]), ("name", [dir.text_bytes("User $n")])] }))
+    }
+    l.arrange()
+    assert l.len() == 10_000
+    if l.row(0) is .Some(r) { assert r.name == "User 0" } else { assert false }
+    l.go(100_000, 30)
+    assert l.cursor == 9_999
+    assert l.top == 9_970
+    l.quick = "user 123"
+    l.arrange()
+    assert l.len() == 11
+}
+
+test "dates and account expiry round-trip" {
+    let .Some(v) = date_to_filetime("2027-03-31") else { return }
+    assert filetime_to_date(v) == "2027-03-31"
+    assert date_to_filetime("").is_some()
+    assert date_to_filetime("31/03/2027").is_none()
+    assert filetime_to_date(std.i64.MAX) == ""
+}

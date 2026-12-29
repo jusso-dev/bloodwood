@@ -1,0 +1,188 @@
+/// An object as the server sent it, and what can be told from it.
+namespace admin
+
+pub struct Entry {
+    pub dn: str = ""
+    pub attrs: Vec<(str, Vec<Vec<u8>>)> = []
+}
+
+/// The index of an attribute, whatever case the server wrote its name in.
+priv fn find(e: Entry, name: str) -> Option<u64> {
+    let want = std.text.lower(name)
+    for i in 0u64..e.attrs.len() {
+        if std.text.lower(e.attrs[i].0) == want { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Entry.values(e: Entry, name: str) -> Vec<Vec<u8>> {
+    if find(e, name) is .Some(i) { return e.attrs[i].1.clone() }
+    []
+}
+
+pub fn Entry.text(e: Entry, name: str) -> str {
+    if find(e, name) is .Some(i) {
+        if e.attrs[i].1.len() > 0 { return dir.bytes_text(e.attrs[i].1[0]) }
+    }
+    ""
+}
+
+pub fn Entry.texts(e: Entry, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if find(e, name) is .Some(i) {
+        for v in e.attrs[i].1 { out.push(dir.bytes_text(v)) }
+    }
+    out
+}
+
+pub fn Entry.int(e: Entry, name: str) -> i64 {
+    dir.parse_i64(dir.text_bytes(e.text(name))) ?? 0
+}
+
+pub fn Entry.has(e: Entry, name: str) -> bool { find(e, name).is_some() }
+
+pub fn Entry.has_class(e: Entry, class: str) -> bool {
+    let want = std.text.lower(class)
+    for c in e.texts("objectClass") {
+        if std.text.lower(c) == want { return true }
+    }
+    false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Domain, Ou, Container, User, Group, Computer, Contact, Other }
+
+pub fn Entry.kind(e: Entry) -> Kind {
+    // A computer is a user too, so it is asked about first.
+    if e.has_class("computer") { return .Computer }
+    if e.has_class("user") || e.has_class("inetOrgPerson") { return .User }
+    if e.has_class("group") { return .Group }
+    if e.has_class("organizationalUnit") { return .Ou }
+    if e.has_class("contact") { return .Contact }
+    if e.has_class("domainDNS") { return .Domain }
+    if e.has_class("container") || e.has_class("builtinDomain") || e.has_class("lostAndFound") { return .Container }
+    .Other
+}
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Domain => "Domain"
+        .Ou => "Organisational unit"
+        .Container => "Container"
+        .User => "User"
+        .Group => "Group"
+        .Computer => "Computer"
+        .Contact => "Contact"
+        .Other => "Object"
+    }
+}
+
+/// Objects can be put inside these.
+pub fn Kind.holds_objects(k: Kind) -> bool {
+    k == .Domain || k == .Ou || k == .Container
+}
+
+// The flags of userAccountControl that the console reads or changes (MS-ADTS section 2.2.16).
+pub const UAC_DISABLED: i64 = 0x2
+pub const UAC_LOCKOUT: i64 = 0x10
+pub const UAC_NO_PASSWORD: i64 = 0x20
+pub const UAC_NORMAL: i64 = 0x200
+pub const UAC_WORKSTATION: i64 = 0x1000
+pub const UAC_SERVER: i64 = 0x2000
+pub const UAC_NEVER_EXPIRES: i64 = 0x10000
+pub const UAC_SMARTCARD: i64 = 0x40000
+pub const UAC_TRUSTED: i64 = 0x80000
+pub const UAC_NOT_DELEGATED: i64 = 0x100000
+pub const UAC_NO_PREAUTH: i64 = 0x400000
+pub const UAC_EXPIRED: i64 = 0x800000
+pub const UAC_TRUSTED_TO_DELEGATE: i64 = 0x1000000
+
+@derive(Copy, Eq, Show)
+pub enum Status { Plain, Enabled, Disabled, Locked, Expired }
+
+/// Whether an account can sign in. Objects that are not accounts are `.Plain`.
+pub fn Entry.status(e: Entry) -> Status {
+    if !e.has("userAccountControl") { return .Plain }
+    let set = e.int("userAccountControl")
+    let now = e.int("msDS-User-Account-Control-Computed")
+    if set & UAC_DISABLED != 0 { return .Disabled }
+    if now & UAC_LOCKOUT != 0 { return .Locked }
+    if now & UAC_EXPIRED != 0 && e.has_class("user") && !e.has_class("computer") { return .Expired }
+    .Enabled
+}
+
+pub fn Status.label(s: Status) -> str {
+    match s {
+        .Plain => ""
+        .Enabled => "Enabled"
+        .Disabled => "Disabled"
+        .Locked => "Locked out"
+        .Expired => "Password expired"
+    }
+}
+
+/// The name of an object: its `name`, or else the value of its first RDN.
+pub fn Entry.name(e: Entry) -> str {
+    let n = e.text("name")
+    if n.is_empty() { rdn_value(e.dn) } else { n }
+}
+
+pub fn rdn_value(dn: str) -> str {
+    let parts = dir.parse_dn(dn) catch { _ => return dn.clone() }
+    if parts.len() == 0 { return "" }
+    parts[0].value.clone()
+}
+
+/// The name of the object that holds `dn`.
+pub fn parent_dn(dn: str) -> str {
+    let parts = dir.parse_dn(dn) catch { _ => return "" }
+    if parts.len() < 2 { return "" }
+    dir.format_dn(parts.view_of()[1..])
+}
+
+pub fn same_dn(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+/// `dn` is `base` or inside it.
+pub fn within(dn: str, base: str) -> bool {
+    let d = std.text.lower(dn)
+    let b = std.text.lower(base)
+    d == b || d.ends_with(",$b")
+}
+
+/// Where an object is, the way people read it: `corp.example.test / People / Sales`.
+pub fn path_of(dn: str) -> str {
+    let parts = dir.parse_dn(dn) catch { _ => return dn.clone() }
+    let domain: str = ""
+    let names: Vec<str> = []
+    for p in parts {
+        if std.text.lower(p.attr) == "dc" {
+            if !domain.is_empty() { domain.push(".") }
+            domain.push(p.value)
+        } else {
+            names.push(p.value.clone())
+        }
+    }
+    let out = shown(domain)
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        out.push(" / ")
+        out.push(shown(names[i]))
+    }
+    out
+}
+
+pub fn dns_of(dn: str) -> str { dir.dn_to_dns(dn) }
+
+/// Containers that a new domain keeps for itself. Not every server marks them as advanced.
+priv const SYSTEM_FOLDERS: [str; 5] = ["cn=system", "cn=program data", "cn=lostandfound", "cn=ntds quotas", "cn=tpm devices"]
+
+/// Objects that are only shown to someone who asks to see everything.
+pub fn Entry.advanced(e: Entry) -> bool {
+    if e.text("showInAdvancedViewOnly") == "TRUE" { return true }
+    let parts = dir.parse_dn(e.dn) catch { _ => return false }
+    if parts.len() < 2 || std.text.lower(parts[1].attr) != "dc" { return false }
+    let rdn = std.text.lower("${parts[0].attr}=${parts[0].value}")
+    for s in SYSTEM_FOLDERS { if s == rdn { return true } }
+    false
+}

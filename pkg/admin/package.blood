@@ -1,0 +1,15 @@
+/// The logic of the administration console: an LDAP session, the objects it shows, and the jobs
+/// an administrator does. Bytes go in and come out, so it has no host access at all.
+Package {
+    name: "admin"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "asn1", caps: [] }
+        Dep { name: "dir", caps: [] }
+        Dep { name: "ldap", caps: [] }
+        Dep { name: "sec", caps: [] }
+    ]
+    test_deps: [Dep { name: "dc", caps: [] }]
+}

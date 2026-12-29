@@ -1,0 +1,369 @@
+/// What each answer from the server does.
+namespace admin
+
+/// Take bytes from the server.
+pub fn Console.receive(mut c: Console, bytes: [u8]) {
+    let done = c.link.feed(bytes) catch {
+        LinkError.Garbled => {
+            c.disconnected("The server sent something that is not LDAP, so the connection was closed.")
+            return
+        }
+        LinkError.TooMuch => {
+            c.disconnected("The server sent more than the console accepts, so the connection was closed.")
+            return
+        }
+    }
+    c.heard_ms = c.now_ms
+    for d in done { c.take(d) }
+}
+
+priv fn Console.take(mut c: Console, d: Done) {
+    match d.purpose {
+        .Bind => c.signed_in(d)
+        .RootDse => c.arrived(d)
+        .Me => {}
+        .Features => {
+            for e in d.entries {
+                // The recycle bin's identifier in the list of optional features.
+                for f in e.texts("msDS-EnabledFeature") { if std.text.lower(f).contains("recycle bin") { c.recycle_bin = true } }
+            }
+        }
+        .Tree { gen } => if gen == c.tree_gen { c.grew(d) }
+        .Listing { gen } => if gen == c.list_gen { c.listed(d) }
+        .Found { gen } => if gen == c.found_gen { c.searched(d) }
+        .Deleted { gen } => if gen == c.bin_gen { c.binned(d) }
+        .Object { gen } => if gen == c.object_gen { c.opened_object(d) }
+        .Groups { gen } => if gen == c.groups_gen { c.gathered(d, true) }
+        .Members { gen } => if gen == c.members_gen { c.gathered(d, false) }
+        .Picker { gen } => if gen == c.picker_gen { c.offered(d) }
+        .Children { gen } => if gen == c.count_gen { c.counted(d) }
+        .Step { job } => c.stepped(job, d)
+    }
+}
+
+priv fn Console.signed_in(mut c: Console, d: Done) {
+    if c.phase != .SigningIn { return }
+    if d.code != 0 {
+        let why = sign_in_failure(d.code, d.text)
+        c.link = Link.new()
+        c.wants.hang_up = true
+        c.unreachable(why)
+        return
+    }
+    c.link.search(.RootDse, Search {
+        base: "", scope: BASE, filter: everything(),
+        attrs: ["defaultNamingContext", "configurationNamingContext", "msDS-PrincipalName"],
+    })
+}
+
+priv fn Console.arrived(mut c: Console, d: Done) {
+    if d.code != 0 || d.entries.is_empty() {
+        c.disconnected("The server did not say which domain it serves.")
+        return
+    }
+    let e = d.entries[0].clone()
+    let domain = e.text("defaultNamingContext")
+    let again = !c.domain_dn.is_empty() && same_dn(c.domain_dn, domain) && std.text.lower(c.who) == std.text.lower(e.text("msDS-PrincipalName"))
+    if !again {
+        // A different account or domain: nothing from before may be shown to it.
+        c.tree.clear()
+        c.opened = Set.new()
+        c.folder = ""
+        c.list.clear()
+        c.found.clear()
+        c.bin.clear()
+        c.close_object()
+        c.drop_sheet()
+        c.close_question()
+        c.place = .Folder
+        c.query = ""
+        c.asked = ""
+    }
+    c.who = e.text("msDS-PrincipalName")
+    if c.who.is_empty() { c.who = c.user.clone() }
+    c.domain_dn = domain.clone()
+    c.domain_dns = dns_of(domain)
+    c.config_dn = e.text("configurationNamingContext")
+    c.phase = .Ready
+    c.refused = ""
+    c.link.search(.Features, Search {
+        base: "CN=Partitions,${c.config_dn}", scope: BASE, filter: everything(), attrs: ["msDS-EnabledFeature"],
+    })
+    if c.folder.is_empty() {
+        c.folder = domain.clone()
+        let _ = c.opened.insert(std.text.lower(domain))
+    }
+    c.load_tree()
+    if again { c.refresh() } else { c.load_folder(false) }
+}
+
+priv fn Console.grew(mut c: Console, d: Done) {
+    for e in d.entries { c.tree_rows.push(e.clone()) }
+    if !d.complete { return }
+    let rows = std.mem.take(mut c.tree_rows)
+    c.tree = build_tree(rows, c.domain_dn)
+}
+
+priv fn Console.listed(mut c: Console, d: Done) {
+    for e in d.entries { c.list.rows.push(row_of(e)) }
+    c.list.loading = !d.complete
+    if d.complete && d.code != 0 {
+        c.list.problem = refusal("list this folder", d.code, d.text)
+        // A folder that is gone gives way to the domain.
+        if d.code == dir.NO_SUCH_OBJECT && !same_dn(c.folder, c.domain_dn) {
+            c.open_folder(c.domain_dn.clone())
+            c.complain("That folder no longer exists.")
+        }
+    }
+    c.list.advanced = c.advanced
+    c.list.arrange()
+}
+
+priv fn Console.searched(mut c: Console, d: Done) {
+    for e in d.entries { c.found.rows.push(row_of(e)) }
+    c.found.loading = !d.complete
+    if d.code == dir.SIZE_LIMIT { c.found_capped = true }
+    else if d.code != 0 { c.found.problem = refusal("search", d.code, d.text) }
+    c.found.advanced = c.advanced
+    c.found.arrange()
+}
+
+priv fn Console.binned(mut c: Console, d: Done) {
+    for e in d.entries { c.bin.rows.push(deleted_row_of(e)) }
+    c.bin.loading = !d.complete
+    if d.complete && d.code != 0 { c.bin.problem = refusal("read the recycle bin", d.code, d.text) }
+    c.bin.arrange()
+}
+
+priv fn Console.opened_object(mut c: Console, d: Done) {
+    let got: Option<Entry> = if d.entries.is_empty() { .None } else { .Some(d.entries[0].clone()) }
+    let reload_groups = false
+    let reload_members = false
+    let clash: str = ""
+    let gone = false
+    if c.has_open {
+        if got is .Some(e) {
+            let fresh = form_for(e)
+            if c.open.loaded && c.open.draft.dirty() {
+                let both = c.open.draft.rebase(fresh)
+                if !both.is_empty() {
+                    clash = "Someone else changed ${std.text.join(both, ", ")} while you were editing. Your text is still here; check it and save again, or discard it."
+                } else if !c.open.clash.is_empty() {
+                    clash = "This changed on the server while you were editing. Your edits are kept; save again to apply them."
+                }
+            } else {
+                c.open.draft = fresh
+            }
+            c.open.kind = e.kind()
+            c.open.dn = e.dn.clone()
+            c.open.entry = e.clone()
+            c.open.loaded = true
+            c.open.gone = false
+            c.open.saving = false
+            c.open.clash = clash.clone()
+            if !pages_for(c.open.kind).contains(c.open.page) { c.open.page = .General }
+            c.open.groups_loaded = false
+            c.open.members_loaded = false
+            reload_groups = c.open.page == .MemberOf
+            reload_members = c.open.page == .Members
+        } else {
+            if c.open.loaded && c.open.draft.dirty() {
+                c.open.gone = true
+                c.open.saving = false
+                c.open.clash = "This object was deleted or moved by someone else. What you typed is still here, but cannot be saved."
+            } else {
+                gone = true
+            }
+        }
+    }
+    if gone {
+        c.close_object()
+        if d.code != 0 && d.code != dir.NO_SUCH_OBJECT { c.complain(refusal("open that object", d.code, d.text)) }
+        else { c.complain("That object no longer exists.") }
+    }
+    if reload_groups { c.load_groups() }
+    if reload_members { c.load_members() }
+}
+
+priv fn membership_of(e: Entry) -> Membership {
+    let row = row_of(e)
+    let v = e.values("objectSid")
+    let rid: i64 = 0
+    if v.len() > 0 {
+        let s = sec.Sid.from_bytes(v[0]) catch { _ => sec.Sid { b: [] } }
+        rid = s.rid().to_i64()
+    }
+    Membership { row, member_of: e.texts("memberOf"), primary_group: e.int("primaryGroupID"), rid }
+}
+
+priv fn by_name(a: Membership, b: Membership) -> Ordering {
+    let x = folded(a.row.name)
+    let y = folded(b.row.name)
+    if x < y { .Less } else if x > y { .Greater } else { .Equal }
+}
+
+priv fn Console.gathered(mut c: Console, d: Done, groups: bool) {
+    let found: Vec<Membership> = []
+    for e in d.entries { found.push(membership_of(e)) }
+    let failed: str = if d.complete && d.code != 0 && d.code != dir.SIZE_LIMIT { refusal("work out the memberships", d.code, d.text) } else { "" }
+    if c.has_open {
+        if groups {
+            if !c.open.groups_loaded { c.open.groups.clear() }
+            c.open.groups.append_move(found)
+            c.open.groups_loaded = d.complete
+            if d.complete { c.open.groups.sort_by(by_name) }
+        } else {
+            if !c.open.members_loaded { c.open.members.clear() }
+            c.open.members.append_move(found)
+            c.open.members_loaded = d.complete
+            if d.complete { c.open.members.sort_by(by_name) }
+        }
+    }
+    if !failed.is_empty() { c.complain(failed) }
+}
+
+priv fn Console.offered(mut c: Console, d: Done) {
+    if c.has_sheet {
+        c.sheet.results.clear()
+        for e in d.entries { c.sheet.results.push(row_of(e)) }
+        c.sheet.results.sort_by({ a, b => if folded(a.name) < folded(b.name) { .Less } else if folded(a.name) > folded(b.name) { .Greater } else { .Equal } })
+        c.sheet.searching = false
+    }
+}
+
+priv fn Console.counted(mut c: Console, d: Done) {
+    if c.has_confirm {
+        if !d.complete {
+            // Pages of a count carry only names, which are added up as they arrive.
+            c.confirm.inside += d.entries.len()
+            return
+        }
+        c.confirm.inside += d.entries.len()
+        c.confirm.counted += 1
+        if c.confirm.counted < c.confirm.folders { return }
+        // Each folder is counted with itself.
+        let inside = c.confirm.inside - std.num.min(c.confirm.inside, c.confirm.folders)
+        c.confirm.counting = false
+        if inside > 0 {
+            c.confirm.lines.push("WHAT IS INSIDE IS DELETED TOO: $inside ${if inside == 1 { "object" } else { "objects" }}.")
+            for s in mut c.confirm.steps {
+                if s.op is .Delete { .. } { s.controls = [ldap.Control { oid: TREE_DELETE, critical: true }] }
+            }
+        }
+    }
+}
+
+priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
+    let over = false
+    if c.has_job {
+        if c.job.id != job { return }
+        if d.code != 0 {
+            let what = c.job.current() ?? "do that"
+            c.job.failures.push(refusal(what, d.code, d.text))
+            c.job.last_code = d.code
+        }
+        c.job.at += 1
+        over = c.job.at >= c.job.steps.len()
+    } else {
+        return
+    }
+    if over { c.finish() } else { c.send_step() }
+}
+
+/// Every step has been answered: say what happened and show the directory as it now is.
+priv fn Console.finish(mut c: Console) {
+    if !c.has_job { return }
+    let job = std.mem.replace(mut c.job, Job {})
+    c.has_job = false
+    let failed = job.failures.len()
+    let worked = job.steps.len() - failed
+    let message: str = if failed == 0 { job.done_text.clone() }
+        else if job.steps.len() == 1 { job.failures[0].clone() }
+        else if worked == 0 { "Nothing was changed. ${job.failures[0]}" }
+        else { "$worked of ${job.steps.len()} done. ${std.text.join(job.failures, " ")}" }
+    let bad = failed > 0
+    // A form that failed stays, with what was typed, and says why.
+    let form_stays = false
+    if c.has_sheet {
+        if c.sheet.busy {
+            c.sheet.busy = false
+            if bad && worked == 0 {
+                c.sheet.problem = message.clone()
+                form_stays = true
+            } else {
+                c.drop_sheet()
+            }
+        }
+    }
+    if form_stays { return }
+    c.drop_new_password()
+    if job.after == .Saved {
+        if c.has_open {
+            c.open.saving = false
+            if bad {
+                // Perhaps someone else changed it: read it again, under what was typed.
+                c.open.clash = "not saved"
+            }
+        }
+        if !bad { c.saved() }
+        else {
+            c.complain(message)
+            let dn: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }
+            if dn is .Some(n) { c.load_object(n) }
+            c.held = .None
+            return
+        }
+    }
+    c.notice = .Some(Notice { text: message, bad })
+    c.unmark()
+    if job.after == .ReloadTree || job.after == .Restored { c.load_tree() }
+    if job.after == .Restored {
+        c.load_bin()
+        c.load_folder(true)
+        return
+    }
+    if job.after == .Created || (!job.show.is_empty() && !bad) {
+        c.place = .Folder
+        let parent = parent_dn(job.show)
+        if !same_dn(parent, c.folder) { c.open_folder(parent) } else { c.load_folder(true) }
+        c.close_object()
+        c.open_dn(job.show)
+        return
+    }
+    // What was deleted or moved away is no longer there to show.
+    let closing = false
+    if c.has_open {
+        for s in job.steps {
+            if gone_with(s, c.open.dn) { closing = true }
+        }
+    }
+    if closing { c.close_object() }
+    c.refresh()
+}
+
+priv fn gone_with(s: Step, dn: str) -> bool {
+    match s.op {
+        .Delete { dn: target } => within(dn, target)
+        .ModifyDn { dn: target, parent, .. } => parent.is_some() && within(dn, target)
+        _ => false
+    }
+}
+
+/// The edits are on the server: show what it holds now, and go on to where the person was going.
+priv fn Console.saved(mut c: Console) {
+    c.discard_after_save()
+    let next = std.mem.take(mut c.held)
+    if next is .Some(n) { c.apply(n.duplicate()) }
+}
+
+priv fn Console.discard_after_save(mut c: Console) {
+    if c.has_open {
+        for f in mut c.open.draft.fields {
+            f.was = f.now.clone()
+            f.theirs = .None
+        }
+        c.open.draft.uac_was = c.open.draft.uac_now
+        c.open.draft.must_was = c.open.draft.must_now
+        c.open.clash = ""
+    }
+}

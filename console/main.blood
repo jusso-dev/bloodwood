@@ -1,0 +1,179 @@
+/// The program: it opens the window, owns the socket and passes messages between them.
+namespace console
+
+priv const USAGE: str = r"Bloodwood Console: manage a Bloodwood directory in a window.
+
+  bloodwood-console [--host NAME] [--port 636] [--address IP] [--ca FILE] [--user ACCOUNT] [--dark]
+
+The options only fill in the sign-in form. The password is always typed into the window.
+"
+
+pub const WIDE: f32 = 1280.0
+pub const HIGH: f32 = 820.0
+
+/// Fill the sign-in form from the command line.
+pub fn prefill(mut c: admin.Console, args: Vec<str>) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--dark" {
+            c.dark = true
+            i += 1
+            continue
+        }
+        if i + 1 >= args.len() { return false }
+        let v = args[i + 1].clone()
+        match a {
+            "--host" => c.server.host = v
+            "--port" => c.server.port = v
+            "--address" => c.server.address = v
+            "--ca" => c.server.ca_path = v
+            "--user" => c.user = v
+            _ => return false
+        }
+        i += 2
+    }
+    true
+}
+
+/// The window, the socket and the scene that goes with them.
+pub struct Runtime {
+    pub sh: ui.Window
+    pub w: ui.Scene<admin.Msg>
+    pub wire: Wire = .{}
+    priv events: buf<ui.engine.HostEvent>
+    priv dark: bool = false
+}
+
+pub fn Runtime.open(title: str, c: admin.Console) -> Runtime needs { ui.WindowHost } {
+    let theme: ui.tokens.Theme = if c.dark { .Dark } else { .Light }
+    let sh = ui.Window.open(WIDE, HIGH, title, theme, ui.SurfaceMode.Standard {})
+    let _ = sh.set_min_size(1000.0, 640.0)
+    let w = ui.Scene.open<admin.Msg>(4096, WIDE, HIGH)
+    let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    Runtime { sh, w, events: std.buf.filled<ui.engine.HostEvent>(64, none), dark: c.dark }
+}
+
+pub fn text_engine() -> ui.OutlineText { ui.OutlineText { advance: 7.0 } }
+
+/// Apply a message, and move the keyboard where the message asks.
+pub fn handle(mut c: admin.Console, move msg: admin.Msg, move cmds: ui.Cmds<admin.Msg>) -> ui.Cmds<admin.Msg> {
+    let search = msg == .FocusSearch
+    c.apply(move msg)
+    if search { cmds.focus(ui.key("app").child("root").child("top").child("search").child("box").child("line").child("in")) }
+    move cmds
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Take the events that are waiting. False once the window is to close.
+pub fn Runtime.events_in(mut r: Runtime, mut c: admin.Console, wait_ms: u64) -> bool needs { ui.WindowHost } {
+    let n = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut r.events, 0u64, 64u64)
+        r.sh.poll_window(wait_ms, mut into, mut r.w, text_engine())
+    }
+    for i in 0..n {
+        let ev = r.events.get(i)
+        if ev.kind == ui.engine.EV_QUIT {
+            // Closing with unsaved edits asks first, and the window stays for the question.
+            c.apply(.CloseWindow)
+            if c.wants.close { return false }
+            r.sh.set_visible(true)
+            r.w.invalidate()
+            continue
+        }
+        if !r.sh.route_event_with(ev, mut r.w, mut c, draw, { mut c, move msg, move cmds => handle(mut c, move msg, move cmds) }) { return false }
+    }
+    !c.wants.close
+}
+
+/// Do what the console cannot do for itself, and draw a frame if anything changed.
+pub fn Runtime.turn(mut r: Runtime, mut c: admin.Console)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock }
+{
+    let size = r.w.draft.vp()
+    let fits = rows_that_fit(size.h)
+    if fits != c.height {
+        c.height = fits
+        r.w.invalidate()
+    }
+    if c.wants.hang_up {
+        c.wants.hang_up = false
+        r.wire.close()
+        r.w.invalidate()
+    }
+    if c.wants.paste is .Some(which) {
+        c.wants.paste = .None
+        if r.sh.clipboard_read() is .Some(text) {
+            c.secret_type(which, text)
+            r.w.invalidate()
+        }
+    }
+    if c.wants.connect {
+        c.wants.connect = false
+        // Say that it is connecting before the handshake holds the window.
+        r.w.invalidate()
+        r.render(c)
+        match (try r.wire.connect(c.server)) {
+            .Ok(_) => c.connected()
+            .Err(t) => c.unreachable(t.why)
+        }
+        r.w.invalidate()
+    }
+    if r.wire.pump(mut c) { r.w.invalidate() }
+    let before = c.link.waiting()
+    let phase = c.phase
+    c.tick(now_ms())
+    if c.link.waiting() != before || c.phase != phase {
+        let _ = r.wire.pump(mut c)
+        r.w.invalidate()
+    }
+    if c.dark != r.dark {
+        r.dark = c.dark
+        let theme: ui.tokens.Theme = if c.dark { .Dark } else { .Light }
+        let _ = r.sh.set_theme(theme)
+        r.w.invalidate()
+    }
+    r.render(c)
+}
+
+pub fn Runtime.render(mut r: Runtime, c: admin.Console) needs { ui.WindowHost } {
+    let kind = r.w.step_with(c, mut r.sh, text_engine(), draw)
+    if !(kind is ui.engine.FrameKind.Idle) { let _ = r.sh.present(mut r.w, kind, r.w.wants_frame()) }
+}
+
+pub fn Runtime.close(move r: Runtime) needs { ui.WindowHost, std.sys.Net } {
+    let Runtime { sh, wire, .. } = move r
+    wire.dispose()
+    sh.close()
+}
+
+pub fn run(mut c: admin.Console) -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock }
+{
+    let r = Runtime.open("Bloodwood Console", c)
+    if !r.sh.is_open() {
+        r.close()
+        return 2
+    }
+    r.render(c)
+    loop {
+        // Short waits while an answer is on its way, long ones when nothing is.
+        let wait: u64 = if c.link.waiting() > 0 { 4 } else if c.waiting_on_time() { 30 } else { 120 }
+        if !r.events_in(mut c, wait) { break }
+        r.turn(mut c)
+    }
+    r.close()
+    0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let c = admin.Console.new()
+        if !prefill(mut c, std.os.args()) {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        run(mut c)
+    }
+}

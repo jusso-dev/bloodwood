@@ -1,0 +1,266 @@
+/// Edits that are not saved yet.
+///
+/// A save removes the value that was read and adds the new one, in one request. If someone else
+/// changed it in between, the removal fails and nothing is changed, so two administrators cannot
+/// silently undo each other. The form then shows the other value beside what was typed.
+namespace admin
+
+@derive(Copy, Eq, Show)
+pub enum Editor {
+    Line
+    /// A date, or empty for never.
+    Date
+    /// Held in the directory as the name of another object.
+    Person
+}
+
+@derive(Copy, Eq, Show)
+pub enum Page { General, Account, Organisation, MemberOf, Members, Attributes }
+
+pub fn Page.label(p: Page) -> str {
+    match p {
+        .General => "General"
+        .Account => "Account"
+        .Organisation => "Organisation"
+        .MemberOf => "Member of"
+        .Members => "Members"
+        .Attributes => "All attributes"
+    }
+}
+
+pub struct Field {
+    pub page: Page
+    pub attr: str
+    pub label: str
+    pub editor: Editor = .Line
+    /// What the directory holds, as last read.
+    pub was: str = ""
+    /// What the form shows.
+    pub now: str = ""
+    pub writable: bool = false
+    /// Someone else's value, when a save found one.
+    pub theirs: Option<str> = .None
+}
+
+pub fn Field.changed(f: Field) -> bool { f.writable && f.now != f.was }
+
+pub struct Flag {
+    pub bit: i64
+    pub label: str
+}
+
+pub struct Draft {
+    pub fields: Vec<Field> = []
+    /// userAccountControl as last read, and as the form has it.
+    pub uac_was: i64 = 0
+    pub uac_now: i64 = 0
+    pub uac_writable: bool = false
+    /// Whether the password must be changed at the next sign-in.
+    pub must_was: bool = false
+    pub must_now: bool = false
+    pub must_writable: bool = false
+}
+
+pub fn Draft.changed_flags(d: Draft) -> bool { d.uac_writable && d.uac_now != d.uac_was }
+
+pub fn Draft.changed_must(d: Draft) -> bool { d.must_writable && d.must_now != d.must_was }
+
+/// How many things a save would change.
+pub fn Draft.changes(d: Draft) -> u64 {
+    let n: u64 = 0
+    for f in d.fields { if f.changed() { n += 1 } }
+    if d.changed_flags() { n += 1 }
+    if d.changed_must() { n += 1 }
+    n
+}
+
+pub fn Draft.dirty(d: Draft) -> bool { d.changes() > 0 }
+
+/// Why the form cannot be saved as it is.
+pub fn Draft.problem(d: Draft) -> Option<str> {
+    for f in d.fields {
+        if f.changed() && f.editor == .Date && date_to_filetime(f.now).is_none() {
+            return .Some("${f.label} takes a date like 2027-03-31, or nothing for never.")
+        }
+    }
+    .None
+}
+
+priv fn replace(attr: str, value: str) -> dir.Mod {
+    .{ kind: .Replace, attr: attr.clone(), values: [dir.text_bytes(value)] }
+}
+
+priv fn swap(mut mods: Vec<dir.Mod>, attr: str, was: str, now: str) {
+    if !was.is_empty() { mods.push(dir.Mod { kind: .Delete, attr: attr.clone(), values: [dir.text_bytes(was)] }) }
+    if !now.is_empty() { mods.push(dir.Mod { kind: .Add, attr: attr.clone(), values: [dir.text_bytes(now)] }) }
+}
+
+/// The changes to send.
+pub fn Draft.mods(d: Draft) -> Vec<dir.Mod> {
+    let mods: Vec<dir.Mod> = []
+    for f in d.fields {
+        if !f.changed() { continue }
+        match f.editor {
+            // The count of time has one value for "never" and another for "not set", so it is replaced.
+            .Date => if date_to_filetime(f.now) is .Some(t) { mods.push(replace(f.attr, "$t")) }
+            _ => swap(mut mods, f.attr, f.was, typed(f.now))
+        }
+    }
+    if d.changed_flags() { swap(mut mods, "userAccountControl", "${d.uac_was}", "${d.uac_now}") }
+    // The server takes only 0 or -1 here, so there is no old value to remove.
+    if d.changed_must() { mods.push(replace("pwdLastSet", if d.must_now { "0" } else { "-1" })) }
+    mods
+}
+
+/// Put the values just read under an unfinished form. A field that was not edited takes the new
+/// value. An edited one keeps what was typed, and shows the other value if it moved meanwhile.
+/// Returns the labels of the fields where both sides changed.
+pub fn Draft.rebase(mut d: Draft, fresh: Draft) -> Vec<str> {
+    let clashes: Vec<str> = []
+    let merged: Vec<Field> = []
+    for f in fresh.fields {
+        let kept: Option<(str, str, Option<str>)> = .None
+        for old in d.fields {
+            if old.attr == f.attr && old.page == f.page { kept = .Some((old.was.clone(), old.now.clone(), old.theirs.clone())) }
+        }
+        let next = f.clone()
+        if kept is .Some(k) {
+            if k.1 != k.0 && f.writable {
+                next.now = k.1.clone()
+                if f.was != k.0 && f.was != k.1 {
+                    next.theirs = .Some(f.was.clone())
+                    clashes.push(f.label.clone())
+                } else {
+                    next.theirs = k.2.clone()
+                }
+            }
+        }
+        merged.push(move next)
+    }
+    d.fields = move merged
+    if d.uac_now != d.uac_was && fresh.uac_writable {
+        // Flags that this form changed stay changed; the others follow the directory.
+        let mine = d.uac_now ^ d.uac_was
+        if fresh.uac_was != d.uac_was { clashes.push("Account options") }
+        d.uac_now = (fresh.uac_was & ~mine) | (d.uac_now & mine)
+    } else {
+        d.uac_now = fresh.uac_was
+    }
+    d.uac_was = fresh.uac_was
+    d.uac_writable = fresh.uac_writable
+    if d.must_now == d.must_was || !fresh.must_writable { d.must_now = fresh.must_was }
+    d.must_was = fresh.must_was
+    d.must_writable = fresh.must_writable
+    clashes
+}
+
+priv fn spec(page: Page, attr: str, label: str) -> (Page, str, str, Editor) { (page, attr.clone(), label.clone(), .Line) }
+priv fn date(page: Page, attr: str, label: str) -> (Page, str, str, Editor) { (page, attr.clone(), label.clone(), .Date) }
+priv fn person(page: Page, attr: str, label: str) -> (Page, str, str, Editor) { (page, attr.clone(), label.clone(), .Person) }
+
+/// Which attributes the forms offer for a kind of object.
+priv fn layout(kind: Kind) -> Vec<(Page, str, str, Editor)> {
+    match kind {
+        .User | .Contact => [
+            spec(.General, "givenName", "First name"),
+            spec(.General, "initials", "Initials"),
+            spec(.General, "sn", "Last name"),
+            spec(.General, "displayName", "Display name"),
+            spec(.General, "description", "Description"),
+            spec(.General, "physicalDeliveryOfficeName", "Office"),
+            spec(.General, "telephoneNumber", "Telephone"),
+            spec(.General, "mobile", "Mobile"),
+            spec(.General, "mail", "E-mail"),
+            spec(.General, "wWWHomePage", "Web page"),
+            spec(.Account, "userPrincipalName", "Sign-in name"),
+            spec(.Account, "sAMAccountName", "Account name"),
+            date(.Account, "accountExpires", "Account expires"),
+            spec(.Organisation, "title", "Job title"),
+            spec(.Organisation, "department", "Department"),
+            spec(.Organisation, "company", "Company"),
+            person(.Organisation, "manager", "Manager"),
+            spec(.Organisation, "streetAddress", "Street"),
+            spec(.Organisation, "l", "City"),
+            spec(.Organisation, "st", "State"),
+            spec(.Organisation, "postalCode", "Postcode"),
+            spec(.Organisation, "co", "Country"),
+        ]
+        .Group => [
+            spec(.General, "sAMAccountName", "Account name"),
+            spec(.General, "description", "Description"),
+            spec(.General, "mail", "E-mail"),
+            spec(.General, "info", "Notes"),
+            person(.General, "managedBy", "Managed by"),
+        ]
+        .Computer => [
+            spec(.General, "description", "Description"),
+            spec(.General, "location", "Location"),
+            spec(.Account, "sAMAccountName", "Account name"),
+            person(.Organisation, "managedBy", "Managed by"),
+        ]
+        .Ou => [
+            spec(.General, "description", "Description"),
+            spec(.General, "streetAddress", "Street"),
+            spec(.General, "l", "City"),
+            spec(.General, "st", "State"),
+            spec(.General, "postalCode", "Postcode"),
+            person(.General, "managedBy", "Managed by"),
+        ]
+        _ => [spec(.General, "description", "Description")]
+    }
+}
+
+/// The account options that can be switched on and off for a kind of object.
+pub fn flags_for(kind: Kind) -> Vec<Flag> {
+    match kind {
+        .User => [
+            Flag { bit: UAC_DISABLED, label: "Account is disabled" },
+            Flag { bit: UAC_NEVER_EXPIRES, label: "Password never expires" },
+            Flag { bit: UAC_SMARTCARD, label: "Sign-in needs a smart card" },
+            Flag { bit: UAC_NOT_DELEGATED, label: "Account is sensitive and cannot be delegated" },
+            Flag { bit: UAC_TRUSTED, label: "Trusted for delegation to any service" },
+            Flag { bit: UAC_NO_PREAUTH, label: "Sign-in without pre-authentication (weak)" },
+        ]
+        .Computer => [
+            Flag { bit: UAC_DISABLED, label: "Account is disabled" },
+            Flag { bit: UAC_TRUSTED, label: "Trusted for delegation to any service" },
+        ]
+        _ => []
+    }
+}
+
+/// The pages that an object of this kind has.
+pub fn pages_for(kind: Kind) -> Vec<Page> {
+    match kind {
+        .User => [.General, .Account, .Organisation, .MemberOf, .Attributes]
+        .Computer => [.General, .Account, .Organisation, .MemberOf, .Attributes]
+        .Group => [.General, .Members, .MemberOf, .Attributes]
+        .Contact => [.General, .Organisation, .MemberOf, .Attributes]
+        _ => [.General, .Attributes]
+    }
+}
+
+/// A form for an object that was just read. `allowed` names the attributes that the server says
+/// this account may write.
+pub fn form_for(e: Entry) -> Draft {
+    let kind = e.kind()
+    let allowed: Set<str> = Set.new()
+    for a in e.texts("allowedAttributesEffective") { let _ = allowed.insert(std.text.lower(a)) }
+    let fields: Vec<Field> = []
+    for s in layout(kind) {
+        let was = e.text(s.1)
+        if s.3 == .Date { was = filetime_to_date(e.int(s.1)) }
+        fields.push(Field { page: s.0, attr: s.1.clone(), label: s.2.clone(), editor: s.3, was: was.clone(), now: was, writable: allowed.contains(std.text.lower(s.1)) })
+    }
+    let uac = e.int("userAccountControl")
+    let must = e.has("pwdLastSet") && e.int("pwdLastSet") == 0
+    Draft {
+        fields
+        uac_was: uac
+        uac_now: uac
+        uac_writable: e.has("userAccountControl") && allowed.contains("useraccountcontrol")
+        must_was: must
+        must_now: must
+        must_writable: kind == .User && allowed.contains("pwdlastset")
+    }
+}

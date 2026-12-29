@@ -1,0 +1,287 @@
+/// A list of objects: what it holds, in what order, and which of them are picked.
+namespace admin
+
+pub struct Row {
+    pub dn: str
+    pub name: str
+    pub kind: Kind
+    pub account: str = ""
+    /// The column after the account name: a description, a job title or a location.
+    pub detail: str = ""
+    pub mail: str = ""
+    pub status: Status = .Plain
+    pub uac: i64 = 0
+    pub advanced: bool = false
+    /// For a deleted object: where it was, and what its name was.
+    pub was_in: str = ""
+    pub was_rdn: str = ""
+    priv key_name: str = ""
+    priv key_account: str = ""
+    priv key_detail: str = ""
+}
+
+/// What the lists ask for.
+pub fn list_attrs() -> Vec<str> {
+    ["objectClass", "name", "sAMAccountName", "userPrincipalName", "displayName", "mail", "description", "title", "department",
+        "userAccountControl", "msDS-User-Account-Control-Computed", "groupType", "showInAdvancedViewOnly", "memberOf",
+        "primaryGroupID", "objectSid"]
+}
+
+pub fn row_of(e: Entry) -> Row {
+    let kind = e.kind()
+    let name = e.name()
+    let detail: str = match kind {
+        .User => {
+            let title = e.text("title")
+            let dept = e.text("department")
+            if !title.is_empty() && !dept.is_empty() { "$title, $dept" }
+            else if !title.is_empty() { title }
+            else if !dept.is_empty() { dept }
+            else { e.text("description") }
+        }
+        .Group => {
+            let what = group_kind(e.int("groupType"))
+            let d = e.text("description")
+            if d.is_empty() { what } else { d }
+        }
+        _ => e.text("description")
+    }
+    let account = e.text("sAMAccountName")
+    Row {
+        dn: e.dn.clone()
+        key_name: folded(name)
+        key_account: folded(account)
+        key_detail: folded(detail)
+        name
+        kind
+        account
+        detail
+        mail: e.text("mail")
+        status: e.status()
+        uac: e.int("userAccountControl")
+        advanced: e.advanced()
+    }
+}
+
+/// A row for an object in the recycle bin.
+pub fn deleted_row_of(e: Entry) -> Row {
+    let row = row_of(e)
+    let was_rdn = e.text("msDS-LastKnownRDN")
+    let was_in = e.text("lastKnownParent")
+    let shown_name = if was_rdn.is_empty() { row.name.split("\n")[0].clone() } else { was_rdn.clone() }
+    row.key_name = folded(shown_name)
+    row.name = shown_name
+    row.detail = if was_in.is_empty() { "" } else { path_of(was_in) }
+    row.key_detail = folded(row.detail)
+    row.was_in = was_in
+    row.was_rdn = was_rdn
+    row.status = .Plain
+    row
+}
+
+@derive(Copy, Eq, Show)
+pub enum Column { Name, Kind, Account, Detail, Status }
+
+@derive(Copy, Eq, Show)
+pub enum Only { All, Users, Groups, Computers, Folders }
+
+pub fn Only.label(o: Only) -> str {
+    match o {
+        .All => "All"
+        .Users => "Users"
+        .Groups => "Groups"
+        .Computers => "Computers"
+        .Folders => "Folders"
+    }
+}
+
+priv fn Only.takes(o: Only, k: Kind) -> bool {
+    match o {
+        .All => true
+        .Users => k == .User || k == .Contact
+        .Groups => k == .Group
+        .Computers => k == .Computer
+        .Folders => k.holds_objects()
+    }
+}
+
+pub struct Listing {
+    pub rows: Vec<Row> = []
+    /// Indexes into `rows`, of those that pass the filters, in order.
+    pub order: Vec<u64> = []
+    pub sort: Column = .Name
+    pub ascending: bool = true
+    pub only: Only = .All
+    pub quick: str = ""
+    pub loading: bool = false
+    pub problem: str = ""
+    /// The row the keyboard is on, as a position in `order`.
+    pub cursor: u64 = 0
+    /// The first row on screen.
+    pub top: u64 = 0
+    /// Rows picked for a change to several at once, by name in lower case.
+    pub marked: Set<str>
+    /// Where the last pick was, for picking a range.
+    pub anchor: u64 = 0
+    pub advanced: bool = false
+    /// The object the keyboard was on when the rows were taken away to be read again.
+    priv held: str = ""
+}
+
+pub fn Listing.new() -> Listing { Listing { marked: Set.new() } }
+
+pub fn Listing.clear(mut l: Listing) {
+    l.rows.clear()
+    l.order.clear()
+    l.marked = Set.new()
+    l.cursor = 0
+    l.top = 0
+    l.anchor = 0
+    l.problem = ""
+}
+
+/// Drop the rows to read them again, keeping the picks and the place of the keyboard.
+pub fn Listing.empty_for_reload(mut l: Listing) {
+    if l.cursor < l.order.len() { l.held = l.rows[l.order[l.cursor]].dn.clone() }
+    l.rows.clear()
+    l.order.clear()
+}
+
+pub fn Listing.len(l: Listing) -> u64 { l.order.len() }
+
+pub fn Listing.row(l: Listing, at: u64) -> Option<Row> {
+    if at >= l.order.len() { return .None }
+    .Some(l.rows[l.order[at]].clone())
+}
+
+priv fn compare(a: str, b: str) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv fn rank(k: Kind) -> u64 {
+    match k {
+        .Domain => 0
+        .Ou => 1
+        .Container => 2
+        .Group => 3
+        .User => 4
+        .Computer => 5
+        .Contact => 6
+        .Other => 7
+    }
+}
+
+priv fn status_rank(s: Status) -> u64 {
+    match s {
+        .Locked => 0
+        .Disabled => 1
+        .Expired => 2
+        .Enabled => 3
+        .Plain => 4
+    }
+}
+
+priv fn keeps(l: Listing, r: Row, want: str) -> bool {
+    if r.advanced && !l.advanced { return false }
+    if !l.only.takes(r.kind) { return false }
+    want.is_empty() || r.key_name.contains(want) || r.key_account.contains(want) || r.key_detail.contains(want) || folded(r.mail).contains(want)
+}
+
+/// Work out the order again, keeping the keyboard on the object it was on.
+pub fn Listing.arrange(mut l: Listing) {
+    if l.cursor < l.order.len() { l.held = l.rows[l.order[l.cursor]].dn.clone() }
+    let held = l.held.clone()
+    let want = folded(l.quick.trim())
+    let order: Vec<u64> = []
+    for i in 0u64..l.rows.len() {
+        if keeps(l, l.rows[i], want) { order.push(i) }
+    }
+    {
+        let rows = l.rows.view_of()
+        let by = l.sort
+        let up = l.ascending
+        order.sort_by({ a, b =>
+            let x = rows[a]
+            let y = rows[b]
+            let first: Ordering = match by {
+                .Name => compare(x.key_name, y.key_name)
+                .Kind => compare_u64(rank(x.kind), rank(y.kind))
+                .Account => compare(x.key_account, y.key_account)
+                .Detail => compare(x.key_detail, y.key_detail)
+                .Status => compare_u64(status_rank(x.status), status_rank(y.status))
+            }
+            let full: Ordering = if first == .Equal { compare(x.key_name, y.key_name) } else { first }
+            let tied: Ordering = if full == .Equal { compare_u64(a, b) } else { full }
+            if up { tied } else { reverse(tied) }
+        })
+    }
+    l.order = move order
+    let at: u64 = 0
+    if !held.is_empty() {
+        for i in 0u64..l.order.len() {
+            if l.rows[l.order[i]].dn == held {
+                at = i
+                break
+            }
+        }
+    }
+    l.cursor = at
+    // Keep looking for it while pages are still arriving.
+    if !l.loading { l.held = "" }
+    if l.top >= l.order.len() { l.top = 0 }
+}
+
+priv fn compare_u64(a: u64, b: u64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv fn reverse(o: Ordering) -> Ordering { if o == .Less { .Greater } else if o == .Greater { .Less } else { .Equal } }
+
+/// Move the keyboard, and the window over the list with it. `height` is how many rows show.
+pub fn Listing.go(mut l: Listing, to: i64, height: u64) {
+    if l.order.len() == 0 {
+        l.cursor = 0
+        l.top = 0
+        return
+    }
+    let last = l.order.len() - 1
+    let at: u64 = if to < 0 { 0 } else { std.num.min(to.to_u64(), last) }
+    l.cursor = at
+    if at < l.top { l.top = at }
+    if height > 0 && at >= l.top + height { l.top = at + 1 - height }
+}
+
+/// Move the window over the list without moving the keyboard.
+pub fn Listing.scroll(mut l: Listing, rows: i64, height: u64) {
+    let most: u64 = if l.order.len() > height { l.order.len() - height } else { 0 }
+    let next = l.top.to_i64() + rows
+    l.top = if next < 0 { 0 } else { std.num.min(next.to_u64(), most) }
+}
+
+pub fn Listing.is_marked(l: Listing, dn: str) -> bool { l.marked.contains(std.text.lower(dn)) }
+
+pub fn Listing.mark(mut l: Listing, at: u64) {
+    if at >= l.order.len() { return }
+    let key = std.text.lower(l.rows[l.order[at]].dn)
+    if !l.marked.remove(key) { let _ = l.marked.insert(key) }
+    l.anchor = at
+    l.cursor = at
+}
+
+pub fn Listing.mark_to(mut l: Listing, at: u64) {
+    if at >= l.order.len() { return }
+    let from = std.num.min(std.num.min(l.anchor, at), l.order.len() - 1)
+    let to = std.num.min(std.num.max(l.anchor, at), l.order.len() - 1)
+    for i in from..=to { let _ = l.marked.insert(std.text.lower(l.rows[l.order[i]].dn)) }
+    l.cursor = at
+}
+
+pub fn Listing.mark_all(mut l: Listing) {
+    for i in 0u64..l.order.len() { let _ = l.marked.insert(std.text.lower(l.rows[l.order[i]].dn)) }
+}
+
+/// The picked rows that are still shown. Rows that a filter hides are not changed.
+pub fn Listing.picked(l: Listing) -> Vec<Row> {
+    let out: Vec<Row> = []
+    if l.marked.len() == 0 { return out }
+    for i in l.order {
+        if l.is_marked(l.rows[i].dn) { out.push(l.rows[i].clone()) }
+    }
+    out
+}

@@ -1,0 +1,179 @@
+/// Values in words: times, identifiers, flags and bytes.
+namespace admin
+
+/// Seconds between 1601, where the directory's counts of time begin, and 1970.
+priv const EPOCH_GAP: i64 = 11644473600
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv fn two(mut out: str, v: i64) {
+    if v < 10 { out.push("0") }
+    out.push("$v")
+}
+
+/// `29 Dec 2026, 10:30 UTC`.
+pub fn time_text(unix: i64) -> str {
+    let days = unix / 86400
+    let rem = unix % 86400
+    if rem < 0 {
+        days -= 1
+        rem += 86400
+    }
+    let d = std.time.civil_from_days(days)
+    let month = d.month.to_u64()
+    let out: str = "${d.day.to_i64()} "
+    if month >= 1 && month <= 12 { out.push(MONTHS[month - 1]) }
+    out.push(" ${d.year.to_i64()}, ")
+    two(mut out, rem / 3600)
+    out.push(":")
+    two(mut out, rem / 60 % 60)
+    out.push(" UTC")
+    out
+}
+
+/// A count of 100 ns since 1601 as a time, or what its special values mean.
+pub fn filetime_text(v: i64) -> str {
+    if v == 0 || v == std.i64.MAX { return "Never" }
+    if v < 0 { return "$v" }
+    time_text(v / 10_000_000 - EPOCH_GAP)
+}
+
+priv fn digits(s: str, at: u64, n: u64) -> Option<i64> {
+    let out: i64 = 0
+    for i in 0..n {
+        let c = s.byte(at + i)
+        if c < '0' || c > '9' { return .None }
+        out = out * 10 + (c - '0').to_i64()
+    }
+    .Some(out)
+}
+
+/// `YYYYMMDDHHMMSS.0Z` as a time. Anything else comes back as it is.
+pub fn generalized_text(s: str) -> str {
+    if s.len() < 14 { return shown(s) }
+    let .Some(y) = digits(s, 0, 4) else { return shown(s) }
+    let .Some(mo) = digits(s, 4, 2) else { return shown(s) }
+    let .Some(d) = digits(s, 6, 2) else { return shown(s) }
+    let .Some(h) = digits(s, 8, 2) else { return shown(s) }
+    let .Some(mi) = digits(s, 10, 2) else { return shown(s) }
+    if mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 { return shown(s) }
+    let out: str = "$d "
+    out.push(MONTHS[(mo - 1).to_u64()])
+    out.push(" $y, ")
+    two(mut out, h)
+    out.push(":")
+    two(mut out, mi)
+    out.push(" UTC")
+    out
+}
+
+/// `2027-03-01` as the count of time at the start of that day, in UTC. Empty means never.
+pub fn date_to_filetime(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.is_empty() || std.text.lower(t) == "never" { return .Some(std.i64.MAX) }
+    let parts = t.split("-")
+    if parts.len() != 3 { return .None }
+    let y = std.num.parse_i64(parts[0]) catch { _ => return .None }
+    let m = std.num.parse_i64(parts[1]) catch { _ => return .None }
+    let d = std.num.parse_i64(parts[2]) catch { _ => return .None }
+    if y < 1971 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let date = std.time.date(y.to_i32(), std.time.Month(m.to_u8()), std.time.Day(d.to_u8())) catch { _ => return .None }
+    .Some((std.time.days_from_civil(date) * 86400 + EPOCH_GAP) * 10_000_000)
+}
+
+/// The date form of an account's expiry, for editing. Never is empty.
+pub fn filetime_to_date(v: i64) -> str {
+    if v <= 0 || v == std.i64.MAX { return "" }
+    let d = std.time.civil_from_days((v / 10_000_000 - EPOCH_GAP) / 86400)
+    let out: str = "${d.year.to_i64()}-"
+    two(mut out, d.month.to_i64())
+    out.push("-")
+    two(mut out, d.day.to_i64())
+    out
+}
+
+pub fn sid_text(b: [u8]) -> str {
+    let s = sec.Sid.from_bytes(b) catch { _ => return hex_text(b) }
+    s.text()
+}
+
+pub fn guid_text(b: [u8]) -> str {
+    let g = sec.Guid.from_bytes(b) catch { _ => return hex_text(b) }
+    g.text()
+}
+
+priv const HEX_SHOWN: u64 = 32
+
+pub fn hex_text(b: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n = std.num.min(b.len, HEX_SHOWN)
+    for i in 0..n {
+        if i > 0 { out.push_byte(' ') }
+        out.push_hex(b[i].to_u64(), 2, .Lower)
+    }
+    if b.len > HEX_SHOWN { out.push_str(" … (${b.len} bytes)") }
+    out.to_str() ?? ""
+}
+
+priv const UAC_NAMES: [(i64, str); 16] = [
+    (0x1, "SCRIPT"), (0x2, "ACCOUNTDISABLE"), (0x8, "HOMEDIR_REQUIRED"), (0x10, "LOCKOUT"), (0x20, "PASSWD_NOTREQD"),
+    (0x40, "PASSWD_CANT_CHANGE"), (0x200, "NORMAL_ACCOUNT"), (0x1000, "WORKSTATION_TRUST_ACCOUNT"), (0x2000, "SERVER_TRUST_ACCOUNT"),
+    (0x10000, "DONT_EXPIRE_PASSWORD"), (0x40000, "SMARTCARD_REQUIRED"), (0x80000, "TRUSTED_FOR_DELEGATION"),
+    (0x100000, "NOT_DELEGATED"), (0x400000, "DONT_REQ_PREAUTH"), (0x800000, "PASSWORD_EXPIRED"),
+    (0x1000000, "TRUSTED_TO_AUTH_FOR_DELEGATION"),
+]
+
+priv fn flag_names(v: i64, names: [(i64, str)]) -> str {
+    let out: str = ""
+    for n in names {
+        if v & n.0 != 0 {
+            if !out.is_empty() { out.push(" | ") }
+            out.push(n.1)
+        }
+    }
+    out
+}
+
+priv const GROUP_NAMES: [(i64, str); 6] = [
+    (0x1, "BUILTIN_LOCAL"), (0x2, "GLOBAL"), (0x4, "DOMAIN_LOCAL"), (0x8, "UNIVERSAL"), (0x10, "APP_BASIC"), (0x80000000, "SECURITY_ENABLED"),
+]
+
+/// A group's kind in words, such as `Global security group`.
+pub fn group_kind(v: i64) -> str {
+    let scope: str = if v & 0x2 != 0 { "Global" } else if v & 0x8 != 0 { "Universal" } else if v & 0x4 != 0 { "Domain local" } else { "Built-in local" }
+    let out = scope
+    out.push(if v & 0x80000000 != 0 { " security group" } else { " distribution group" })
+    out
+}
+
+priv const FILETIMES: [str; 7] = ["pwdlastset", "lastlogon", "lastlogontimestamp", "badpasswordtime", "accountexpires", "lockouttime", "msds-userpasswordexpirytimecomputed"]
+priv const TIMES: [str; 5] = ["whencreated", "whenchanged", "createtimestamp", "modifytimestamp", "dscorepropagationdata"]
+priv const SIDS: [str; 4] = ["objectsid", "sidhistory", "tokengroups", "securityidentifier"]
+priv const GUIDS: [str; 4] = ["objectguid", "msds-consistencyguid", "parentguid", "schemaidguid"]
+
+priv fn one_of(list: [str], x: str) -> bool {
+    for l in list { if l == x { return true } }
+    false
+}
+
+priv fn readable(b: [u8]) -> Option<str> {
+    let s = std.text.from_utf8_slice(b) catch { _ => return .None }
+    for c in s.chars() { if c < 0x20 && c != '\t' && c != '\n' && c != '\r' { return .None } }
+    .Some(s)
+}
+
+/// One value of an attribute as the list of all attributes shows it.
+pub fn value_text(attr: str, v: [u8]) -> str {
+    let a = std.text.lower(attr)
+    if one_of(SIDS, a) { return sid_text(v) }
+    if one_of(GUIDS, a) { return guid_text(v) }
+    let .Some(text) = readable(v) else { return hex_text(v) }
+    if one_of(TIMES, a) { return generalized_text(text) }
+    let number = dir.parse_i64(v)
+    if number is .Some(n) {
+        if one_of(FILETIMES, a) { return "$n (${filetime_text(n)})" }
+        if a == "useraccountcontrol" || a == "msds-user-account-control-computed" { return "$n (${flag_names(n, UAC_NAMES)})" }
+        if a == "grouptype" { return "$n (${flag_names(n & 0xffff_ffff, GROUP_NAMES)})" }
+    }
+    shown(text)
+}

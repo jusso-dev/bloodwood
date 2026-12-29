@@ -1,0 +1,99 @@
+/// The few things that stop everything else: a question before something destructive, the
+/// question about unsaved edits, a lost connection and the list of shortcuts.
+namespace console
+
+priv const WIDTH: f32 = 470.0
+
+priv fn panel(mut v: ui.View<admin.Msg>, key: str, l: Look, body: |mut ui.View<admin.Msg>| -> ()) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(l.scrim) })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(l.panel), border_w: 1.0, border: .Some(l.line), radius: 12.0, pad: ui.Insets.all(22.0), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.25 })
+        v.col("card", ui.Box { w: .Fixed { pt: WIDTH }, h: .Hug, gap: 12.0, style: card }) { mut v => body(mut v) }
+    }
+}
+
+priv fn paragraph(mut v: ui.View<admin.Msg>, at: u64, text: str, color: ui.Color, size: f32) {
+    let parts = wrap_words(mut v, text, WIDTH - 44.0, size, 5)
+    v.col_ix(at, ui.Box { gap: 2.0 }) { mut v =>
+        for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "t", parts[i], color, size) } }
+    }
+}
+
+priv fn question(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let q = c.confirm
+    panel(mut v, "confirm", l) { mut v =>
+        let title = fit(mut v, q.title, WIDTH - 44.0, 16.0)
+        strong(mut v, "title", title, l.text, 16.0)
+        for i in 0u64..q.lines.len() {
+            let loud = q.lines[i].starts_with("WHAT IS INSIDE")
+            paragraph(mut v, i, q.lines[i], if loud { l.bad } else { l.muted }, 12.5)
+        }
+        if q.counting { say(mut v, "counting", "Counting what is inside…", l.warn, 12.5) }
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            gap(mut v, "far")
+            button(mut v, "no", "Cancel", .Soft, l, .No)
+            if !q.counting { button(mut v, "yes", q.verb, .Main, l, .Yes) }
+        }
+    }
+}
+
+priv fn unsaved(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let name: str = if c.has_open { admin.shown(c.open.entry.name()) } else { "" }
+    panel(mut v, "unsaved", l) { mut v =>
+        let title = fit(mut v, "Save the changes to $name?", WIDTH - 44.0, 16.0)
+        strong(mut v, "title", title, l.text, 16.0)
+        say(mut v, "why", "${c.open.draft.changes()} changes have not been saved yet.", l.muted, 12.5)
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, "drop", "Discard them", .Danger, l, .DropEdits)
+            gap(mut v, "far")
+            button(mut v, "keep", "Keep editing", .Soft, l, .KeepEditing)
+            button(mut v, "save", "Save", .Main, l, .Save)
+        }
+    }
+}
+
+priv fn lost(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    panel(mut v, "lost", l) { mut v =>
+        strong(mut v, "title", "Not connected", l.text, 16.0)
+        paragraph(mut v, 0, "Sign in again to carry on. What you typed in forms and fields is kept.", l.muted, 12.5)
+        if c.notice is .Some(n) { paragraph(mut v, 1, n.text, l.warn, 12.5) }
+        sign_in_form(mut v, c, l)
+        button(mut v, "leave", "Sign out and forget", .Quiet, l, .SignOut)
+    }
+}
+
+priv const KEYS: [(str, str); 14] = [
+    ("⌘K", "Search the whole directory"), ("↑ ↓", "Move through the list"), ("Page Up, Page Down", "Move a screen at a time"),
+    ("Enter", "Open the row"), ("Space", "Pick the row for a change to several"), ("⌘A", "Pick all that are shown"),
+    ("⌘N / ⌘G / ⇧⌘N", "New user, group, organisational unit"), ("⌘S", "Save the open object"), ("⌘1 to ⌘6", "Pages of the open object"),
+    ("F2", "Rename"), ("⌘⌫", "Delete"), ("⌘R", "Read everything again"), ("⌘D", "Light or dark"), ("Esc", "Close what is open"),
+]
+
+priv fn help(mut v: ui.View<admin.Msg>, l: Look) {
+    panel(mut v, "help", l) { mut v =>
+        strong(mut v, "title", "Keyboard shortcuts", l.text, 16.0)
+        v.col("keys", ui.Box { gap: 5.0 }) { mut v =>
+            for i in 0u64..KEYS.len() {
+                v.row_ix(i, ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+                    v.col("k", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => strong(mut v, "k", KEYS[i].0, l.text, 12.5) }
+                    say(mut v, "d", KEYS[i].1, l.muted, 12.5)
+                }
+            }
+        }
+        say(mut v, "tab", "Tab moves between controls; Enter or Space presses the one in focus.", l.faint, 11.5)
+        v.row("buttons", ui.Box { h: .Hug }) { mut v =>
+            gap(mut v, "far")
+            button(mut v, "close", "Close", .Soft, l, .Help)
+        }
+    }
+}
+
+pub fn overlays(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    if c.phase != .Ready && !c.domain_dn.is_empty() {
+        lost(mut v, c, l)
+        return
+    }
+    if c.held.is_some() { unsaved(mut v, c, l) }
+    else if c.has_confirm { question(mut v, c, l) }
+    else if c.help { help(mut v, l) }
+}

@@ -1,0 +1,503 @@
+/// What each message does.
+namespace admin
+
+/// Messages that would take the open object off the screen, and with it what was typed.
+priv fn leaves(m: Msg) -> bool {
+    match m {
+        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .SignOut | .CloseWindow => true
+        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword => true
+        _ => false
+    }
+}
+
+pub fn Console.apply(mut c: Console, move m: Msg) {
+    if c.dirty() && c.held.is_none() && leaves(m) {
+        c.held = .Some(move m)
+        return
+    }
+    // While that question is up, nothing else happens.
+    if c.held.is_some() {
+        match m {
+            .KeepEditing | .Escape => c.held = .None
+            .DropEdits => {
+                c.discard()
+                let next = std.mem.take(mut c.held)
+                if next is .Some(n) { c.apply(n.duplicate()) }
+            }
+            .Save | .Yes => {
+                // Save now, and go on once the server has taken it.
+                c.save()
+            }
+            _ => {}
+        }
+        return
+    }
+    if c.phase != .Ready && !works_signed_out(m) { return }
+    match move m {
+        .Type { which, text } => c.type_in(which, text)
+        .SecretType { which, text } => c.secret_type(which, text)
+        .SecretErase(which) => c.secret_erase(which)
+        .SecretClear(which) => c.secret_clear(which)
+        .Paste(which) => c.wants.paste = .Some(which)
+        .SecretFocus { which, on } => {
+            if on { c.typing = .Some(which) }
+            else if c.typing == .Some(which) { c.typing = .None }
+        }
+        .FocusSearch | .Nothing => {}
+        .Toggle(which) => c.toggle(which)
+        .Scope(s) => if c.has_sheet { c.sheet.scope = s }
+        .SignIn => c.sign_in()
+        .SignOut => c.sign_out()
+        .OpenFolder(dn) => c.open_folder(dn)
+        .Branch(dn) => {
+            let key = std.text.lower(dn)
+            if !c.opened.remove(key) { let _ = c.opened.insert(key) }
+        }
+        .ShowFolder => c.place = .Folder
+        .ShowBin => {
+            c.place = .Bin
+            c.load_bin()
+        }
+        .Search => c.run_search()
+        .ClearSearch => {
+            c.query = ""
+            c.asked = ""
+            c.place = .Folder
+        }
+        .SortBy(col) => c.sort_by(col)
+        .Show1(only) => c.show_only(only)
+        .Cursor(by) => c.step_cursor(by)
+        .CursorPage(by) => c.step_cursor(by * std.num.max(c.height.to_i64() - 1, 1))
+        .CursorFirst => c.step_cursor(-1_000_000_000)
+        .CursorLast => c.step_cursor(1_000_000_000)
+        .Wheel(points) => {
+            c.rest += points
+            let rows = c.rest / ROW_POINTS
+            if rows != 0 {
+                c.rest -= rows * ROW_POINTS
+                c.wheel(rows)
+            }
+        }
+        .Open(at) => c.open_at(at)
+        .OpenCursor => {
+            let at = c.shown().cursor
+            c.open_at(at)
+        }
+        .OpenDn(dn) => c.open_dn(dn)
+        .Mark(at) => c.marking(at, false)
+        .MarkTo(at) => c.marking(at, true)
+        .MarkCursor => {
+            let at = c.shown().cursor
+            c.marking(at, false)
+        }
+        .MarkAll => c.mark_all()
+        .Unmark => c.unmark()
+        .CloseObject => c.close_object()
+        .Turn(page) => c.turn(page)
+        .Refresh => {
+            c.load_tree()
+            c.refresh()
+        }
+        .ToggleAdvanced => c.toggle_advanced()
+        .ToggleDark => c.dark = !c.dark
+        .Help => c.help = !c.help
+        .Escape => c.escape()
+        .Field { attr, text } => c.edit_field(attr, text)
+        .Flag(bit) => if c.has_open { if c.open.draft.uac_writable { c.open.draft.uac_now = c.open.draft.uac_now ^ bit } }
+        .MustChangeNext => if c.has_open { if c.open.draft.must_writable { c.open.draft.must_now = !c.open.draft.must_now } }
+        .PickPerson(attr) => c.pick_person(attr)
+        .ClearPerson(attr) => c.edit_field(attr, "")
+        .Save => c.save()
+        .Discard => c.discard()
+        .NewUser => c.new_user()
+        .NewGroup => c.new_group()
+        .NewOu => c.new_ou()
+        .ResetPassword => c.ask_password()
+        .Unlock => c.unlock_now()
+        .Enable => c.switch_accounts(true)
+        .Disable => c.switch_accounts(false)
+        .Delete => c.ask_delete()
+        .Rename => c.ask_rename()
+        .Move => c.ask_move()
+        .AddMembers => c.ask_members()
+        .AddToGroup => c.ask_groups()
+        .RemoveMember(dn) => c.ask_remove(dn)
+        .Restore => c.ask_restore()
+        .Choose(dn) => c.choose(dn)
+        .Unchoose(dn) => if c.has_sheet { c.sheet.chosen.retain({ r => !same_dn(r.dn, dn) }) }
+        .MoveInto(dn) => if c.has_sheet { c.sheet.parent = dn.clone() }
+        .Submit => c.submit()
+        .Cancel => c.close_sheet()
+        .Yes => c.agree()
+        .No => c.close_question()
+        .KeepEditing => {}
+        .DropEdits => c.discard()
+        .Dismiss => c.notice = .None
+        .CloseWindow => c.wants.close = true
+    }
+}
+
+priv fn works_signed_out(m: Msg) -> bool {
+    match m {
+        .Type { .. } | .SecretType { .. } | .SecretErase(_) | .SecretClear(_) | .Paste(_) => true
+        .SignIn | .SignOut | .ToggleDark | .Dismiss | .CloseWindow | .Help | .Escape | .Nothing | .SecretFocus { .. } => true
+        _ => false
+    }
+}
+
+/// A copy of a message that was held back.
+pub fn Msg.duplicate(m: Msg) -> Msg {
+    match m {
+        .Open(at) => .Open(at)
+        .OpenCursor => .OpenCursor
+        .OpenDn(dn) => .OpenDn(dn.clone())
+        .CloseObject => .CloseObject
+        .SignOut => .SignOut
+        .CloseWindow => .CloseWindow
+        .NewUser => .NewUser
+        .NewGroup => .NewGroup
+        .NewOu => .NewOu
+        .Delete => .Delete
+        .Move => .Move
+        .Rename => .Rename
+        .Enable => .Enable
+        .Disable => .Disable
+        .Unlock => .Unlock
+        .ResetPassword => .ResetPassword
+        _ => .Dismiss
+    }
+}
+
+priv fn Console.type_in(mut c: Console, which: Box1, text: str) {
+    match which {
+        .Host => c.server.host = typed(text)
+        .Port => c.server.port = typed(text)
+        .Address => c.server.address = typed(text)
+        .CaPath => c.server.ca_path = typed(text)
+        .User => c.user = typed(text)
+        .Query => {
+            c.query = typed(text)
+            c.search_soon()
+        }
+        .Quick => {
+            if c.place == .Folder {
+                c.list.quick = typed(text)
+                c.list.arrange()
+                c.list.top = 0
+            } else if c.place == .Search {
+                c.found.quick = typed(text)
+                c.found.arrange()
+                c.found.top = 0
+            } else {
+                c.bin.quick = typed(text)
+                c.bin.arrange()
+                c.bin.top = 0
+            }
+        }
+        _ => c.type_in_sheet(which, text)
+    }
+}
+
+/// A sign-in name made from a person's names, such as `ann.lee`.
+priv fn suggested(first: str, last: str) -> str {
+    let out: str = ""
+    for part in [first.clone(), last.clone()] {
+        let clean: str = ""
+        for ch in std.text.lower(part).chars() {
+            if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+                std.text.push_scalar(mut clean, ch)
+            }
+        }
+        if clean.is_empty() { continue }
+        if !out.is_empty() { out.push(".") }
+        out.push(clean)
+    }
+    // Account names for old clients are at most 20 characters.
+    if out.len() > 20 { out[0..20].clone() } else { out }
+}
+
+priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
+    let suffix = c.domain_dns.clone()
+    let again = false
+    if c.has_sheet {
+        c.sheet.problem = ""
+        match which {
+            .Name => {
+                c.sheet.name = typed(text)
+                c.sheet.name_typed = true
+                if c.sheet.kind == .NewGroup && !c.sheet.account_typed { c.sheet.account = c.sheet.name.clone() }
+            }
+            .First => c.sheet.first = typed(text)
+            .Last => c.sheet.last = typed(text)
+            .Account => {
+                c.sheet.account = typed(text)
+                c.sheet.account_typed = true
+                if c.sheet.kind == .NewUser { c.sheet.upn = "${c.sheet.account}@$suffix" }
+            }
+            .Upn => c.sheet.upn = typed(text)
+            .Description => c.sheet.description = typed(text)
+            .Picker => {
+                c.sheet.query = typed(text)
+                again = true
+            }
+            _ => {}
+        }
+        if c.sheet.kind == .NewUser && (which == .First || which == .Last) {
+            if !c.sheet.name_typed {
+                let full = "${c.sheet.first} ${c.sheet.last}"
+                c.sheet.name = full.trim().clone()
+            }
+            if !c.sheet.account_typed {
+                c.sheet.account = suggested(c.sheet.first, c.sheet.last)
+                c.sheet.upn = if c.sheet.account.is_empty() { "" } else { "${c.sheet.account}@$suffix" }
+            }
+        }
+    }
+    if again { c.pick_soon() }
+}
+
+priv fn Console.toggle(mut c: Console, which: Tick1) {
+    if c.has_sheet {
+        match which {
+            .Enabled => c.sheet.enabled = !c.sheet.enabled
+            .MustChange => c.sheet.must_change = !c.sheet.must_change
+            .Unlock => c.sheet.unlock = !c.sheet.unlock
+            .AlsoDisplay => c.sheet.also_display = !c.sheet.also_display
+            .Security => c.sheet.security = !c.sheet.security
+        }
+    }
+}
+
+pub fn Console.open_folder(mut c: Console, dn: str) {
+    c.place = .Folder
+    // Show the way to it in the tree.
+    let up = parent_dn(dn)
+    while !up.is_empty() {
+        let _ = c.opened.insert(std.text.lower(up))
+        up = parent_dn(up)
+    }
+    if same_dn(c.folder, dn) && !c.list.rows.is_empty() { return }
+    c.folder = dn.clone()
+    c.load_folder(false)
+}
+
+priv fn Console.sort_by(mut c: Console, col: Column) {
+    let place = c.place
+    let l = if place == .Folder { c.list.sort } else if place == .Search { c.found.sort } else { c.bin.sort }
+    let same = l == col
+    if place == .Folder {
+        c.list.ascending = if same { !c.list.ascending } else { true }
+        c.list.sort = col
+        c.list.arrange()
+    } else if place == .Search {
+        c.found.ascending = if same { !c.found.ascending } else { true }
+        c.found.sort = col
+        c.found.arrange()
+    } else {
+        c.bin.ascending = if same { !c.bin.ascending } else { true }
+        c.bin.sort = col
+        c.bin.arrange()
+    }
+}
+
+priv fn Console.show_only(mut c: Console, only: Only) {
+    match c.place {
+        .Folder => {
+            c.list.only = only
+            c.list.arrange()
+            c.list.top = 0
+        }
+        .Search => {
+            c.found.only = only
+            c.found.arrange()
+            c.found.top = 0
+        }
+        .Bin => {
+            c.bin.only = only
+            c.bin.arrange()
+            c.bin.top = 0
+        }
+    }
+}
+
+priv fn Console.step_cursor(mut c: Console, by: i64) {
+    let h = c.height
+    match c.place {
+        .Folder => c.list.go(c.list.cursor.to_i64() + by, h)
+        .Search => c.found.go(c.found.cursor.to_i64() + by, h)
+        .Bin => c.bin.go(c.bin.cursor.to_i64() + by, h)
+    }
+}
+
+priv fn Console.wheel(mut c: Console, rows: i64) {
+    let h = c.height
+    match c.place {
+        .Folder => c.list.scroll(rows, h)
+        .Search => c.found.scroll(rows, h)
+        .Bin => c.bin.scroll(rows, h)
+    }
+}
+
+priv fn Console.marking(mut c: Console, at: u64, range: bool) {
+    match c.place {
+        .Folder => if range { c.list.mark_to(at) } else { c.list.mark(at) }
+        .Search => if range { c.found.mark_to(at) } else { c.found.mark(at) }
+        .Bin => if range { c.bin.mark_to(at) } else { c.bin.mark(at) }
+    }
+}
+
+priv fn Console.mark_all(mut c: Console) {
+    match c.place {
+        .Folder => c.list.mark_all()
+        .Search => c.found.mark_all()
+        .Bin => c.bin.mark_all()
+    }
+}
+
+pub fn Console.unmark(mut c: Console) {
+    c.list.marked = Set.new()
+    c.found.marked = Set.new()
+    c.bin.marked = Set.new()
+}
+
+/// A click on a row, or Enter: folders open in the list, everything else opens at the side.
+priv fn Console.open_at(mut c: Console, at: u64) {
+    let got: Option<Row> = c.shown().row(at)
+    let .Some(r) = got else { return }
+    let h = c.height
+    match c.place {
+        .Folder => c.list.go(at.to_i64(), h)
+        .Search => c.found.go(at.to_i64(), h)
+        .Bin => {
+            c.bin.go(at.to_i64(), h)
+            // A deleted object has nothing to edit.
+            return
+        }
+    }
+    // A folder is stepped into. Its own properties are behind a button above the list.
+    if r.kind.holds_objects() {
+        c.open_folder(r.dn)
+        return
+    }
+    c.open_dn(r.dn)
+}
+
+pub fn Console.open_dn(mut c: Console, dn: str) {
+    if c.has_sheet { c.close_sheet() }
+    if c.has_open {
+        if same_dn(c.open.dn, dn) && c.open.loaded { return }
+    }
+    let page: Page = if c.has_open { c.open.page } else { .General }
+    c.open = Inspector { dn: dn.clone(), entry: Entry { dn: dn.clone(), attrs: [] }, page }
+    c.has_open = true
+    c.load_object(dn)
+}
+
+priv fn Console.turn(mut c: Console, page: Page) {
+    let want_groups = false
+    let want_members = false
+    if c.has_open {
+        if !c.open.loaded || !pages_for(c.open.kind).contains(page) { return }
+        c.open.page = page
+        want_groups = page == .MemberOf && !c.open.groups_loaded
+        want_members = page == .Members && !c.open.members_loaded
+    }
+    if want_groups { c.load_groups() }
+    if want_members { c.load_members() }
+}
+
+priv fn Console.toggle_advanced(mut c: Console) {
+    c.advanced = !c.advanced
+    c.list.advanced = c.advanced
+    c.found.advanced = c.advanced
+    c.list.arrange()
+    c.found.arrange()
+}
+
+priv fn Console.escape(mut c: Console) {
+    if c.help { c.help = false }
+    else if c.has_confirm { c.close_question() }
+    else if c.has_sheet { c.escape_form() }
+    else if c.has_open { c.apply(.CloseObject) }
+    else if c.shown().marked.len() > 0 { c.unmark() }
+    else if c.place != .Folder { c.apply(.ClearSearch) }
+    else if c.notice.is_some() { c.notice = .None }
+}
+
+pub const PRESS_AGAIN: str = "Press Escape again to discard what you typed."
+
+/// Escape closes a form, but asks once more before it throws away typing.
+priv fn Console.escape_form(mut c: Console) {
+    let warn = false
+    if c.has_sheet {
+        if holds_typing(c.sheet) && c.sheet.problem != PRESS_AGAIN {
+            c.sheet.problem = PRESS_AGAIN
+            warn = true
+        }
+    }
+    if !warn { c.close_sheet() }
+}
+
+priv fn Console.edit_field(mut c: Console, attr: str, text: str) {
+    if c.has_open {
+        for f in mut c.open.draft.fields {
+            if f.attr == attr && f.writable {
+                f.now = typed(text)
+                f.theirs = .None
+            }
+        }
+        c.open.clash = ""
+    }
+}
+
+pub fn Console.discard(mut c: Console) {
+    if c.has_open {
+        for f in mut c.open.draft.fields {
+            f.now = f.was.clone()
+            f.theirs = .None
+        }
+        c.open.draft.uac_now = c.open.draft.uac_was
+        c.open.draft.must_now = c.open.draft.must_was
+        c.open.clash = ""
+    }
+}
+
+/// Send the edits to the open object, as one change.
+pub fn Console.save(mut c: Console) {
+    if c.phase != .Ready || c.has_job { return }
+    let step: Option<Step> = .None
+    let problem: str = ""
+    let name: str = ""
+    if c.has_open {
+        if !c.open.draft.dirty() { return }
+        name = c.open.entry.name()
+        if c.open.draft.problem() is .Some(p) { problem = p }
+        else { step = .Some(Step { what: "save ${shown(name)}", op: .Modify { dn: c.open.dn.clone(), mods: c.open.draft.mods() } }) }
+    }
+    if !problem.is_empty() {
+        c.complain(problem)
+        return
+    }
+    let .Some(s) = step else { return }
+    if c.has_open { c.open.saving = true }
+    c.start("Saved ${shown(name)}", [s.clone()], .Saved, "")
+}
+
+/// Start a job. Its steps go one at a time.
+pub fn Console.start(mut c: Console, done_text: str, move steps: Vec<Step>, after: After, show: str) {
+    if c.phase != .Ready || c.has_job || steps.is_empty() { return }
+    c.next_job += 1
+    c.notice = .None
+    let job = Job { id: c.next_job, done_text: done_text.clone(), steps: move steps, after, show: show.clone() }
+    c.job = move job
+    c.has_job = true
+    c.send_step()
+}
+
+pub fn Console.send_step(mut c: Console) {
+    let next: Option<(u64, ldap.Op, Vec<ldap.Control>)> = if c.has_job {
+        if c.job.at < c.job.steps.len() { .Some((c.job.id, c.job.steps[c.job.at].op.clone(), c.job.steps[c.job.at].controls.clone())) } else { .None }
+    } else { .None }
+    let .Some(n) = next else { return }
+    c.link.send(.Step { job: n.0 }, n.1.clone(), n.2.clone())
+}

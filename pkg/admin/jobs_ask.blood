@@ -1,0 +1,391 @@
+/// The daily jobs: what each one asks first, and what it sends.
+namespace admin
+
+/// The objects that an action is about: the picked rows, or else the open object, or else the
+/// row that the keyboard is on.
+pub fn Console.targets(c: Console) -> Vec<Row> {
+    let picked = c.shown().picked()
+    if !picked.is_empty() { return picked }
+    if c.has_open {
+        if c.open.loaded && c.place != .Bin { return [row_of(c.open.entry)] }
+    }
+    let l = c.shown()
+    if l.row(l.cursor) is .Some(r) { return [r.clone()] }
+    []
+}
+
+priv fn accounts(rows: Vec<Row>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for r in rows { if r.kind == .User || r.kind == .Computer { out.push(r.clone()) } }
+    out
+}
+
+/// Which actions make sense for what is picked.
+pub struct Can {
+    pub reset: bool = false
+    pub enable: bool = false
+    pub disable: bool = false
+    pub unlock: bool = false
+    pub rename: bool = false
+    pub move_them: bool = false
+    pub delete: bool = false
+    pub group: bool = false
+    pub restore: bool = false
+}
+
+pub fn Console.can(c: Console) -> Can {
+    let t = c.targets()
+    if t.is_empty() { return Can {} }
+    if c.place == .Bin { return Can { restore: true } }
+    let can = Can { delete: true, move_them: true, rename: t.len() == 1, reset: t.len() == 1 && (t[0].kind == .User || t[0].kind == .Computer) }
+    for r in t {
+        if r.kind == .User || r.kind == .Computer {
+            if r.status == .Disabled { can.enable = true }
+            else { can.disable = true }
+            if r.status == .Locked { can.unlock = true }
+        }
+        if r.kind == .User || r.kind == .Group || r.kind == .Computer || r.kind == .Contact { can.group = true }
+        if r.kind == .Domain { can.delete = false }
+    }
+    can
+}
+
+priv fn several(rows: Vec<Row>, one: str) -> str {
+    if rows.len() == 1 { shown(rows[0].name) } else { "${rows.len()} $one" }
+}
+
+/// The names that a question lists, so that nobody agrees to more than they read.
+priv fn named(rows: Vec<Row>) -> Vec<str> {
+    let out: Vec<str> = []
+    let most: u64 = 8
+    for i in 0u64..std.num.min(rows.len(), most) {
+        out.push("${shown(rows[i].name)}  (${std.text.lower(rows[i].kind.label())}, ${path_of(parent_dn(rows[i].dn))})")
+    }
+    if rows.len() > most { out.push("and ${rows.len() - most} more") }
+    out
+}
+
+priv fn Console.sheet_parent(c: Console) -> str {
+    if c.place == .Folder && !c.folder.is_empty() { return c.folder.clone() }
+    c.domain_dn.clone()
+}
+
+/// New objects go into the folder on screen, except that new accounts do not go into the domain
+/// itself, where nobody looks for them.
+priv fn Console.new_place(c: Console, default: str) -> str {
+    let at = c.sheet_parent()
+    if same_dn(at, c.domain_dn) { "$default,${c.domain_dn}" } else { at }
+}
+
+pub fn Console.new_user(mut c: Console) {
+    c.drop_new_password()
+    let s = Sheet.new(.NewUser, "New user")
+    s.parent = c.new_place("CN=Users")
+    c.show_sheet(move s)
+}
+
+pub fn Console.new_group(mut c: Console) {
+    let s = Sheet.new(.NewGroup, "New group")
+    s.parent = c.new_place("CN=Users")
+    c.show_sheet(move s)
+}
+
+pub fn Console.new_ou(mut c: Console) {
+    let s = Sheet.new(.NewOu, "New organisational unit")
+    s.parent = c.sheet_parent()
+    c.show_sheet(move s)
+}
+
+pub fn Console.ask_password(mut c: Console) {
+    let t = c.targets()
+    if t.len() != 1 || !(t[0].kind == .User || t[0].kind == .Computer) { return }
+    c.drop_new_password()
+    let s = Sheet.new(.Reset, "Reset password")
+    s.unlock = t[0].status == .Locked
+    s.must_change = t[0].kind == .User
+    s.targets = move t
+    c.show_sheet(move s)
+}
+
+pub fn Console.unlock_now(mut c: Console) {
+    let locked: Vec<Row> = []
+    for r in c.targets() { if r.status == .Locked { locked.push(r.clone()) } }
+    let steps: Vec<Step> = []
+    for r in locked { steps.push(unlock(r.dn, r.name)) }
+    c.start("Unlocked ${several(locked, "accounts")}", steps, .Reload, "")
+}
+
+pub fn Console.switch_accounts(mut c: Console, enable: bool) {
+    let rows: Vec<Row> = []
+    for r in accounts(c.targets()) {
+        if (r.status == .Disabled) == enable { rows.push(r.clone()) }
+    }
+    if rows.is_empty() { return }
+    let steps: Vec<Step> = []
+    for r in rows { steps.push(set_enabled(r.dn, r.name, r.uac, enable)) }
+    if enable {
+        c.start("Enabled ${several(rows, "accounts")}", steps, .Reload, "")
+        return
+    }
+    let title = "Disable ${several(rows, "accounts")}?"
+    let lines = named(rows)
+    lines.push("Disabled accounts cannot sign in.")
+    c.question(Confirm { title, lines, verb: "Disable", steps, done_text: "Disabled ${several(rows, "accounts")}" })
+}
+
+pub fn Console.ask_delete(mut c: Console) {
+    let rows = c.targets()
+    if rows.is_empty() || c.place == .Bin { return }
+    let steps: Vec<Step> = []
+    let folders = 0u64
+    for r in rows {
+        if r.kind == .Domain { return }
+        if r.kind.holds_objects() { folders += 1 }
+        steps.push(delete(r.dn, r.name, false))
+    }
+    let lines = named(rows)
+    lines.push(if c.recycle_bin { "They can be restored from the recycle bin." } else { "The recycle bin is off, so a restored object comes back without its groups or most of its details." })
+    c.question(Confirm { title: "Delete ${several(rows, "objects")}?", lines, verb: "Delete", steps, done_text: "Deleted ${several(rows, "objects")}", after: if folders > 0 { .ReloadTree } else { .Reload }, counting: folders > 0, folders })
+    // A folder takes what is inside it, so say how much that is before asking.
+    if folders > 0 {
+        c.new_count()
+        for r in rows { if r.kind.holds_objects() { c.count_inside(r.dn) } }
+    }
+}
+
+pub fn Console.ask_rename(mut c: Console) {
+    let t = c.targets()
+    if t.len() != 1 || t[0].kind == .Domain { return }
+    let s = Sheet.new(.Rename, "Rename")
+    s.name = rdn_value(t[0].dn)
+    s.also_display = t[0].kind == .User
+    s.targets = move t
+    c.show_sheet(move s)
+}
+
+pub fn Console.ask_move(mut c: Console) {
+    let t = c.targets()
+    if t.is_empty() || c.place == .Bin { return }
+    let s = Sheet.new(.Move, "Move ${several(t, "objects")}")
+    s.targets = move t
+    c.show_sheet(move s)
+}
+
+pub fn Console.ask_members(mut c: Console) {
+    let group: Option<Row> = if c.has_open { if c.open.loaded && c.open.kind == .Group { .Some(row_of(c.open.entry)) } else { .None } } else { .None }
+    let .Some(g) = group else { return }
+    let s = Sheet.new(.AddMembers, "Add members to ${shown(g.name)}")
+    s.targets = [g.clone()]
+    c.show_sheet(move s)
+    c.run_picker()
+}
+
+pub fn Console.ask_groups(mut c: Console) {
+    let t = c.targets()
+    if t.is_empty() { return }
+    let s = Sheet.new(.AddToGroup, "Add ${several(t, "objects")} to groups")
+    s.targets = move t
+    c.show_sheet(move s)
+    c.run_picker()
+}
+
+pub fn Console.pick_person(mut c: Console, attr: str) {
+    let label: str = ""
+    if c.has_open { for f in c.open.draft.fields { if f.attr == attr { label = f.label.clone() } } }
+    if label.is_empty() { return }
+    let s = Sheet.new(.PickPerson, "Choose ${std.text.lower(label)}")
+    s.attr = attr.clone()
+    c.show_sheet(move s)
+    c.run_picker()
+}
+
+pub fn Console.ask_remove(mut c: Console, dn: str) {
+    let got: Option<(Row, Row)> = .None
+    if c.has_open {
+        if c.open.kind == .Group {
+            for m in c.open.members {
+                if same_dn(m.row.dn, dn) { got = .Some((row_of(c.open.entry), m.row.clone())) }
+            }
+        } else {
+            for g in c.open.groups {
+                if same_dn(g.row.dn, dn) { got = .Some((g.row.clone(), row_of(c.open.entry))) }
+            }
+        }
+    }
+    let .Some(found) = got else { return }
+    let group = found.0.name.clone()
+    let member = found.1.name.clone()
+    let step = remove_member(found.0.dn, group, found.1.dn, member)
+    c.question(Confirm {
+        title: "Remove ${shown(member)} from ${shown(group)}?"
+        lines: ["${shown(member)} loses whatever access ${shown(group)} gives, also through groups that contain it."]
+        verb: "Remove"
+        steps: [move step]
+        done_text: "Removed ${shown(member)} from ${shown(group)}"
+    })
+}
+
+pub fn Console.ask_restore(mut c: Console) {
+    if c.place != .Bin { return }
+    let rows = c.targets()
+    if rows.is_empty() { return }
+    let steps: Vec<Step> = []
+    let lines: Vec<str> = []
+    for r in rows {
+        if r.was_in.is_empty() || r.was_rdn.is_empty() {
+            c.complain("The directory no longer knows where ${shown(r.name)} was, so it cannot be restored from here.")
+            return
+        }
+        let parts = dir.parse_dn(r.dn) catch { _ => [] }
+        let attr: str = if parts.len() > 0 { parts[0].attr.clone() } else { "CN" }
+        let attr2: str = if r.kind == .Ou { "OU" } else { attr }
+        steps.push(restore(r.dn, r.was_rdn, attr2, r.was_in))
+        lines.push("${shown(r.name)} to ${path_of(r.was_in)}")
+    }
+    if !c.recycle_bin { lines.push("The recycle bin is off, so they come back without their groups or most of their details.") }
+    c.question(Confirm { title: "Restore ${several(rows, "objects")}?", lines, verb: "Restore", steps, done_text: "Restored ${several(rows, "objects")}", after: .Restored })
+}
+
+/// Choose or unchoose one of the objects that the picker offers.
+pub fn Console.choose(mut c: Console, dn: str) {
+    let set: Option<(str, str)> = .None
+    if c.has_sheet {
+        let found: Option<Row> = .None
+        for r in c.sheet.results { if same_dn(r.dn, dn) { found = .Some(r.clone()) } }
+        let .Some(row) = found else { return }
+        if c.sheet.kind == .PickPerson {
+            set = .Some((c.sheet.attr.clone(), row.dn.clone()))
+        } else {
+            let had = c.sheet.chosen.len()
+            c.sheet.chosen.retain({ r => !same_dn(r.dn, dn) })
+            if c.sheet.chosen.len() == had { c.sheet.chosen.push(move row) }
+        }
+    }
+    if set is .Some(v) {
+        c.drop_sheet()
+        c.apply(.Field { attr: v.0.clone(), text: v.1.clone() })
+    }
+}
+
+pub fn Console.agree(mut c: Console) {
+    let got: Option<(str, Vec<Step>, After, str)> = .None
+    if c.has_confirm {
+        if c.confirm.counting { return }
+        let steps: Vec<Step> = []
+        for s in c.confirm.steps { steps.push(s.clone()) }
+        got = .Some((c.confirm.done_text.clone(), move steps, c.confirm.after, c.confirm.show.clone()))
+    }
+    let .Some(g) = got else { return }
+    c.close_question()
+    c.start(g.0, g.1, g.2, g.3)
+}
+
+priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
+    match s.kind {
+        .NewUser => {
+            if s.name.trim().is_empty() { "Type the person's name." }
+            else if s.account.trim().is_empty() { "Type the account name." }
+            else if fresh.is_none() { "Type the password twice, the same both times." }
+            else { "" }
+        }
+        .NewGroup => if s.name.trim().is_empty() { "Type the group's name." } else if s.account.trim().is_empty() { "Type the account name." } else { "" }
+        .NewOu => if s.name.trim().is_empty() { "Type the name." } else { "" }
+        .Reset => if fresh.is_none() { "Type the password twice, the same both times." } else { "" }
+        .Rename => if s.name.trim().is_empty() { "Type the new name." } else if s.name == rdn_value(s.targets[0].dn) { "That is its name now." } else { "" }
+        .Move => if s.parent.is_empty() { "Choose where to move to." } else { "" }
+        .AddMembers | .AddToGroup => if s.chosen.is_empty() { "Choose at least one." } else { "" }
+        .PickPerson => ""
+    }
+}
+
+/// Send what the form holds. The form stays until the server has taken it.
+pub fn Console.submit(mut c: Console) {
+    if c.phase != .Ready || c.has_job { return }
+    let fresh = c.new_password()
+    let done: str = ""
+    let steps: Vec<Step> = []
+    let after: After = .Reload
+    let show: str = ""
+    let ok = false
+    if c.has_sheet {
+        c.sheet.problem = sheet_problem(c.sheet, fresh)
+        if c.sheet.problem.is_empty() {
+            ok = true
+            let name = c.sheet.name.trim().clone()
+            match c.sheet.kind {
+                .NewUser => {
+                    let u = NewUser {
+                        parent: c.sheet.parent.clone(), name: name.clone(), first: c.sheet.first.trim().clone(), last: c.sheet.last.trim().clone(), account: c.sheet.account.trim().clone(),
+                        upn: c.sheet.upn.trim().clone(), description: c.sheet.description.trim().clone(), enabled: c.sheet.enabled, must_change: c.sheet.must_change,
+                    }
+                    if fresh is .Some(p) { steps.push(add_user(u, p.view_of())) }
+                    done = "Created ${shown(name)}"
+                    after = .Created
+                    show = child_dn("CN", name, c.sheet.parent)
+                }
+                .NewGroup => {
+                    steps.push(add_group(c.sheet.parent, name, c.sheet.account.trim(), c.sheet.scope, c.sheet.security, c.sheet.description.trim()))
+                    done = "Created the group ${shown(name)}"
+                    after = .Created
+                    show = child_dn("CN", name, c.sheet.parent)
+                }
+                .NewOu => {
+                    steps.push(add_ou(c.sheet.parent, name, c.sheet.description.trim()))
+                    done = "Created ${shown(name)}"
+                    after = .ReloadTree
+                }
+                .Reset => {
+                    let t = c.sheet.targets[0].clone()
+                    if fresh is .Some(p) { steps.push(reset_password(t.dn, t.name, p.view_of(), c.sheet.must_change, c.sheet.unlock)) }
+                    done = "Reset the password of ${shown(t.name)}"
+                }
+                .Rename => {
+                    let t = c.sheet.targets[0].clone()
+                    steps.push(rename(t.dn, t.name, name))
+                    if c.sheet.also_display {
+                        let renamed = renamed_dn(t.dn, name)
+                        steps.push(Step { what: "change the display name of ${shown(name)}", op: .Modify { dn: renamed, mods: [dir.Mod { kind: .Replace, attr: "displayName", values: [dir.text_bytes(name)] }] } })
+                    }
+                    done = "Renamed ${shown(t.name)} to ${shown(name)}"
+                    after = if t.kind.holds_objects() { .ReloadTree } else { .Reload }
+                    show = renamed_dn(t.dn, name)
+                }
+                .Move => {
+                    let folders = false
+                    for t in c.sheet.targets {
+                        steps.push(move_to(t.dn, t.name, c.sheet.parent))
+                        if t.kind.holds_objects() { folders = true }
+                    }
+                    done = "Moved ${several(c.sheet.targets, "objects")} to ${path_of(c.sheet.parent)}"
+                    after = if folders { .ReloadTree } else { .Reload }
+                }
+                .AddMembers => {
+                    let g = c.sheet.targets[0].clone()
+                    for m in c.sheet.chosen { steps.push(add_member(g.dn, g.name, m.dn, m.name)) }
+                    done = "Added ${several(c.sheet.chosen, "members")} to ${shown(g.name)}"
+                }
+                .AddToGroup => {
+                    for g in c.sheet.chosen { for t in c.sheet.targets { steps.push(add_member(g.dn, g.name, t.dn, t.name)) } }
+                    done = "Added ${several(c.sheet.targets, "objects")} to ${several(c.sheet.chosen, "groups")}"
+                }
+                .PickPerson => ok = false
+            }
+            if ok { c.sheet.busy = true }
+        }
+    }
+    if ok { c.start(done, steps, after, show) }
+}
+
+/// Whether closing the form would lose something typed.
+pub fn holds_typing(s: Sheet) -> bool {
+    match s.kind {
+        .NewUser | .NewGroup | .NewOu => !s.name.is_empty() || !s.first.is_empty() || !s.last.is_empty() || !s.description.is_empty()
+        .AddMembers | .AddToGroup => !s.chosen.is_empty()
+        _ => false
+    }
+}
+
+pub fn Console.close_sheet(mut c: Console) {
+    c.drop_new_password()
+    c.drop_sheet()
+}

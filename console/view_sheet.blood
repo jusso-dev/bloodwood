@@ -1,0 +1,207 @@
+/// The forms, which open at the side so that the list stays in sight.
+namespace console
+
+priv fn name_typed(move s: str) -> admin.Msg { .Type { which: .Name, text: s.clone() } }
+priv fn first_typed(move s: str) -> admin.Msg { .Type { which: .First, text: s.clone() } }
+priv fn last_typed(move s: str) -> admin.Msg { .Type { which: .Last, text: s.clone() } }
+priv fn account_typed(move s: str) -> admin.Msg { .Type { which: .Account, text: s.clone() } }
+priv fn upn_typed(move s: str) -> admin.Msg { .Type { which: .Upn, text: s.clone() } }
+priv fn description_typed(move s: str) -> admin.Msg { .Type { which: .Description, text: s.clone() } }
+priv fn picker_typed(move s: str) -> admin.Msg { .Type { which: .Picker, text: s.clone() } }
+
+priv fn entry_box(mut v: ui.View<admin.Msg>, key: str, label: str, value: str, hint: str, l: Look, send: |move str| -> admin.Msg) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        say(mut v, "label", label, l.muted, 11.5)
+        input(mut v, "box", label, value, hint, .Fill, l, send)
+    }
+}
+
+priv fn passwords(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    v.col("password", ui.Box { gap: 4.0 }) { mut v =>
+        say(mut v, "label", "Password", l.muted, 11.5)
+        secret(mut v, "box", "", .New, c, l, .Submit)
+    }
+    v.col("again", ui.Box { gap: 4.0 }) { mut v =>
+        say(mut v, "label", "Password again", l.muted, 11.5)
+        secret(mut v, "box", "", .Again, c, l, .Submit)
+    }
+}
+
+priv fn place_line(mut v: ui.View<admin.Msg>, label: str, dn: str, l: Look) {
+    v.col("place", ui.Box { gap: 3.0 }) { mut v =>
+        say(mut v, "label", label, l.muted, 11.5)
+        let t = fit(mut v, admin.path_of(dn), INNER, 13.0)
+        say(mut v, "value", t, l.text, 13.0)
+    }
+}
+
+priv fn who_line(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
+    let names: str = ""
+    for i in 0u64..std.num.min(s.targets.len(), 6) {
+        if i > 0 { names.push(", ") }
+        names.push(admin.shown(s.targets[i].name))
+    }
+    if s.targets.len() > 6 { names.push(" and ${s.targets.len() - 6} more") }
+    let parts = wrap_words(mut v, names, INNER, 13.0, 4)
+    v.col("who", ui.Box { gap: 2.0 }) { mut v =>
+        for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => strong(mut v, "t", parts[i], l.text, 13.0) } }
+    }
+}
+
+priv fn scope_choice(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
+    v.col("scope", ui.Box { gap: 4.0 }) { mut v =>
+        say(mut v, "label", "Scope", l.muted, 11.5)
+        v.row("choices", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            chip(mut v, "global", "Global", s.scope == admin.GROUP_GLOBAL, l, .Scope(admin.GROUP_GLOBAL))
+            chip(mut v, "local", "Domain local", s.scope == admin.GROUP_LOCAL, l, .Scope(admin.GROUP_LOCAL))
+            chip(mut v, "universal", "Universal", s.scope == admin.GROUP_UNIVERSAL, l, .Scope(admin.GROUP_UNIVERSAL))
+        }
+    }
+    tick(mut v, "security", "Security group (can be given access)", s.security, l, .Toggle(.Security))
+}
+
+priv fn picker(mut v: ui.View<admin.Msg>, s: admin.Sheet, hint: str, l: Look) {
+    input(mut v, "find", hint, s.query, hint, .Fill, l, picker_typed)
+    if !s.chosen.is_empty() {
+        v.col("chosen", ui.Box { gap: 3.0 }) { mut v =>
+            say(mut v, "label", "Chosen", l.muted, 11.5)
+            for i in 0u64..s.chosen.len() {
+                v.row_ix(i, ui.Box { h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    icon(mut v, "k", s.chosen[i].kind, l.accent)
+                    let t = fit(mut v, admin.shown(s.chosen[i].name), INNER - 70.0, 13.0)
+                    say(mut v, "n", t, l.text, 13.0)
+                    gap(mut v, "far")
+                    button(mut v, "drop", "✕", .Quiet, l, .Unchoose(s.chosen[i].dn.clone()))
+                }
+            }
+        }
+        rule(mut v, "r", l)
+    }
+    if s.searching && s.results.is_empty() { say(mut v, "wait", "Searching…", l.muted, 12.0) }
+    else if s.results.is_empty() { say(mut v, "none", "Nothing matches.", l.muted, 12.0) }
+    v.col("results", ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0u64..s.results.len() {
+            let r = s.results[i]
+            let chosen = s.chosen.any({ x => admin.same_dn(x.dn, r.dn) })
+            let back = v.style(ui.Style { bg: .Some(if chosen { l.picked } else { l.clear }), hover_bg: .Some(l.hover), pressed_bg: .Some(l.picked), radius: 6.0 })
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: back }) { mut v =>
+                icon(mut v, "k", r.kind, l.muted)
+                let t = fit(mut v, admin.shown(r.name), 180.0, 13.0)
+                say(mut v, "n", t, l.text, 13.0)
+                gap(mut v, "far")
+                let w = fit(mut v, admin.shown(r.account), 110.0, 11.5)
+                say(mut v, "a", w, l.muted, 11.5)
+                if chosen { say(mut v, "c", "✓", l.accent, 13.0) }
+            }
+            v.on_click(.Choose(r.dn.clone()))
+        }
+    }
+}
+
+priv fn destinations(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet, l: Look) {
+    say(mut v, "label", "Move to", l.muted, 11.5)
+    v.col("folders", ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0u64..c.tree.len() {
+            let n = c.tree[i]
+            if n.advanced && !c.advanced { continue }
+            let here = admin.same_dn(n.dn, s.parent)
+            let back = v.style(ui.Style { bg: .Some(if here { l.picked } else { l.clear }), hover_bg: .Some(l.hover), pressed_bg: .Some(l.picked), radius: 6.0 })
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: back }) { mut v =>
+                v.spacer("indent", .Fixed { pt: n.depth.to_f32() * 14.0 }, .Fixed { pt: 1.0 })
+                icon(mut v, "k", n.kind, if here { l.accent } else { l.muted })
+                let t = fit(mut v, admin.shown(n.name), INNER - 80.0, 13.0)
+                say(mut v, "n", t, l.text, 13.0)
+            }
+            v.on_click(.MoveInto(n.dn.clone()))
+        }
+    }
+}
+
+pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let s = c.sheet
+    v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+        let t = fit(mut v, s.title, INNER - 50.0, 16.0)
+        strong(mut v, "title", t, l.text, 16.0)
+        gap(mut v, "far")
+        button(mut v, "close", "✕", .Quiet, l, .Cancel)
+    }
+    rule(mut v, "under-head", l)
+    v.scroll("form", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+        match s.kind {
+            .NewUser => {
+                v.row("names", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                    v.col("first", ui.Box {}) { mut v => entry_box(mut v, "f", "First name", s.first, "", l, first_typed) }
+                    v.col("last", ui.Box {}) { mut v => entry_box(mut v, "f", "Last name", s.last, "", l, last_typed) }
+                }
+                entry_box(mut v, "name", "Full name", s.name, "", l, name_typed)
+                entry_box(mut v, "account", "Account name", s.account, "first.last", l, account_typed)
+                entry_box(mut v, "upn", "Sign-in name", s.upn, "name@${c.domain_dns}", l, upn_typed)
+                passwords(mut v, c, l)
+                tick(mut v, "must", "Must change password at next sign-in", s.must_change, l, .Toggle(.MustChange))
+                tick(mut v, "enabled", "Account is enabled", s.enabled, l, .Toggle(.Enabled))
+                entry_box(mut v, "description", "Description", s.description, "", l, description_typed)
+                place_line(mut v, "Created in", s.parent, l)
+            }
+            .NewGroup => {
+                entry_box(mut v, "name", "Group name", s.name, "", l, name_typed)
+                entry_box(mut v, "account", "Account name", s.account, "", l, account_typed)
+                scope_choice(mut v, s, l)
+                entry_box(mut v, "description", "Description", s.description, "", l, description_typed)
+                place_line(mut v, "Created in", s.parent, l)
+            }
+            .NewOu => {
+                entry_box(mut v, "name", "Name", s.name, "", l, name_typed)
+                entry_box(mut v, "description", "Description", s.description, "", l, description_typed)
+                place_line(mut v, "Created in", s.parent, l)
+            }
+            .Reset => {
+                who_line(mut v, s, l)
+                passwords(mut v, c, l)
+                tick(mut v, "must", "Must change password at next sign-in", s.must_change, l, .Toggle(.MustChange))
+                if s.targets.len() > 0 && s.targets[0].status == .Locked { tick(mut v, "unlock", "Unlock the account too", s.unlock, l, .Toggle(.Unlock)) }
+                say(mut v, "note", "The domain's password policy applies.", l.faint, 11.5)
+            }
+            .Rename => {
+                who_line(mut v, s, l)
+                entry_box(mut v, "name", "New name", s.name, "", l, name_typed)
+                if s.targets.len() > 0 && s.targets[0].kind == .User { tick(mut v, "display", "Change the display name too", s.also_display, l, .Toggle(.AlsoDisplay)) }
+                say(mut v, "note", "The account name people sign in with does not change.", l.faint, 11.5)
+            }
+            .Move => {
+                who_line(mut v, s, l)
+                destinations(mut v, c, s, l)
+            }
+            .AddMembers => picker(mut v, s, "Search users, groups and computers", l)
+            .AddToGroup => {
+                who_line(mut v, s, l)
+                picker(mut v, s, "Search groups", l)
+            }
+            .PickPerson => picker(mut v, s, "Search people", l)
+        }
+    }
+    rule(mut v, "above-foot", l)
+    v.col("foot", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(18.0, 12.0) }) { mut v =>
+        if !s.problem.is_empty() {
+            let parts = wrap_words(mut v, s.problem, INNER, 12.0, 5)
+            for i in 0u64..parts.len() { v.row_ix(i, ui.Box {}) { mut v => say(mut v, "problem", parts[i], l.bad, 12.0) } }
+        }
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            gap(mut v, "far")
+            button(mut v, "cancel", "Cancel", .Soft, l, .Cancel)
+            if s.kind != .PickPerson {
+                let verb: str = match s.kind {
+                    .NewUser => "Create user"
+                    .NewGroup => "Create group"
+                    .NewOu => "Create"
+                    .Reset => "Reset password"
+                    .Rename => "Rename"
+                    .Move => "Move"
+                    .AddMembers => "Add members"
+                    .AddToGroup => "Add to groups"
+                    .PickPerson => ""
+                }
+                button(mut v, "submit", if s.busy { "Working…" } else { verb }, .Main, l, .Submit)
+            }
+        }
+    }
+}

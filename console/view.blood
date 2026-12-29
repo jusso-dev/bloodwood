@@ -1,0 +1,220 @@
+/// The whole window, drawn from what the console knows.
+namespace console
+
+pub const TOP: f32 = 58.0
+pub const SIDE: f32 = 236.0
+pub const PANE: f32 = 420.0
+
+/// The height of everything above and below the rows of the list.
+priv const AROUND_ROWS: f32 = 58.0 + 66.0 + 44.0 + 30.0 + 30.0
+
+/// How many rows of the list a window of this height shows.
+pub fn rows_that_fit(height: f32) -> u64 {
+    let room = height - AROUND_ROWS
+    if room < 34.0 { return 1 }
+    (room / 34.0).to_u64()
+}
+
+pub fn draw(c: admin.Console, mut v: ui.View<admin.Msg>) {
+    let l = look_for(c.dark)
+    v.stack("app", ui.Box.fill()) { mut v =>
+        let root = v.style(ui.Style { bg: .Some(l.bg), color: .Some(l.text) })
+        v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+            shortcuts(mut v, c)
+            if c.domain_dn.is_empty() {
+                sign_in_page(mut v, c, l)
+            } else {
+                top_bar(mut v, c, l)
+                rule(mut v, "under-top", l)
+                v.row("body", ui.Box { h: .Fill }) { mut v =>
+                    side_bar(mut v, c, l)
+                    let upright = v.style(ui.Style { bg: .Some(l.line) })
+                    v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: upright })
+                    center(mut v, c, l)
+                    if c.has_sheet || c.has_open {
+                        v.rect("edge2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: upright })
+                        let back = v.style(ui.Style { bg: .Some(l.panel) })
+                        v.col("pane", ui.Box { w: .Fixed { pt: PANE }, h: .Fill, style: back }) { mut v =>
+                            if c.has_sheet { sheet_pane(mut v, c, l) }
+                            else { object_pane(mut v, c, l) }
+                        }
+                    }
+                }
+            }
+        }
+        overlays(mut v, c, l)
+    }
+}
+
+priv fn bind(mut v: ui.View<admin.Msg>, key: ui.KeyIn, mods: ui.Mods, msg: admin.Msg) { v.key(key, mods, msg.clone()) }
+
+priv fn letter(c: u32) -> ui.KeyIn { ui.KeyIn.Char { ch: c } }
+
+priv fn shortcuts(mut v: ui.View<admin.Msg>, c: admin.Console) {
+    let cmd = ui.Mods { cmd: true }
+    let plain = ui.Mods {}
+    bind(mut v, .Escape, plain, .Escape)
+    if c.phase != .Ready || c.has_confirm || c.held.is_some() { return }
+    bind(mut v, letter('k'), cmd, .FocusSearch)
+    bind(mut v, letter('n'), cmd, .NewUser)
+    bind(mut v, letter('g'), cmd, .NewGroup)
+    bind(mut v, letter('n'), ui.Mods { cmd: true, shift: true }, .NewOu)
+    bind(mut v, letter('s'), cmd, .Save)
+    bind(mut v, letter('r'), cmd, .Refresh)
+    bind(mut v, letter('d'), cmd, .ToggleDark)
+    bind(mut v, letter('/'), cmd, .Help)
+    bind(mut v, .F { n: 2u8 }, plain, .Rename)
+    bind(mut v, .Backspace, cmd, .Delete)
+    bind(mut v, letter('a'), cmd, .MarkAll)
+    bind(mut v, .Up, plain, .Cursor(-1))
+    bind(mut v, .Down, plain, .Cursor(1))
+    bind(mut v, .PageUp, plain, .CursorPage(-1))
+    bind(mut v, .PageDown, plain, .CursorPage(1))
+    bind(mut v, .Home, plain, .CursorFirst)
+    bind(mut v, .End, plain, .CursorLast)
+    bind(mut v, .Enter, plain, .OpenCursor)
+    bind(mut v, .Space, plain, .MarkCursor)
+    if c.has_open {
+        let pages = admin.pages_for(c.open.kind)
+        let one: u32 = '1'
+        for i in 0u64..std.num.min(pages.len(), 6) { bind(mut v, letter(one + i.to_u32()), cmd, .Turn(pages[i])) }
+    }
+}
+
+// Signing in.
+
+priv fn labelled(mut v: ui.View<admin.Msg>, key: str, label: str, l: Look, body: |mut ui.View<admin.Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        say(mut v, "label", label, l.muted, 11.5)
+        body(mut v)
+    }
+}
+
+pub fn sign_in_form(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let busy = c.phase == .Connecting || c.phase == .SigningIn
+    v.col("form", ui.Box { gap: 12.0 }) { mut v =>
+        v.row("server", ui.Box { gap: 10.0 }) { mut v =>
+            v.col("host", ui.Box {}) { mut v =>
+                labelled(mut v, "f", "Server name (as in its certificate)", l) { mut v =>
+                    input(mut v, "host", "Server name", c.server.host, "dc1.corp.example.test", .Fill, l, host_typed)
+                }
+            }
+            v.col("port", ui.Box { w: .Fixed { pt: 76.0 } }) { mut v =>
+                labelled(mut v, "f", "Port", l) { mut v => input(mut v, "port", "Port", c.server.port, "636", .Fill, l, port_typed) }
+            }
+        }
+        labelled(mut v, "address", "IP address, if DNS does not know the name", l) { mut v =>
+            input(mut v, "address", "IP address", c.server.address, "Looked up in DNS", .Fill, l, address_typed)
+        }
+        labelled(mut v, "ca", "Certificate authority file", l) { mut v =>
+            input(mut v, "ca", "Certificate authority file", c.server.ca_path, "/path/to/tls/ca.pem", .Fill, l, ca_typed)
+        }
+        labelled(mut v, "user", "Account", l) { mut v =>
+            input(mut v, "user", "Account", c.user, "ann@corp.example.test or CORP\\ann", .Fill, l, user_typed)
+        }
+        labelled(mut v, "password", "Password", l) { mut v =>
+            secret(mut v, "password", "", .SignIn, c, l, .SignIn)
+        }
+        if !c.refused.is_empty() {
+            let st = v.style(ui.Style { color: .Some(l.bad), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+            v.text("refused", c.refused, st)
+        }
+        v.row("go", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            button(mut v, "signin", if busy { "Signing in…" } else { "Sign in" }, .Main, l, .SignIn)
+            gap(mut v, "space")
+            button(mut v, "theme", if c.dark { "Light" } else { "Dark" }, .Quiet, l, .ToggleDark)
+        }
+    }
+}
+
+priv fn host_typed(move s: str) -> admin.Msg { .Type { which: .Host, text: s.clone() } }
+priv fn port_typed(move s: str) -> admin.Msg { .Type { which: .Port, text: s.clone() } }
+priv fn address_typed(move s: str) -> admin.Msg { .Type { which: .Address, text: s.clone() } }
+priv fn ca_typed(move s: str) -> admin.Msg { .Type { which: .CaPath, text: s.clone() } }
+priv fn user_typed(move s: str) -> admin.Msg { .Type { which: .User, text: s.clone() } }
+
+priv fn sign_in_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let back = v.style(ui.Style { bg: .Some(l.side) })
+    v.col("signin", ui.Box { h: .Fill, align: .Center, justify: .Center, style: back }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(l.panel), border_w: 1.0, border: .Some(l.line), radius: 14.0, pad: ui.Insets.all(28.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.10 })
+        v.col("card", ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: 18.0, style: card }) { mut v =>
+            v.row("brand", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                mark(mut v, "mark", 44.0, l)
+                v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+                    strong(mut v, "n", "Bloodwood Console", l.text, 19.0)
+                    say(mut v, "s", "Sign in to manage a directory", l.muted, 12.0)
+                }
+            }
+            sign_in_form(mut v, c, l)
+            say(mut v, "warning", "Bloodwood is for labs only. Do not use real accounts.", l.faint, 11.0)
+        }
+    }
+}
+
+// The top bar: the mark, search, and who is signed in where.
+
+priv fn query_typed(move s: str) -> admin.Msg { .Type { which: .Query, text: s.clone() } }
+
+priv fn top_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let back = v.style(ui.Style { bg: .Some(l.panel) })
+    v.row("top", ui.Box { h: .Fixed { pt: TOP }, gap: 14.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: back }) { mut v =>
+        v.row("brand", ui.Box { w: .Fixed { pt: SIDE - 30.0 }, gap: 9.0, align: .Center }) { mut v =>
+            mark(mut v, "mark", 28.0, l)
+            strong(mut v, "name", "Bloodwood", l.text, 15.0)
+            say(mut v, "what", "Console", l.muted, 13.0)
+        }
+        v.col("search", ui.Box { w: .Fixed { pt: 430.0 } }) { mut v =>
+            input(mut v, "box", "Search the directory", c.query, "Search by name, account or e-mail      ⌘K", .Fill, l, query_typed)
+            v.on_key(.Enter, ui.Mods {}, .Search)
+        }
+        gap(mut v, "space")
+        v.col("who", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+            strong(mut v, "account", admin.shown(c.who), l.text, 12.0)
+            say(mut v, "domain", "${admin.shown(c.domain_dns)} on ${admin.shown(c.server.host)}", l.muted, 11.0)
+        }
+        button(mut v, "theme", if c.dark { "Light" } else { "Dark" }, .Soft, l, .ToggleDark)
+        button(mut v, "out", "Sign out", .Soft, l, .SignOut)
+    }
+}
+
+// The tree of folders.
+
+priv fn side_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let back = v.style(ui.Style { bg: .Some(l.side) })
+    v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, style: back }) { mut v =>
+        v.scroll("tree", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(8.0, 10.0) }) { mut v =>
+            let lines = c.tree_lines()
+            for i in lines {
+                let n = c.tree[i]
+                let here = c.place == .Folder && admin.same_dn(n.dn, c.folder)
+                let open = c.opened.contains(std.text.lower(n.dn))
+                v.row_ix(i, ui.Box { h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                    v.spacer("indent", .Fixed { pt: n.depth.to_f32() * 13.0 }, .Fixed { pt: 1.0 })
+                    let twist = v.style(ui.Style { color: .Some(l.muted), font: ui.Font.sized(10.0, ui.FACE_REGULAR), bg: .Some(l.clear), hover_bg: .Some(l.hover), radius: 4.0, text_align: .Some(ui.TextAlign.Center) })
+                    if n.has_folders {
+                        v.button_box("twist", if open { "▾" } else { "▸" }, .Fixed { pt: 18.0 }, .Fixed { pt: 28.0 }, twist, .Branch(n.dn.clone()))
+                    } else {
+                        v.spacer("notwist", .Fixed { pt: 18.0 }, .Fixed { pt: 28.0 })
+                    }
+                    let row = v.style(ui.Style {
+                        bg: .Some(if here { l.picked } else { l.clear }), hover_bg: .Some(if here { l.picked } else { l.hover }),
+                        pressed_bg: .Some(l.picked), radius: 6.0,
+                    })
+                    v.row("folder", ui.Box { h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: row }) { mut v =>
+                        icon(mut v, "icon", n.kind, if here { l.accent } else { l.muted })
+                        let room = SIDE - 100.0 - n.depth.to_f32() * 13.0
+                        let name = fit(mut v, admin.shown(n.name), room, 12.5)
+                        say(mut v, "name", name, l.text, 12.5)
+                    }
+                    v.on_click(.OpenFolder(n.dn.clone()))
+                }
+            }
+        }
+        rule(mut v, "above-bin", l)
+        v.col("below", ui.Box { gap: 4.0, pad: ui.Insets.all(10.0) }) { mut v =>
+            chip(mut v, "bin", "Recycle bin", c.place == .Bin, l, .ShowBin)
+            tick(mut v, "advanced", "Show system folders", c.advanced, l, .ToggleAdvanced)
+            button(mut v, "help", "Keyboard shortcuts   ⌘/", .Quiet, l, .Help)
+        }
+    }
+}
