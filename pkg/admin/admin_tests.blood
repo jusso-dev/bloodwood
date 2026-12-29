@@ -591,6 +591,7 @@ test "a new name replaces whole words, and leaves alone what it does not know" {
     assert renamed("Ann Hann", ("Ann", "Hann"), ("Eva", "Hann")) == "Eva Hann"
     assert renamed("Zoë D'Àlton", ("Zoë", "D'Àlton"), ("Zoë", "Berg")) == "Zoë Berg"
     assert renamed("Ann Lee (Lee)", ("Ann", "Lee"), ("Ann", "Berg")) == "Ann Berg (Lee)"
+    assert renamed("Li Li (Sales, EU)", ("Li", "Li"), ("Li", "Wang")) == "Li Wang (Sales, EU)"
     assert renamed("Lee Ann Lee", ("Ann", "Lee"), ("Ann", "Berg")) == "Lee Ann Lee"
     // Nothing is known of the old names, or they are not in it.
     assert renamed("Freya Jensen", ("", ""), ("Freya", "Jensen")) == "Freya Jensen"
@@ -959,6 +960,23 @@ test "names with marks and stray spaces make good accounts" {
     }
 }
 
+test "a sign-in name follows an account name with a space in it" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Berg", OTHER_PW)
+        for p in [("ann berg", "annberg"), ("beth", "beth"), ("Ann  Berg", "AnnBerg"), ("ann.berg", "ann.berg")] {
+            does(mut d, mut core, .Rename)
+            does(mut d, mut core, .Type { which: .Account, text: p.0.clone() })
+            assert d.console.sheet.upn == "${p.1}@corp.example.test"
+            does(mut d, mut core, .Submit)
+            expect_quiet(d)
+            assert d.console.open.entry.text("userPrincipalName") == "${p.1}@corp.example.test"
+        }
+    }
+}
+
 test "somebody with a new name gets it everywhere, in one go" {
     provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
         let core = lab()?
@@ -991,6 +1009,8 @@ test "somebody with a new name gets it everywhere, in one go" {
         does(mut d, mut core, .Type { which: .First, text: "Freyja" })
         does(mut d, mut core, .Submit)
         assert d.console.has_sheet && d.console.sheet.problem.contains("already there") && d.console.sheet.name == "Bob Tan"
+        // Behind the form stands what the server has by now.
+        assert d.console.open.entry.text("givenName") == "Freyja"
         // Second thoughts about the first name: what the first try has changed already is put back.
         does(mut d, mut core, .Type { which: .First, text: "Freya" })
         does(mut d, mut core, .Type { which: .Name, text: "Freya L" })

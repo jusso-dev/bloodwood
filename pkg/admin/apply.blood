@@ -275,6 +275,9 @@ priv fn suggested(first: str, last: str) -> str {
     out
 }
 
+/// An account name as it goes into a sign-in name, which has no spaces.
+priv fn unspaced(account: str) -> str { tidy(account).replace(" ", "") }
+
 priv fn in_a_word(b: u8) -> bool { b >= 0x80 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == 39 }
 
 /// Where a word or several stand in a name as a whole, not as a part of a longer word.
@@ -302,7 +305,7 @@ fn renamed(full: str, old: (str, str), new: (str, str)) -> str {
     // Which one is the last name? Somebody has to say.
     if lasts.len() > 1 && old.0 != old.1 { return full.clone() }
     // With both alike, the last name comes last, unless a comma says otherwise.
-    let turned = full.contains(",")
+    let turned = body.contains(",")
     let last_at: Option<u64> = if lasts.is_empty() { .None } else if turned { .Some(lasts[0]) } else { .Some(lasts[lasts.len() - 1]) }
     let first_at: Option<u64> = .None
     for f in firsts {
@@ -340,12 +343,16 @@ priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
             .Account => {
                 c.sheet.account = typed(text)
                 c.sheet.account_typed = true
-                if c.sheet.kind == .NewUser && !c.sheet.upn_typed { c.sheet.upn = "${c.sheet.account.split(" ").filter({ w => !w.trim().is_empty() }).map({ w => w.trim().clone() }).fold("", { a, b => "$a$b" })}@$suffix" }
+                if c.sheet.kind == .NewUser && !c.sheet.upn_typed { c.sheet.upn = "${unspaced(c.sheet.account)}@$suffix" }
                 // The sign-in name goes along when it was made from the account name.
                 if c.sheet.kind == .Rename && !c.sheet.upn_typed && c.sheet.targets.len() > 0 {
                     let t = c.sheet.targets[0]
-                    let was = "${t.account}@"
-                    if !t.account.is_empty() && folded(t.upn).starts_with(folded(was)) { c.sheet.upn = "${c.sheet.account.split(" ").filter({ w => !w.trim().is_empty() }).map({ w => w.trim().clone() }).fold("", { a, b => "$a$b" })}@${t.upn[was.len()..]}" }
+                    for name in [t.account.clone(), unspaced(t.account)] {
+                        let was = "$name@"
+                        if name.is_empty() || !folded(t.upn).starts_with(folded(was)) { continue }
+                        c.sheet.upn = "${unspaced(c.sheet.account)}@${t.upn[was.len()..]}"
+                        break
+                    }
                 }
             }
             .Upn => {

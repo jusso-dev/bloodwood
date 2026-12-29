@@ -382,7 +382,12 @@ priv fn Console.finish(mut c: Console) {
     if form_stays {
         // Someone else changed the permissions: read them again, so that the next try starts from those.
         if c.has_sheet && c.sheet.kind == .Delegate { c.load_access() }
-        if worked > 0 { c.load_folder(true) }
+        if worked > 0 {
+            c.load_folder(true)
+            // What is open may be what has changed.
+            let again: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }
+            if again is .Some(dn) { c.load_object(dn) }
+        }
         if c.has_sheet && c.sheet.kind == .LinkPolicy { c.load_links() }
         // Read it again, so that the form can say what the other value is.
         if c.has_sheet && c.sheet.kind == .EditAttribute && (job.last_code == 16 || job.last_code == 19 || job.last_code == 20) {
