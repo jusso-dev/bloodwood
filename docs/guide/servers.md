@@ -182,8 +182,8 @@ Do so at once. Until then each of the two has the other's rights. It is usually 
 ## All servers are gone
 
 There is a [backup](setup.md#back-up) of at least one. Use the newest one, on one machine only. Its age does not matter
-here, because nobody is left who knows better. If the machine has another address, change `listen` and `addresses` in
-`bloodwood.conf` before the start.
+here, because nobody is left who knows better. If the machine has another address, change `listen` and `addresses`, and
+`replication_address` if that is set, in `bloodwood.conf` before the start.
 
 <!-- not run here: tests/lifecycle does these steps -->
 ```sh skip

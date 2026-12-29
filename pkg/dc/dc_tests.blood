@@ -1166,6 +1166,8 @@ priv fn found(c: Core, name: str) -> str {
     std.text.join(out, " ")
 }
 
+priv fn noted(mut c: Core, before: str) -> str needs { Store, std.sys.Random } { c.register_again(before) ?? "not saved" }
+
 test "a server corrects its own records when its settings change, and nobody else's" {
     provide { CountedRandom, std.sys.SystemFs, NoStore } {
         let c = lab()?
@@ -1177,16 +1179,16 @@ test "a server corrects its own records when its settings change, and nobody els
         c.put_record(z.0.id, "@", dns.T_A, .A([127, 0, 0, 2]), 600)?
         c.put_record(z.0.id, "_ldap._tcp", dns.T_SRV, .Srv { priority: 0, weight: 100, port: 389, target: "dc2.corp.example.test" }, 600)?
         let _ = c.dit.commit()
-        let first = c.register_again("")
-        assert found(c, "dc1.corp.example.test") == "1" && !c.logged("brought up to date") && c.register_again(first) == first
+        let first = noted(mut c, "")
+        assert found(c, "dc1.corp.example.test") == "1" && !c.logged("brought up to date") && noted(mut c, first) == first
         // Somebody corrects a record by hand, and that stays while the settings do.
         c.dit.begin()
         c.put_record(z.0.id, "dc1", dns.T_A, .A([127, 0, 0, 9]), 600)?
         let _ = c.dit.commit()
-        assert c.register_again(first) == first && found(c, "dc1.corp.example.test") == "1 9"
+        assert noted(mut c, first) == first && found(c, "dc1.corp.example.test") == "1 9"
         c.config.addresses = [[127, 0, 0, 7], [127, 0, 0, 8]]
         c.config.ldap_port = 1389
-        let next = c.register_again(first)
+        let next = noted(mut c, first)
         assert next != first && c.logged("brought up to date")
         assert found(c, "dc1.corp.example.test") == "7 8 9" && found(c, "dc2.corp.example.test") == "1"
         // The other one still has the old address, so it stays where they share a name.
@@ -1198,16 +1200,16 @@ test "a server corrects its own records when its settings change, and nobody els
         c.dit.delete(dir.Viewer.system(), node, dir.How {})?
         let _ = c.dit.commit()
         c.config.addresses = [[127, 0, 0, 7]]
-        let fewer = c.register_again(next)
+        let fewer = noted(mut c, next)
         assert found(c, "dc1.corp.example.test") == "7 9" && found(c, "_kpasswd._udp.corp.example.test") == ""
         // Without a note from before, the directory tells the address. If that is right, so is what stands beside it.
-        assert c.register_again("") == fewer && found(c, "dc1.corp.example.test") == "7 9"
+        assert noted(mut c, "") == fewer && found(c, "dc1.corp.example.test") == "7 9"
         c.config.addresses = [[127, 0, 0, 5]]
-        let last = c.register_again("")
-        assert found(c, "dc1.corp.example.test") == "5" && c.register_again(last) == last && c.logged("Taken out: 127.0.0.") && c.logged("127.0.0.9")
+        let last = noted(mut c, "")
+        assert found(c, "dc1.corp.example.test") == "5" && noted(mut c, last) == last && c.logged("Taken out: 127.0.0.") && c.logged("127.0.0.9")
         // What cannot be saved is tried again at the next start.
         c.config.addresses = [[127, 0, 0, 6]]
-        provide { FullStore } { assert c.register_again(last) == last }
+        provide { FullStore } { assert c.register_again(last).is_none() }
         assert found(c, "dc1.corp.example.test") == "5"
     }
 }

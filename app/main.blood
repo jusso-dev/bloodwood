@@ -256,20 +256,19 @@ priv fn run(home: str)
             core.dit.now = std.sys.Clock.wall().ns / 1_000_000_000
             core.dit.settling = core.other_servers().0.len() > 0
             let here = place_of_home(home)
-            let copied = is_copy(home, here)
+            let copied = is_copy(home, here)?
             if copied {
                 provide { DiskStore(shared) } { core.begin_anew(dir.WayBack { since: core.dit.usn }, "this folder is a copy, such as a backup that was put back") catch { dir.Fault { text, .. } => fail failure("This folder is a copy of a server's, and could not be given a new identity: $text") } }
             }
-            let sure = true
             if !knows_place(home) {
                 // It may be the first start of this version, or a backup from before it. Only the second needs this,
                 // and nothing tells them apart.
                 provide { DiskStore(shared) } {
-                    if (try core.skip_rids()).is_ok() { core.log("the first start of this version here. New accounts get numbers from a later block, in case this folder is an old backup") } else { sure = false }
+                    if (try core.skip_rids()).is_ok() { core.log("the first start of this version here. New accounts get numbers from a later block, in case this folder is an old backup") }
+                    else { fail failure("The first start of this version in $home has to save something, and could not. Is the disk full?") }
                 }
             }
-            // What could not be saved is tried again at the next start.
-            if sure { keep_place(home, here) }
+            keep_place(home, here)
             core.renewed = false
             provide { DiskStore(shared) } { if (try core.start_life()).is_err() { core.log("this start could not be noted. Is the disk full?") } }
             // The holder of the PDC emulator role has every file there is, by definition.

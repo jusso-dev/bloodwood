@@ -26,7 +26,8 @@ bloodwood dns remove lab.example.test printer A 10.1.0.30
 
 The server writes its own records, such as its address and the names that start with `_`, when it is created or
 joins. When it starts after `addresses` or a port in the settings has changed, it takes out what is no longer right and
-adds what is new, and nothing else. So a record that you change, add or remove by hand stays as you made it. It notes
+adds what is new, and nothing else. So a record that you change, add or remove by hand stays as you made it. (Another time to live alone does not
+make its own address yours: when that address is no longer right, the record goes.) It notes
 what it wrote in `dns.registered`. At the first start without that file, which is the first of a version from
 30 December 2026 or later, it replaces its addresses only if none of them is right, and says which it took out. If one is right, it only adds those
 that are missing. So do not change a port in the settings together with that first start, but afterwards.

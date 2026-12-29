@@ -51,6 +51,10 @@ pub struct Past {
     /// has a number that follows from the one before it, so the same changes give the same numbers.
     pub files: Vec<u64> = []
     pub files_look: u64 = 0
+    /// The same for the state that is being copied from another server. It is saved before the first file is
+    /// touched, so that a copy that is cut off, or cannot be noted at its end, is recognised later.
+    pub coming: Vec<u64> = []
+    pub coming_look: u64 = 0
     /// The records in DNS are to be corrected only after another server has been heard from.
     pub dns_waits: bool = false
 }
@@ -125,6 +129,8 @@ fn Past.put(p: Past, mut out: Vec<u8>) {
     out.push(if p.files_stale { 1 } else { 0 })
     put_numbers(mut out, p.files)
     out.push_u64_le(p.files_look)
+    put_numbers(mut out, p.coming)
+    out.push_u64_le(p.coming_look)
     out.push(if p.dns_waits { 1 } else { 0 })
 }
 
@@ -137,7 +143,9 @@ fn past_at(mut c: Cursor) -> Past fails { Corrupt } {
     let files_stale = c.take(1)?[0] == 1
     let files = numbers_at(mut c)?
     let files_look = c.u64()?
-    Past { lives, chains, voided, former, files_stale, files, files_look, dns_waits: c.take(1)?[0] == 1 }
+    let coming = numbers_at(mut c)?
+    let coming_look = c.u64()?
+    Past { lives, chains, voided, former, files_stale, files, files_look, coming, coming_look, dns_waits: c.take(1)?[0] == 1 }
 }
 
 /// What goes behind a vector or a list of changes. An older server does not look there.
@@ -291,13 +299,22 @@ pub fn Dit.note_files(mut d: Dit, look: u64) fails { Fault } {
     d.past.files.push(value_id(std.crypto.sha256(text_bytes("$last $look"))))
     if d.past.files.len() > MOST_FILES { d.past.files = d.past.files[d.past.files.len() - MOST_FILES..].to_vec() }
     d.past.files_look = look
+    d.past.coming = []
     d.keep_state()?
 }
 
-/// The SYSVOL files here are now the same as at another server, and so is their history.
-pub fn Dit.adopt_files(mut d: Dit, files: Vec<u64>, look: u64) fails { Fault } {
-    d.past.files = files.clone()
-    d.past.files_look = look
+/// These are the SYSVOL files that are about to be copied here.
+pub fn Dit.expect_files(mut d: Dit, files: Vec<u64>, look: u64) fails { Fault } {
+    d.past.coming = files.clone()
+    d.past.coming_look = look
+    d.keep_state()?
+}
+
+/// They have arrived, so the history is the same as at the other server.
+pub fn Dit.adopt_files(mut d: Dit) fails { Fault } {
+    d.past.files = d.past.coming.clone()
+    d.past.files_look = d.past.coming_look
+    d.past.coming = []
     d.keep_state()?
 }
 
@@ -315,20 +332,36 @@ fn Dit.retire_identity(mut d: Dit, back: WayBack) {
     d.past.lives = []
 }
 
-/// Learn which lives did not count, before taking in the changes that came with that.
-fn Dit.learn_voided(mut d: Dit, k: Known) {
-    let .Some(m) = k.more else { return }
+/// Learn which lives did not count, before taking in the changes that came with that. Returns whether there was
+/// anything new.
+fn Dit.learn_voided(mut d: Dit, k: Known) -> bool {
+    let .Some(m) = k.more else { return false }
+    let news = false
     let known: Set<u64> = Set.new()
     for v in d.past.voided { let _ = known.insert(v) }
-    for v in m.voided { if d.past.voided.len() < 2 * MOST_VOIDED && known.insert(v) { d.past.voided.push(v) } }
+    for v in m.voided {
+        if d.past.voided.len() < 2 * MOST_VOIDED && known.insert(v) {
+            d.past.voided.push(v)
+            news = true
+        }
+    }
     if d.past.voided.len() > MOST_VOIDED { d.past.voided = d.past.voided[d.past.voided.len() - MOST_VOIDED..].to_vec() }
-    m.forgotten.for_each { g, n => { if (d.forgotten.get_cloned(g) ?? 0) < n { d.forgotten.insert(g, n) } } }
+    m.forgotten.for_each { g, n => {
+        if (d.forgotten.get_cloned(g) ?? 0) < n {
+            d.forgotten.insert(g, n)
+            news = true
+        }
+    } }
     // What was heard of such a life has been moved to a new identity. Hear the rest again.
     for g in d.past.chains.keys() {
-        let (kept, upto) = cut(d.past.chains.get_cloned(g) ?? [], d.seen.get_cloned(g) ?? 0, d.past.voided)
+        let chain = d.past.chains.get_cloned(g) ?? []
+        let (kept, upto) = cut(chain, d.seen.get_cloned(g) ?? 0, d.past.voided)
+        if kept.len() == chain.len() { continue }
         d.past.chains.insert(g, kept)
         d.seen.insert(g, upto)
+        news = true
     }
+    news
 }
 
 /// Whether a change belongs to what its server has given up, or has yet to be heard of in the right order.

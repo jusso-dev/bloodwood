@@ -131,8 +131,7 @@ class Server:
         socket = self.home / "ldapi"
         # The socket can be left over from a server that was killed, so ask.
         ready = lambda: self.process.poll() is not None or (socket.exists() and self.run("roles")[0])
-        soon(ready, 30, 0.1)
-        return self.process.poll() is None
+        return soon(ready, 30, 0.1) and self.process.poll() is None
 
     def said(self, since_start=True):
         text = (self.home / "server.log").read_text(errors="replace")

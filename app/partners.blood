@@ -99,13 +99,21 @@ pub fn Loop.settle_files(mut l: Loop) needs { dc.Store, std.sys.Random } {
 }
 
 /// Keep a copy of the SYSVOL files that are about to be replaced, when they have changes that nobody else has.
-priv fn Loop.keep_files(mut l: Loop) needs { std.sys.Fs } {
+/// Returns whether there is one.
+priv fn Loop.keep_files(mut l: Loop) -> bool needs { std.sys.Fs } {
     let last: u64 = if l.core.dit.past.files.len() > 0 { l.core.dit.past.files[l.core.dit.past.files.len() - 1] } else { 0 }
     // An answer can come in several parts.
-    if l.kept == .Some(last) { return }
-    l.kept = .Some(last)
+    if l.kept == .Some(last) { return true }
     let aside = "${l.home}/sysvol.before-${dir.format_time(l.core.dit.now)[0u64..14]}"
-    if copy_tree("${l.home}/sysvol", aside) { l.core.log("the SYSVOL files from before are kept in $aside") } else { l.core.log("the SYSVOL files from before could not be kept in $aside") }
+    if std.sys.Fs.exists(aside) ?? true { return false }
+    if !copy_tree("${l.home}/sysvol", aside) {
+        // Half a copy would pass for a whole one.
+        let _ = try std.sys.Fs.remove_tree(aside)
+        return false
+    }
+    l.kept = .Some(last)
+    l.core.log("the SYSVOL files from before are kept in $aside")
+    true
 }
 
 /// After a start, a role holder waits until it has heard from another server and has tried them
@@ -374,7 +382,8 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                         l.pulls[c.partner].last = "in step at ${dir.format_time(l.core.dit.now)}"
                         if count > 0 { l.core.log("replicated $count objects from $host") }
                         // The block that this connection asked for came with the changes.
-                        if c.got_rids && l.core.dit.rids_stale {
+                        // Not if this server has just taken a new identity, which throws the block away.
+                        if c.got_rids && l.core.dit.rids_stale && c.asked_as == l.core.dit.invocation {
                             l.core.dit.begin()
                             let ok = (try l.core.dit.trust_rids()).is_ok()
                             let _ = try l.core.finish(ok)
@@ -394,11 +403,12 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                 // in time, anybody does: whoever has them all has newer ones.
                 if l.core.dit.past.files_stale || !l.core.dit.has_role(.Pdc) && dir.fold(l.core.pdc_host()) == dir.fold(host) {
                     c.step = .Copying
-                    if l.core.files_request() is .Some(list) {
+                    if l.core.files_request() is .Some((list, look)) {
+                        c.asked_look = look
                         queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: list })
                         continue
                     }
-                    l.core.log("the SYSVOL files here cannot all be read, so nothing is copied")
+                    l.core.log("the SYSVOL files here cannot all be read, or a change to them cannot be saved, so nothing is copied")
                 }
                 c.step = .Done
                 c.closing = true
@@ -411,13 +421,25 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                     c.closing = true
                     return
                 }
+                c.step = .Done
+                c.closing = true
+                // Files that came from another server meanwhile may be newer than these. Compare again.
+                if dc.files_look() != .Some(c.asked_look) {
+                    l.pulls[c.partner].again = true
+                    return
+                }
                 let news = dc.files_news(value) catch { _ => .None }
                 if news is .Some(n) {
-                    if n.aside && dc.has_changes(value) { l.keep_files() }
                     if n.keep {
                         l.pulls[c.partner].compared = true
-                        c.step = .Done
-                        c.closing = true
+                        return
+                    }
+                    let why: str = if !dc.has_changes(value) { "" } else if n.aside && !l.keep_files() { "those here cannot be kept aside first" } else { "" }
+                    if why.is_empty() && (try l.core.files_expected(n)).is_err() { why = "nothing can be saved here" }
+                    if !why.is_empty() {
+                        // Nothing is touched. The next pull tries again.
+                        if l.pulls[c.partner].files_said != why { l.core.log("the newer SYSVOL files of $host are not copied, because $why. Is the disk full?") }
+                        l.pulls[c.partner].files_said = why
                         return
                     }
                 }
@@ -427,7 +449,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                         if whole {
                             l.core.dit.files_whole = true
                             l.pulls[c.partner].compared = true
-                            if news is .Some(n) { l.core.files_arrived(n) }
+                            if news is .Some(n) { l.core.files_arrived(n.look) }
                         } else if l.core.dit.past.files_stale && count > 0 {
                             // The rest at once, but only while something comes of it.
                             l.pulls[c.partner].again = true
@@ -437,8 +459,6 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                     }
                     .Err(_) => l.core.log("$host sent a damaged file list")
                 }
-                c.step = .Done
-                c.closing = true
                 return
             }
             _ => return

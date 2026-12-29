@@ -57,6 +57,8 @@ pub struct Conn {
     /// The identity under which this server asked for changes here. An answer that comes after it has taken
     /// another one is of no use: it leaves out what this server had, and says that it has heard of it.
     asked_as: sec.Guid = sec.Guid { b: [0; 16] }
+    /// What the SYSVOL files here looked like when it asked for the ones that differ.
+    asked_look: u64 = 0
     /// The RID master has just given this server a block, over this connection.
     got_rids: bool = false
     /// This connection only tells the partner that there are changes.
@@ -258,7 +260,8 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
     }
     // A copy from the past does not know who else is in DNS now, so it listens first.
     let in_dns = !(l.core.dit.past.dns_waits && l.core.dit.settling)
-    if in_dns { write_dns(home, mut l.core) }
+    let dns_at: i64 = 0
+    if in_dns { in_dns = write_dns(home, mut l.core) }
     let ahead = std.sys.Clock.wall().ns / 1_000_000_000 - (std.sys.Clock.now() / 1_000_000_000).to_i64()
     let events: Vec<std.sys.PollEvent> = []
     let next_chore: i64 = 0
@@ -345,9 +348,10 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
         if std.mem.replace(mut l.core.compare_files, false) { l.compare_again() }
         l.settle()
         l.settle_files()
-        if !in_dns && !l.core.dit.settling {
-            write_dns(home, mut l.core)
-            in_dns = true
+        if !in_dns && !(l.core.dit.past.dns_waits && l.core.dit.settling) && l.tick >= dns_at {
+            in_dns = write_dns(home, mut l.core)
+            // It could not be saved. Try again later.
+            dns_at = l.tick + 60
         }
         l.adopt_partners()
         if l.core.dit.files_whole && !marked {
@@ -364,12 +368,13 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
     std.sys.Stdio.eprintln("bloodwood: stopped")
 }
 
-/// Correct this server's records in DNS if its settings have changed.
-priv fn write_dns(home: str, mut core: dc.Core) needs { std.sys.Fs, dc.Store, std.sys.Random } {
+/// Correct this server's records in DNS if its settings have changed. Returns false when that could not be saved.
+priv fn write_dns(home: str, mut core: dc.Core) -> bool needs { std.sys.Fs, dc.Store, std.sys.Random } {
     let noted = std.sys.Fs.read_text("$home/dns.registered") ?? ""
-    let records = core.register_again(noted.trim())
+    let .Some(records) = core.register_again(noted.trim()) else { return false }
     if records != noted.trim() { let _ = try std.sys.Fs.write("$home/dns.registered", dir.text_bytes("$records\n")) }
     core.dns_done()
+    !core.dit.past.dns_waits
 }
 
 /// Close every socket.

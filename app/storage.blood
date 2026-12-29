@@ -132,8 +132,10 @@ pub fn place_of_home(home: str) -> str needs { std.sys.Fs } {
 pub fn knows_place(home: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$home/$PLACE") ?? false }
 
 /// Whether the folder has been copied since a server last ran in it.
-pub fn is_copy(home: str, here: str) -> bool needs { std.sys.Fs } {
-    let noted = std.sys.Fs.read_text("$home/$PLACE") catch { _ => return false }
+pub fn is_copy(home: str, here: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    if !knows_place(home) { return false }
+    // Without it nothing says whether this is the original, and the note is about to be written again.
+    let noted = std.sys.Fs.read_text("$home/$PLACE") catch { _ => fail failure("Cannot read $home/$PLACE. It says whether this folder is a copy, so make it readable for the user that runs the server") }
     !here.is_empty() && noted.trim() != here
 }
 

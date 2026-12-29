@@ -490,7 +490,9 @@ def killed(lab):
                 # What the server has confirmed must be there afterwards.
                 try:
                     if s.run("user", "add", name, given="Tall-Fern-Bark-31")[0]:
-                        done.append((name, s.run("group", "add-member", "crew", name)[0]))
+                        # Noted at once: the next command may never come back.
+                        done.append([name, False])
+                        done[-1][1] = s.run("group", "add-member", "crew", name)[0]
                 except subprocess.TimeoutExpired:
                     pass
 
@@ -565,15 +567,18 @@ def full(lab):
             filler.flush()
     except OSError:
         pass
-    refused = []
+    refused, made = [], []
     for i in range(200):
         good, said = s.run("user", "add", f"extra{i}", given="Tall-Fern-Bark-31")
         if not good:
             refused.append(said)
             if len(refused) > 5:
                 break
+        else:
+            made.append(f"extra{i}")
     lab.check("a change that cannot be saved is refused, and says why", refused and "could not be saved" in refused[0], refused[:1])
-    made = [f"extra{n}" for n in range(i + 1) if s.run("user", "show", f"extra{n}")[0]]
+    seen = [f"extra{n}" for n in range(i + 1) if s.run("user", "show", f"extra{n}")[0]]
+    lab.check("what was refused is not there, and what was confirmed is", seen == made, (seen, made))
     lab.check("the server goes on", s.process.poll() is None and s.kinit("early0", "Tall-Fern-Bark-31"), s.said()[-600:])
     lab.check("it says so in its output", "NOTHING CAN BE SAVED" in s.said(), s.said()[-600:])
     lab.check("wrong passwords still count", [s.kinit("early1", "wrong", "x") for _ in range(12)] and not s.kinit("early1", "Tall-Fern-Bark-31", "x"))
@@ -587,7 +592,7 @@ def full(lab):
     lab.must("and starts again", s.start(), s.said())
     after = s.picture()
     names = {o["samaccountname"][0] for o in after.values() if "samaccountname" in o}
-    lab.check("with what was confirmed and nothing else", {*made, "after0", "early2"} <= names and len([n for n in names if n.startswith("extra")]) == len(made), names)
+    lab.check("with what was confirmed and nothing else", {*made, "after0", "early2"} <= names and {n for n in names if n.startswith("extra")} == set(made), names)
     lab.check("and everything from before", not (before.keys() - after.keys()))
 
 
@@ -635,6 +640,8 @@ def three(lab):
     lab.must("a third joins", *c.join(a))
     lab.must("and starts", c.start(), c.said())
     lab.must("it knows the people", soon(lambda: knows(c, "early", 3)))
+    # An old state from before the third joined would rightly refuse it.
+    lab.must("the second knows the third", soon(lambda: "dc3.corp" in b.do("server", "list") and b.run("user", "show", "DC3$")[0]), b.do("server", "list"))
     # From here on only the first and the second are up.
     c.stop()
     b.stop()
@@ -739,6 +746,11 @@ def older(lab):
     code, said = s.ldap("ldapdelete", "-r", f"CN=DC2,CN=Servers,CN=Default-First-Site-Name,CN=Sites,{CONFIG}")
     lab.must("a removal is cut off", code == 0 and "dc2" not in s.do("server", "list"), said)
     lab.check("the account is still there", "servicePrincipalName" in s.do("search", "(sAMAccountName=DC2$)", "servicePrincipalName") or "DC2" in s.do("search", "(sAMAccountName=DC2$)", "cn"))
+    # Somebody has started it again meanwhile.
+    b.start()
+    good, said = s.run("server", "remove", "dc2")
+    lab.check("it is not finished while the server runs", not good and "still answers" in said, said)
+    b.kill()
     good, said = s.run("server", "remove", "dc2.corp.example.test")
     lab.check("the same command finishes it", good and "Going on from there" in said and "DC2" not in s.do("search", "(sAMAccountName=DC2$)", "cn"), said)
     text = s.do("dns", "list", "corp.example.test") + s.do("dns", "list", "_msdcs.corp.example.test")
@@ -746,6 +758,12 @@ def older(lab):
     lab.check("and the one at its address is still found", len(shared()) == 3 and "dc3\tA" in text, text)
     s.do("computer", "add", "desk7")
     lab.check("a member computer is not a server", not (x := s.run("server", "remove", "desk7"))[0] and "no server called" in x[1] and "DESK7" in s.do("search", "(sAMAccountName=DESK7$)", "sAMAccountName").upper(), x[1])
+    if os.getuid():
+        s.stop()
+        (s.home / "home.id").chmod(0)
+        lab.check("a server that cannot tell whether its folder is a copy does not start, and says why", not s.start() and "home.id" in s.said(), s.said())
+        (s.home / "home.id").chmod(0o600)
+        lab.check("and does so when it can", s.start(), s.said())
 
 
 def policies(lab):

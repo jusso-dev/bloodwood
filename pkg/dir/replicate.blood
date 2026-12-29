@@ -276,8 +276,9 @@ pub fn Dit.skip_rids(mut d: Dit) fails { Fault } {
     let .Some(id) = d.rid_manager() else { return }
     let m = d.edit(id)?
     let pool = m.int(A_RID_AVAILABLE_POOL) ?? 0
-    if (pool & 0xffff_ffff) + SEIZED_RID_GAP > pool >> 32 { return }
-    d.set_int(mut m, A_RID_AVAILABLE_POOL, pool + SEIZED_RID_GAP)
+    // Near the end there is no room for the gap. Then nothing is left, rather than numbers that may be in use.
+    let left = (pool >> 32) - (pool & 0xffff_ffff)
+    d.set_int(mut m, A_RID_AVAILABLE_POOL, pool + std.num.max(std.num.min(left, SEIZED_RID_GAP), 0))
     d.touch(mut m)
     d.put(move m)
 }
@@ -328,7 +329,8 @@ pub fn Dit.merge(mut d: Dit, message: [u8]) -> u64 fails { Corrupt, Fault } {
     if c.at != message.len() { fail Corrupt { at: c.at } }
     if d.has_missed_deletions(vector) { fail away_too_long("That server") }
     if d.gone_back_to(theirs) is .Some(at) { d.went_back = .Some(at) }
-    d.learn_voided(theirs)
+    // Nothing else may have changed, and this has to be there after a restart.
+    if d.learn_voided(theirs) { d.keep_state()? }
     if schema.len() > 0 {
         d.merge_set(schema)?
         d.rebuild_schema()?
@@ -659,7 +661,7 @@ pub fn adopt(message: [u8], key: std.crypto.SipKey, move record_key: Vec<u8>, in
     let config: str = if d.get(d.heads.config) is .Some(o) { o.nc_dn.clone() } else { fail Corrupt { at: 0 } }
     d.heads.domain = d.resolve(config["CN=Configuration,".len()..].clone())?
     d.merge_set(list)?
-    d.learn_voided(theirs)
+    let _ = d.learn_voided(theirs)
     d.learn(theirs)
     let .Some(a) = d.by_guid(dsa) else { fail Corrupt { at: 0 } }
     let .Some(b) = d.by_guid(computer) else { fail Corrupt { at: 0 } }

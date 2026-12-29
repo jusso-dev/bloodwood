@@ -236,3 +236,42 @@ test "a server that ran an older version meanwhile starts a new history, and has
         assert again == 0
     }
 }
+
+test "what is learned from an answer without changes is there after a restart" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let f = farm(2)?
+        f.settle()?
+        let who = f.list[0].invocation
+        f.list[0].forgotten.insert(who, 1)
+        let k = decode_known(f.list[1].known())?
+        let message = f.list[0].changes_for(k)
+        let d: Dit = f.list[1].clone()
+        d.begin()
+        assert d.merge(message)? == 0 && d.writes()?.len() > 0
+        let kept = d.encode_meta(d.usn + 1)
+        let _ = d.commit()
+        let again: Dit = d.clone()
+        again.forgotten = Map.new()
+        again.load_meta(kept)?
+        assert again.forgotten.get_cloned(who) == .Some(1)
+        // The second time there is nothing new, so nothing is written.
+        d.begin()
+        let _ = d.merge(message)?
+        assert d.writes()?.is_empty()
+        d.abort()
+    }
+}
+
+test "near the end of the numbers none is given out that somebody may have" {
+    provide { CountedRandom, std.sys.SystemFs } {
+        let d = forest()?
+        d.begin()
+        let m = d.edit(d.rid_manager() ?? 0)?
+        let end = (m.int(A_RID_AVAILABLE_POOL) ?? 0) >> 32
+        d.set_int(mut m, A_RID_AVAILABLE_POOL, (end << 32) | (end - 1000))
+        d.put(move m)
+        d.skip_rids()?
+        assert (try d.take_rid()).is_err() && (try d.take_rid()).is_err()
+        d.abort()
+    }
+}

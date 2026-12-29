@@ -77,6 +77,10 @@ priv fn Client.forget_in_dns(mut c: Client, p: Place, host: str, mine: str, left
         }
     }
     theirs.retain({ a => !kept.contains(a) })
+    // Its own addresses go last: if this is cut off, they still say which of the shared ones are its own.
+    let last: Vec<Row> = nodes.filter({ r => let at = dns_place(r.dn); at.0 == short && at.1 == domain })
+    nodes.retain({ r => !last.any({ x => x.dn == r.dn }) })
+    for r in last { nodes.push(r.clone()) }
     for r in nodes {
         let (rel, zone) = dns_place(r.dn)
         let ours = zone == domain || zone == "_msdcs.$domain"
@@ -151,28 +155,30 @@ pub fn Client.servers(mut c: Client, p: Place, home: str, verb: str, a: Args) ne
     let tree: Vec<ldap.Control> = [ldap.Control { oid: "1.2.840.113556.1.4.805", critical: true }]
     let host = "$name.$domain"
     let short: str = name.clone()
+    // It may be reached where the directory says, or where this server was told when one of them joined.
+    let ways: Vec<str> = []
     if found is .Some(s) {
         host = s.host.clone()
         short = s.name.clone()
         if s.host == mine { fail failure("A server cannot remove itself. Run this on one that stays") }
         if s.roles.len() > 0 { fail failure("${s.host} still holds the roles ${std.text.join(s.roles, ", ")}. Take them first: bloodwood roles take all, with --seize if it is gone") }
-        // It may be reached where the directory says, or where this server was told when it joined.
-        let ways: Vec<str> = []
         if c.contact_with(s.host)? is .Some(x) { ways.push(x.0.clone()) }
-        for q in load_partners(home) ?? [] { if dir.fold(q.host) == s.host { ways.push(q.address.clone()) } }
-        for w in ways { if answers(w) { fail failure("${s.host} still answers at $w. Stop it first, and do not start it again") } }
-        c.call(.Delete { dn: s.dn.clone() }, tree)?
-        say("Removed ${s.host} from the list of servers")
     } else {
-        // An earlier try may have been cut off after the first step.
+        // An earlier try may have been cut off before the last step.
         if c.server_account(p, name)?.is_none() { fail failure("There is no server called '$name'. 'bloodwood server list' shows them") }
         say("$host is not in the list of servers any more, but its account is still there. Going on from there")
     }
+    for q in load_partners(home) ?? [] { if dir.fold(q.host) == host { ways.push(q.address.clone()) } }
+    for w in ways { if answers(w) { fail failure("$host still answers at $w. Stop it first, and do not start it again") } }
     let left: Vec<str> = []
     for s in all { if s.host != host { left.push(s.host.clone()) } }
-    let (gone, others) = c.forget_in_dns(p, host, mine, left) catch { Failure { text } => fail failure("Not finished: its records in DNS could not be removed ($text). Its account is still there. Run the same command again") }
+    let (gone, others) = c.forget_in_dns(p, host, mine, left) catch { Failure { text } => fail failure("Not finished: its records in DNS could not all be removed ($text). Run the same command again") }
     say("Removed $gone records from DNS")
-    // Its account can read every secret, so it goes too. It goes last, because it shows that there is still work to do.
+    if found is .Some(s) {
+        c.call(.Delete { dn: s.dn.clone() }, tree) catch { Failure { text } => fail failure("Not finished: it could not be taken out of the list of servers ($text). Run the same command again") }
+        say("Removed $host from the list of servers")
+    }
+    // Its account can read every secret, so it goes too. The directory lets go of it only now.
     if c.server_account(p, short)? is .Some(dn) {
         c.call(.Delete { dn: dn.clone() }, tree) catch { Failure { text } => fail failure("Not finished: its account, which can read every secret, could not be deleted ($text). Run the same command again") }
         say("Deleted its account")

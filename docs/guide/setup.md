@@ -176,7 +176,7 @@ First find out which of these it is:
 
 This works on the same machine or on another one. The other machine needs the `bloodwood` program, the same or a
 newer version, and nothing else. When its address is different, change `listen` and `addresses` in
-`bloodwood.conf` before the start. The server then corrects its own records in DNS, and says so. If there are other
+`bloodwood.conf` before the start, and `replication_address` as well if that is set. The server then corrects its own records in DNS, and says so. If there are other
 servers it waits until it has heard from one. Clients have to
 find it at its new address, so change where they look for DNS, if that was this server.
 

@@ -228,8 +228,8 @@ priv fn lines_of(list: Vec<(str, dns.Stored)>) -> str { std.text.join(list.map({
 
 /// Bring DNS up to date when this server's address or ports are not what they were. `before` is what this
 /// returned the last time. Only records that differ from then are touched, so whoever changes, adds or removes one
-/// by hand keeps that. Returns what to remember.
-pub fn Core.register_again(mut c: Core, before: str) -> str needs { Store, std.sys.Random } {
+/// by hand keeps that. Returns what to remember, or nothing if it could not be saved.
+pub fn Core.register_again(mut c: Core, before: str) -> Option<str> needs { Store, std.sys.Random } {
     let now = c.own_records(c.config.addresses)
     let next = lines_of(now)
     let old: Vec<str> = []
@@ -237,12 +237,12 @@ pub fn Core.register_again(mut c: Core, before: str) -> str needs { Store, std.s
         // The first start since this is noted down. The directory knows the address, at least. If one of them is
         // right, then the others are somebody's own additions, and only what is missing is added.
         let had = c.addresses_of(c.host_name())
-        if had.is_empty() { return next }
+        if had.is_empty() { return .Some(next) }
         if had.any({ a => c.config.addresses.contains(a) }) { had.retain({ a => c.config.addresses.contains(a) }) }
         for l in lines_of(c.own_records(had)).split("\n") { old.push(l.clone()) }
     } else { for l in before.split("\n") { old.push(l.trim().clone()) } }
     let fresh = next.split("\n")
-    if old.all({ l => l.is_empty() || fresh.contains(l) }) && fresh.all({ l => old.contains(l) }) { return next }
+    if old.all({ l => l.is_empty() || fresh.contains(l) }) && fresh.all({ l => old.contains(l) }) { return .Some(next) }
     // An address that another server has too, as in a lab on one machine, stays where they share a name.
     let theirs: Vec<[u8; 4]> = []
     for h in c.other_servers().0 { for ip in c.addresses_of(h) { theirs.push(ip) } }
@@ -275,11 +275,11 @@ pub fn Core.register_again(mut c: Core, before: str) -> str needs { Store, std.s
         }
         true
     } catch { dir.Fault { .. } => false }
-    if (try c.finish(done)).is_err() || !done { return before.clone() }
+    if (try c.finish(done)).is_err() || !done { return .None }
     let was: Vec<str> = []
     for g in gone { if g.1.data is .A(ip) { if g.0 == own { was.push("${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}") } } }
     c.log("this server's address or ports have changed, so its records in DNS were brought up to date${if was.is_empty() { "" } else { ". Taken out: ${std.text.join(was, ", ")}" }}")
-    next
+    .Some(next)
 }
 
 /// Add a record as the system, unless it is there already.
