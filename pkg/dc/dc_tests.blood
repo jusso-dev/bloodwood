@@ -1134,7 +1134,10 @@ priv fn ask_if(mut s: Session, mut c: Core, op: ldap.Op, filter: str) -> u32 nee
     code([ldap.decode_response(out)?])
 }
 
-priv fn set_description(dn: str, value: str) -> ldap.Op { .Modify { dn: dn.clone(), mods: [dir.put("description", value)] } }
+priv fn set_description(dn: str, value: str) -> ldap.Op { 
+    // Replaced, because an account can have several descriptions.
+    .Modify { dn: dn.clone(), mods: [dir.Mod { kind: .Replace, attr: "description", values: [dir.text_bytes(value)] }] }
+}
 
 test "a change that depends on an assertion is made only while that is true" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
