@@ -235,9 +235,11 @@ async function signedIn(s) {
   try {
     await onward();
   } catch (e) {
-    // Begin again, with the form in place and the reason above it.
-    if (!await forApp()) show({ signed_in: false });
-    throw e;
+    // Begin again, with the form in place and the reason above it. That has to be so without the server, too.
+    show({ signed_in: false });
+    let leaving = false;
+    try { leaving = await forApp(); } catch (x) { /* The first problem is the one to show. */ }
+    if (!leaving) throw e;
   }
 }
 

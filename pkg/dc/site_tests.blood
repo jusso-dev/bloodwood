@@ -317,7 +317,13 @@ test "nobody can take everybody's places at the site" {
         assert first.send(mut c, "/account/password", SIGN_IN).0 == "200"
         c.dit.now += 1
         let last = Browser {}
-        for _ in 0u64..MOST_AT_ONCE { assert last.send(mut c, "/account/password", SIGN_IN).0 == "200" }
+        // The same browser again takes the place that it had.
+        for _ in 0u64..3 { assert last.send(mut c, "/account/password", SIGN_IN).0 == "200" }
+        assert c.site.visits.len() == 2
+        for _ in 0u64..MOST_AT_ONCE {
+            last = Browser {}
+            assert last.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        }
         assert c.site.visits.len() == MOST_AT_ONCE
         assert first.send(mut c, "/account/new", "{}").0 == "403" && last.send(mut c, "/account/new", "{}").0 == "200"
     }

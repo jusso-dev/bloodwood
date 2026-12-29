@@ -235,6 +235,51 @@ test "a passkey that is taken away ends what it opened" {
     }
 }
 
+test "an application that is added again is another one" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let good = "wiki:s3cret%3A%25"
+        let code = code_for(mut c, "wiki")
+        let later = code_for(mut c, "wiki")
+        let token = in_json(token_request(mut c, trade_form(code, ""), good).1, "access_token")
+        assert person(mut c, token).0 == "200"
+        let dn = "CN=wiki,CN=$APP_FOLDER,CN=Services,CN=Configuration,DC=corp,DC=example,DC=test"
+        let who = dir.Viewer.system()
+        c.dit.begin()
+        c.dit.delete(who, c.dit.resolve(dn)?, dir.How {})?
+        let _ = c.dit.commit()
+        assert person(mut c, token).0 == "401"
+        c.dit.begin()
+        let _ = c.dit.add(who, dn, [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", APP_KIND), dir.put("serviceBindingInformation", BACK), dir.put("keywords", "secret=${visit_key("s3cret:%")}")], dir.How {})?
+        let _ = c.dit.commit()
+        assert person(mut c, token).0 == "401" && token_request(mut c, trade_form(later, ""), good).1.contains("invalid_grant")
+        assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), good).0 == "200"
+    }
+}
+
+test "signing out ends what every sign-in of that browser gave" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let good = "wiki:s3cret%3A%25"
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let code = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        let token = in_json(token_request(mut c, trade_form(code, ""), good).1, "access_token")
+        // Another browser of the same person has nothing to do with it.
+        let other = code_for(mut c, "wiki")
+        let elsewhere = in_json(token_request(mut c, trade_form(other, ""), good).1, "access_token")
+        // Signing in again changes nothing, and the sign-out after it ends both.
+        assert b.send(mut c, "/account/password", ANN).0 == "200" && person(mut c, token).0 == "200"
+        assert b.send(mut c, "/account/leave", "{}").0 == "200"
+        assert person(mut c, token).0 == "401" && person(mut c, elsewhere).0 == "200"
+        // Somebody else at the same browser.
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let next = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        let mine = in_json(token_request(mut c, trade_form(next, ""), good).1, "access_token")
+        assert person(mut c, mine).0 == "200" && b.send(mut c, "/account/password", SIGN_IN).0 == "200" && person(mut c, mine).0 == "401"
+    }
+}
+
 test "one account cannot take everybody's places, and computers are nobody" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
         let c = app_lab()?
@@ -244,6 +289,12 @@ test "one account cannot take everybody's places, and computers are nobody" {
         c.dit.now += 1
         for _ in 0u64..MOST_EACH + 5 { assert go_on(mut b, mut c, query("wiki", "")).0 == "200" }
         assert c.site.codes.len() == MOST_EACH && token_request(mut c, trade_form(first, ""), "wiki:s3cret%3A%25").0 == "400"
+        // However many there are, a code that was used is not forgotten before its token.
+        let used = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        let token = in_json(token_request(mut c, trade_form(used, ""), "wiki:s3cret%3A%25").1, "access_token")
+        c.dit.now += 1
+        for _ in 0u64..MOST_EACH + 5 { assert go_on(mut b, mut c, query("wiki", "")).0 == "200" }
+        assert person(mut c, token).0 == "200" && token_request(mut c, trade_form(used, ""), "wiki:s3cret%3A%25").0 == "400" && person(mut c, token).0 == "401"
         // Codes that nobody fetched are gone after their minute.
         c.dit.now += CODE_LIFE
         assert go_on(mut b, mut c, query("wiki", "")).0 == "200" && c.site.codes.len() == 1

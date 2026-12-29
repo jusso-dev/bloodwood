@@ -136,12 +136,12 @@ priv fn Core.site_step(mut c: Core, q: http.Request) -> Answer needs { Store, Pu
     let bad = no(400, "That cannot be read.")
     match q.path {
         "/account/state" => c.state(visit)
-        "/account/password" => c.by_password(std.json.decode<ByPassword>(text) catch { _ => return bad })
+        "/account/password" => c.by_password(std.json.decode<ByPassword>(text) catch { _ => return bad }, visit_key(token))
         "/account/ask" => {
             let q = c.site_question("use", 0) catch { _ => return no(503, "The server cannot do this now.") }
             Answer { status: 200, body: std.json.encode(Question { challenge: url64(q), site: c.config.passkey_domain.clone() }) }
         }
-        "/account/passkey" => c.by_passkey(std.json.decode<ByPasskey>(text) catch { _ => return bad })
+        "/account/passkey" => c.by_passkey(std.json.decode<ByPasskey>(text) catch { _ => return bad }, visit_key(token))
         "/account/app" if c.config.openid => c.ask_for_app(std.json.decode<ForApp>(text) catch { _ => return bad })
         "/account/enter" if c.config.openid => c.enter_app(visit, visit_key(token), std.json.decode<ForApp>(text) catch { _ => return bad })
         "/account/leave" => {
@@ -201,8 +201,8 @@ priv fn password_mark(o: dir.Obj) -> str {
     "${o.int(dir.A_PWD_LAST_SET) ?? 0} ${if list.is_empty() { 0u32 } else { list[0].kvno }}"
 }
 
-/// Begin a visit, and tell the browser.
-priv fn Core.welcome(mut c: Core, account: u64, key: Vec<u8>) -> Answer needs { std.sys.Random } {
+/// Begin a visit, and tell the browser. It takes the place of the one that this browser had, `old`.
+priv fn Core.welcome(mut c: Core, account: u64, key: Vec<u8>, old: str) -> Answer needs { std.sys.Random } {
     let now = c.dit.now
     let mine: Vec<(i64, str)> = []
     for k in c.site.visits.keys() { if c.site.visits.get_cloned(k) is .Some(v) { if v.account == account { mine.push((v.since, k.clone())) } } }
@@ -215,6 +215,8 @@ priv fn Core.welcome(mut c: Core, account: u64, key: Vec<u8>) -> Answer needs { 
     let token = url64(std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") })
     let password = if c.dit.get(account) is .Some(o) { password_mark(o) } else { "" }
     let v = Visit { account, since: now, password, by_passkey: !key.is_empty(), key: key.clone() }
+    let _ = c.site.visits.remove(old)
+    c.carry_grants(old, visit_key(token), account)
     let _ = c.site.visits.insert(visit_key(token), v.clone())
     let a = c.state(.Some(v))
     Answer { cookie: token, ..a }
@@ -254,7 +256,7 @@ priv fn Core.state(c: Core, visit: Option<Visit>) -> Answer {
 /// The same words for all three, or strangers could find out which names exist.
 priv const WRONG: str = "The name or the password is wrong, or the account is locked for now."
 
-priv fn Core.by_password(mut c: Core, p: ByPassword) -> Answer needs { Store, std.sys.Random } {
+priv fn Core.by_password(mut c: Core, p: ByPassword, old: str) -> Answer needs { Store, std.sys.Random } {
     let wrong = no(403, WRONG)
     if p.name.is_empty() || p.name.len() > 255 || p.password.is_empty() || p.password.len() > 1024 { return wrong }
     let .Some(account) = c.user_named(p.name, p.password) else { return wrong }
@@ -271,7 +273,7 @@ priv fn Core.by_password(mut c: Core, p: ByPassword) -> Answer needs { Store, st
     c.asks_pdc = asks
     let .Some(why) = r else {
         c.log("'${plain(p.name)}' signed in to the account site with a password")
-        return c.welcome(account, [])
+        return c.welcome(account, [], old)
     }
     c.log("sign-in to the account site failed for '${plain(p.name)}': $why")
     match why {
@@ -321,12 +323,12 @@ priv fn Core.expected(c: Core, challenge: Vec<u8>) -> passkey.Expected {
 }
 
 /// Sign in with a passkey. Whatever is wrong with it, the browser hears the same, and the log says more.
-priv fn Core.by_passkey(mut c: Core, p: ByPasskey) -> Answer needs { Store, PublicKeys, std.sys.Random } {
+priv fn Core.by_passkey(mut c: Core, p: ByPasskey, old: str) -> Answer needs { Store, PublicKeys, std.sys.Random } {
     let r = c.check_passkey(p)
     match r {
         .Ok(account) => {
             c.log("'${if c.dit.get(account) is .Some(o) { o.text(dir.A_SAM_ACCOUNT_NAME) } else { "" }}' signed in to the account site with a passkey")
-            c.welcome(account, from_url64(p.id))
+            c.welcome(account, from_url64(p.id), old)
         }
         .Err(why) => {
             c.log("sign-in with a passkey failed: ${plain(why.0)}")

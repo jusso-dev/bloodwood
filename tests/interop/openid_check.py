@@ -70,6 +70,10 @@ try:
         window.fetch = (to, how) => {
             if (failed || !to.endsWith('/enter')) return real(to, how);
             failed = true;
+            // And the server is out of reach for the next request, so the page has to manage alone.
+            let once = false;
+            const then = window.fetch;
+            window.fetch = (a, b) => { if (once) return then(a, b); once = true; return Promise.reject(new Error('gone')); };
             return Promise.resolve(new Response('{"problem": "That took too long."}', { status: 403 }));
         };""")
     click("#use")

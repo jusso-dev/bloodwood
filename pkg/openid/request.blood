@@ -13,10 +13,21 @@ pub fn is_good_redirect(url: str) -> bool {
     let end = rest.len()
     for mark in ["/", "?"] { end = std.num.min(end, rest.find(mark) ?? end) }
     let at: str = rest[..end].clone()
-    if at.is_empty() || at.contains("@") { return false }
-    if secure { return true }
-    for host in ["127.0.0.1", "[::1]", "localhost"] { if at == host || at.starts_with("$host:") { return true } }
-    false
+    // The host, and a port if there is one. An address in brackets has colons of its own.
+    let cut = if at.starts_with("[") { (at.find("]") catch { _ => return false }) + 1 } else { at.find(":") ?? at.len() }
+    let host: str = at[..cut].clone()
+    if cut < at.len() {
+        if at[cut..cut + 1] != ":" { return false }
+        let port = std.num.parse_i64(at[cut + 1..].clone()) catch { _ => return false }
+        if port < 1 || port > 65535 || at[cut + 1..] != "$port" { return false }
+    }
+    if !secure { return host == "127.0.0.1" || host == "[::1]" || host == "localhost" }
+    if host.starts_with("[") {
+        for c in std.bytes.of_str(host[1..host.len() - 1].clone()) { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':' || c == '.') { return false } }
+        return host.len() > 3
+    }
+    for c in std.bytes.of_str(host) { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.') { return false } }
+    !host.is_empty() && !host.starts_with(".")
 }
 
 /// An address on this very computer without its port. A program there gets another port each time it runs

@@ -119,7 +119,7 @@ without showing anything.
 
 Codes and access tokens stop working when the account is switched off, its password changes, it leaves the
 application's group, the application is deleted, the passkey that was used is removed, or the person signs out at
-the account site. A change that was made at another server counts once it has been replicated. A
+the account site in the same browser. A change that was made at another server counts once it has been replicated. A
 [lockout](passwords.md) ends nothing that is there already.
 
 **The application's own session goes on** until the application ends it. Bloodwood does not tell applications that somebody has

@@ -12,8 +12,8 @@ test "forms are read in one way only" {
 }
 
 test "answers go only where nobody can listen" {
-    for good in ["https://wiki.example.test/cb", "https://wiki.example.test:8443/cb?x=1", "http://127.0.0.1:8400/cb", "http://localhost/cb", "http://[::1]:9/cb"] { assert is_good_redirect(good) }
-    for bad in ["http://wiki.example.test/cb", "https://", "https:///cb", "https://u@wiki.example.test/cb", "https://wiki.example.test/cb#x", "javascript:alert(1)", "https://wiki.example.test/a b", "http://127.0.0.1.evil.test/", "http://localhost@evil.test/", "http://[::1].evil.test/", "ftp://127.0.0.1/", "https://x.test/\n", "https://x.test\\@evil.test/"] { assert !is_good_redirect(bad) }
+    for good in ["https://wiki.example.test/cb", "https://wiki.example.test:8443/cb?x=1", "http://127.0.0.1:8400/cb", "http://localhost/cb", "http://[::1]:9/cb", "https://[2001:db8::7]:8443/cb", "https://wiki.example.test"] { assert is_good_redirect(good) }
+    for bad in ["http://wiki.example.test/cb", "https://", "https:///cb", "https://u@wiki.example.test/cb", "https://wiki.example.test/cb#x", "javascript:alert(1)", "https://wiki.example.test/a b", "http://127.0.0.1.evil.test/", "http://localhost@evil.test/", "http://[::1].evil.test/", "ftp://127.0.0.1/", "https://x.test/\n", "https://x.test\\@evil.test/", "https://:443/cb", "https://wiki.example.test:70000/cb", "https://wiki.example.test:0/cb", "https://wiki.example.test:/cb", "https://wiki.example.test:0443/cb", "http://localhost:x/cb", "https://[::1/cb", "https://[]/cb", "https://[::1]x/cb", "https://wiki_/cb", "https://.test/", "https://%77iki.test/"] { assert !is_good_redirect(bad) }
 }
 
 priv fn ask(more: str) -> str {

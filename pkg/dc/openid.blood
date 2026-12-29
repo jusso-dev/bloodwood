@@ -28,8 +28,9 @@ priv const MOST_GROUPS: u64 = 500
 
 /// An application, as the directory describes it.
 priv struct App {
-    /// Its client ID.
+    /// Its client ID, and which entry this is. Another one can get the same name later.
     name: str
+    id: str
     title: str
     redirects: Vec<str>
     /// SHA-256 of its secret in hexadecimal. Empty when it cannot keep one, like a program on a computer.
@@ -41,6 +42,7 @@ priv struct App {
 /// What a sign-in gives an application.
 priv struct Grant {
     app: str
+    app_id: str
     account: u64
     scope: Vec<str>
     /// When the tokens stop being good.
@@ -91,7 +93,7 @@ priv fn Core.app(c: Core, name: str) -> Option<App> {
     let .Some(o) = d.get(id) else { return .None }
     // Names are found in any case, but a client ID has one spelling.
     if o.is_deleted() || o.rdn != name || c.texts(o, "serviceClassName") != [APP_KIND.clone()] { return .None }
-    let a = App { name: name.clone(), title: o.text(dir.A_DISPLAY_NAME), redirects: c.texts(o, "serviceBindingInformation"), secret: "", groups: [] }
+    let a = App { name: name.clone(), id: o.guid.text(), title: o.text(dir.A_DISPLAY_NAME), redirects: c.texts(o, "serviceBindingInformation"), secret: "", groups: [] }
     if a.title.is_empty() { a.title = name.clone() }
     // An entry has to say that it is public. One that somebody damaged is no application at all.
     let open = false
@@ -180,7 +182,7 @@ fn Core.enter_app(mut c: Core, visit: Option<Visit>, visit_name: str, p: ForApp)
     c.forget_grants(v.account)
     if c.site.codes.len() >= MOST_GRANTS { return no(503, "Too many people are signing in. Try again in a minute.") }
     let code = url64(std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") })
-    let g = Grant { app: a.name.clone(), account: v.account, scope: ask.scope.clone(), until: c.dit.now + CODE_LIFE, password: v.password.clone(), visit: visit_name.clone(), key: v.key.clone() }
+    let g = Grant { app: a.name.clone(), app_id: a.id.clone(), account: v.account, scope: ask.scope.clone(), until: c.dit.now + CODE_LIFE, password: v.password.clone(), visit: visit_name.clone(), key: v.key.clone() }
     let _ = c.site.codes.insert(visit_key(code), Code { grant: g, redirect: ask.redirect.clone(), challenge: ask.challenge.clone(), nonce: ask.nonce.clone(), signed_in: v.since, by_passkey: v.by_passkey })
     c.log("'$who' signed in to the application '${a.name}'")
     c.back(f, [("code", code)])
@@ -189,15 +191,19 @@ fn Core.enter_app(mut c: Core, visit: Option<Visit>, visit_name: str, p: ForApp)
 /// Drop what is over, and make room for one more of each for an account.
 priv fn Core.forget_grants(mut c: Core, account: u64) {
     let now = c.dit.now
-    // A spent code is kept as long as its token, to notice when it comes again.
-    c.site.codes.retain({ _, x => now < x.grant.until + (if x.spent.is_empty() { 0 } else { ACCESS_LIFE }) })
     c.site.tokens.retain({ _, g => now < g.until })
     let codes: Vec<(i64, str)> = []
-    for k in c.site.codes.keys() { if c.site.codes.get_cloned(k) is .Some(x) { if x.grant.account == account { codes.push((x.grant.until, k.clone())) } } }
+    for k in c.site.codes.keys() { if c.site.codes.get_cloned(k) is .Some(x) { if x.spent.is_empty() && x.grant.account == account { codes.push((x.grant.until, k.clone())) } } }
     for k in oldest(codes) { let _ = c.site.codes.remove(k) }
     let tokens: Vec<(i64, str)> = []
     for k in c.site.tokens.keys() { if c.site.tokens.get_cloned(k) is .Some(g) { if g.account == account { tokens.push((g.until, k.clone())) } } }
     for k in oldest(tokens) { let _ = c.site.tokens.remove(k) }
+    // A spent code is kept as long as its token, to notice when it comes again.
+    for k in c.site.codes.keys() {
+        let .Some(x) = c.site.codes.get_cloned(k) else { continue }
+        let over = if x.spent.is_empty() { now >= x.grant.until } else { !c.site.tokens.contains(x.spent) }
+        if over { let _ = c.site.codes.remove(k) }
+    }
 }
 
 /// The ones that are too many.
@@ -208,6 +214,21 @@ priv fn oldest(list: Vec<(i64, str)>) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0u64..l.len() + 1 - MOST_EACH { out.push(l[i].1.clone()) }
     out
+}
+
+/// Somebody signed in again in the same browser, so signing out there has to end what came before as well.
+/// When it is somebody else, that ends now.
+fn Core.carry_grants(mut c: Core, old: str, next: str, account: u64) {
+    for k in c.site.codes.keys() {
+        let .Some(x) = c.site.codes.get_cloned(k) else { continue }
+        if x.grant.visit != old { continue }
+        if x.grant.account != account { let _ = c.site.codes.remove(k) } else { let _ = c.site.codes.insert(k.clone(), Code { grant: Grant { visit: next.clone(), ..x.grant.clone() }, ..x.clone() }) }
+    }
+    for k in c.site.tokens.keys() {
+        let .Some(g) = c.site.tokens.get_cloned(k) else { continue }
+        if g.visit != old { continue }
+        if g.account != account { let _ = c.site.tokens.remove(k) } else { let _ = c.site.tokens.insert(k.clone(), Grant { visit: next.clone(), ..g.clone() }) }
+    }
 }
 
 /// Somebody signed out here. What applications got from that visit ends with it.
@@ -334,7 +355,7 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
     let bad = refusal("invalid_grant", "The code is wrong, was used, or is too old")
     let key = visit_key(openid.field(f, "code"))
     let .Some(x) = c.site.codes.get_cloned(key) else { return .Err(bad) }
-    if x.grant.app != a.name { return .Err(bad) }
+    if x.grant.app_id != a.id { return .Err(bad) }
     if !x.spent.is_empty() {
         // Somebody has it who should not. Nobody can tell who came first, so the token goes too.
         let _ = c.site.tokens.remove(x.spent)
@@ -408,7 +429,7 @@ priv fn Core.person_for(mut c: Core, q: http.Request) -> Vec<u8> {
     let wrong = "Bearer error=\"invalid_token\""
     let .Some(g) = c.site.tokens.get_cloned(visit_key(h[7..].clone().trim())) else { return no_bearer(wrong) }
     // The application may be gone, and so may the person's right to use it.
-    let allowed = if c.app(g.app) is .Some(a) { c.may_use(a, g.account) } else { false }
+    let allowed = if c.app(g.app) is .Some(a) { a.id == g.app_id && c.may_use(a, g.account) } else { false }
     let .Some(o) = c.dit.get(g.account) else { return no_bearer(wrong) }
     if !allowed || !c.still_good(g) { return no_bearer(wrong) }
     let m = openid.Members.new()
