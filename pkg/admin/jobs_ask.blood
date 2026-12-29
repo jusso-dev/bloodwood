@@ -129,6 +129,7 @@ pub fn Console.ask_password(mut c: Console) {
     if t.len() != 1 || !(t[0].kind == .User || t[0].kind == .Computer) { return }
     c.drop_new_password()
     let s = Sheet.new(.Reset, "Reset password")
+    // The answer to the question below takes these away if they are not allowed.
     s.unlock = t[0].status == .Locked
     s.must_change = t[0].kind == .User
     let who = t[0].dn.clone()
@@ -189,6 +190,10 @@ pub fn Console.ask_rename(mut c: Console) {
     let s = Sheet.new(.Rename, "Rename")
     s.name = typed(rdn_value(t[0].dn))
     s.also_display = t[0].kind == .User
+    s.first = typed(t[0].first)
+    s.last = typed(t[0].last)
+    s.account = typed(t[0].account)
+    s.upn = typed(t[0].upn)
     s.targets = move t
     c.show_sheet(move s)
 }
@@ -298,25 +303,79 @@ pub fn Console.ask_remove(mut c: Console, dn: str) {
     })
 }
 
+/// Restore what is ticked. A deleted folder that something was in comes back first, and with a folder comes what
+/// was deleted together with it.
 pub fn Console.ask_restore(mut c: Console) {
     if c.place != .Bin { return }
-    let rows = c.targets()
-    if rows.is_empty() { return }
-    let steps: Vec<Step> = []
+    if c.bin.loading {
+        c.complain("Still reading the recycle bin. Try again in a moment.")
+        return
+    }
+    let asked = c.targets()
+    if asked.is_empty() { return }
+    let rows: Vec<Row> = c.bin.rows.clone()
+    let names = gone_names(rows)
+    let wanted: Vec<Row> = asked.clone()
+    let have: Set<str> = Set.new()
+    for r in asked { let _ = have.insert(r.dn.clone()) }
     let lines: Vec<str> = []
-    for r in rows {
-        if r.was_in.is_empty() || r.was_rdn.is_empty() {
+    // What went with a ticked folder, in one request. If somebody has ticked things in it, they have chosen.
+    for f in asked {
+        if f.gone_by.is_empty() || asked.any({ r => was_inside(rows, names, r, f.dn) }) { continue }
+        let n: u64 = 0
+        for r in rows {
+            if r.gone_by == f.gone_by && was_inside(rows, names, r, f.dn) && have.insert(r.dn.clone()) {
+                wanted.push(r.clone())
+                n += 1
+            }
+        }
+        if n > 0 { lines.push("With ${shown(f.name)} comes what was deleted together with it: $n ${if n == 1 { "object" } else { "objects" }}") }
+    }
+    // The folders on the way to each.
+    for r in wanted.clone() {
+        let next = gone_above(names, r)
+        for _step in 0u64..64 {
+            let .Some(i) = next else { break }
+            next = gone_above(names, rows[i])
+            if !have.insert(rows[i].dn.clone()) { continue }
+            wanted.push(rows[i].clone())
+            lines.push("${shown(rows[i].name)} was deleted too, and has to come back for ${shown(r.name)}")
+        }
+    }
+    let ready: Vec<(u64, Row, str)> = []
+    for r in wanted {
+        let place = old_place(rows, names, r)
+        if place.is_empty() || r.was_rdn.is_empty() {
             c.complain("The directory no longer knows where ${shown(r.name)} was, so it cannot be restored from here.")
             return
         }
-        let parts = dir.parse_dn(r.dn) catch { _ => [] }
-        let attr: str = if parts.len() > 0 { parts[0].attr.clone() } else { "CN" }
-        let attr2: str = if r.kind == .Ou { "OU" } else { attr }
-        steps.push(restore(r.dn, r.was_rdn, attr2, r.was_in))
-        lines.push("${shown(r.name)} to ${path_of(r.was_in)}")
+        ready.push(((dir.parse_dn(place) catch { _ => [] }).len(), r.clone(), place))
     }
-    if !c.recycle_bin { lines.push("The recycle bin is off, so they come back without their groups or most of their details.") }
-    c.question(Confirm { title: "Restore ${several(rows, "objects")}?", lines, verb: "Restore", steps, done_text: "Restored ${several(rows, "objects")}", after: .Restored })
+    // Outer folders first. What is in a folder that does not come back is left out, and nothing else.
+    ready.sort_by { a, b => a.0.cmp(b.0) }
+    let steps: Vec<Step> = []
+    let at: Map<str, u64> = Map.new()
+    for x in ready {
+        let step = restore(x.1.dn, x.1.was_rdn, x.1.own_rdn().split("=")[0], x.2)
+        step.needs = at.get_cloned(std.text.lower(x.1.was_in))
+        at.insert(std.text.lower(x.1.dn), steps.len())
+        steps.push(step)
+    }
+    let first: Vec<str> = asked.map({ r => "${shown(r.name)} to ${path_of(old_place(rows, names, r))}" })
+    for l in lines { first.push(l.clone()) }
+    if !c.recycle_bin { first.push("The recycle bin is off, so they come back without their groups or most of their details.") }
+    c.question(Confirm { title: "Restore ${several(wanted, "objects")}?", lines: first, verb: "Restore", steps, done_text: "Restored ${several(wanted, "objects")}", after: .Restored })
+}
+
+/// Whether a deleted object was inside another one, at any depth.
+priv fn was_inside(rows: Vec<Row>, names: Map<str, u64>, r: Row, dn: str) -> bool {
+    let next = gone_above(names, r)
+    for _step in 0u64..64 {
+        let .Some(i) = next else { return false }
+        if rows[i].dn == dn { return true }
+        next = gone_above(names, rows[i])
+    }
+    false
 }
 
 /// Choose or unchoose one of the objects that the picker offers.
@@ -377,7 +436,12 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .NewGroup => if s.name.trim().is_empty() { "Type the group's name." } else if s.account.trim().is_empty() { "Type the account name." } else { "" }
         .NewOu => if s.name.trim().is_empty() { "Type the name." } else { "" }
         .Reset => if fresh.is_none() { "Type the password twice, the same both times." } else { "" }
-        .Rename => if s.name.trim().is_empty() { "Type the new name." } else if s.name == rdn_value(s.targets[0].dn) { "That is its name now." } else { "" }
+        .Rename => {
+            if s.name.trim().is_empty() { "Type the new name." }
+            else if s.targets[0].kind == .User && s.account.trim().is_empty() { "Type the account name." }
+            else if (s.name == typed(rdn_value(s.targets[0].dn)) || tidy(s.name) == rdn_value(s.targets[0].dn)) && new_names(s).is_empty() { "That is its name now." }
+            else { "" }
+        }
         .Move => if s.parent.is_empty() { "Choose where to move to." } else { "" }
         .AddMembers | .AddToGroup => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .PickPerson | .CheckAccess => ""
@@ -386,6 +450,21 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .Delegate => if s.chosen.is_empty() { "Choose who gets it." } else if s.jobs.is_empty() { "Tick at least one job." } else { "" }
         .EditAttribute => if kept(s.values) == s.held { "Nothing is different." } else { "" }
     }
+}
+
+/// What the form that renames somebody changes beside the name itself. Only what is different is sent, because
+/// somebody may have the right to change one of them and not the others.
+priv fn new_names(s: Sheet) -> Vec<dir.Mod> {
+    let out: Vec<dir.Mod> = []
+    let t = s.targets[0]
+    if t.kind != .User { return out }
+    for x in [("givenName", t.first.clone(), s.first.clone()), ("sn", t.last.clone(), s.last.clone()), ("sAMAccountName", t.account.clone(), s.account.clone()), ("userPrincipalName", t.upn.clone(), s.upn.clone())] {
+        // A box that nobody touched changes nothing, whatever odd spaces are in it.
+        if x.2 == typed(x.1) { continue }
+        let next = tidy(x.2)
+        if next != x.1 { out.push(dir.Mod { kind: .Replace, attr: x.0.clone(), values: if next.is_empty() { [] } else { [dir.text_bytes(next)] } }) }
+    }
+    out
 }
 
 priv fn as_bytes(values: Vec<str>) -> Vec<Vec<u8>> {
@@ -414,11 +493,11 @@ pub fn Console.submit(mut c: Console) {
         c.sheet.problem = sheet_problem(c.sheet, fresh)
         if c.sheet.problem.is_empty() {
             ok = true
-            let name = c.sheet.name.trim().clone()
+            let name = tidy(c.sheet.name)
             match c.sheet.kind {
                 .NewUser => {
                     let u = NewUser {
-                        parent: c.sheet.parent.clone(), name: name.clone(), first: c.sheet.first.trim().clone(), last: c.sheet.last.trim().clone(), account: c.sheet.account.trim().clone(),
+                        parent: c.sheet.parent.clone(), name: name.clone(), first: tidy(c.sheet.first), last: tidy(c.sheet.last), account: tidy(c.sheet.account),
                         upn: c.sheet.upn.trim().clone(), description: c.sheet.description.trim().clone(), enabled: c.sheet.enabled, must_change: c.sheet.must_change,
                     }
                     if fresh is .Some(p) { steps.push(add_user(u, p.view_of())) }
@@ -444,14 +523,20 @@ pub fn Console.submit(mut c: Console) {
                 }
                 .Rename => {
                     let t = c.sheet.targets[0].clone()
-                    steps.push(rename(t.dn, t.name, name))
-                    if c.sheet.also_display {
-                        let renamed = renamed_dn(t.dn, name)
-                        steps.push(Step { what: "change the display name of ${shown(name)}", op: .Modify { dn: renamed, mods: [dir.Mod { kind: .Replace, attr: "displayName", values: [dir.text_bytes(name)] }] } })
+                    let same = c.sheet.name == typed(rdn_value(t.dn)) || name == rdn_value(t.dn)
+                    let mods = new_names(c.sheet)
+                    // The names around it first: if one of them is taken, nothing has changed yet, and the form can be sent
+                    // again. If the rename itself fails, sending them twice does no harm.
+                    if !mods.is_empty() { steps.push(Step { what: "change the names of ${shown(t.name)}", op: .Modify { dn: t.dn.clone(), mods } }) }
+                    if !same {
+                        steps.push(rename(t.dn, t.name, name))
+                        if t.kind == .User && c.sheet.also_display {
+                            steps.push(Step { what: "change the display name of ${shown(name)}", op: .Modify { dn: renamed_dn(t.dn, name), mods: [dir.Mod { kind: .Replace, attr: "displayName", values: [dir.text_bytes(name)] }] } })
+                        }
                     }
-                    done = "Renamed ${shown(t.name)} to ${shown(name)}"
+                    done = if same { "Changed the names of ${shown(name)}" } else { "Renamed ${shown(t.name)} to ${shown(name)}" }
                     after = if t.kind.holds_objects() { .ReloadTree } else { .Reload }
-                    show = renamed_dn(t.dn, name)
+                    show = if same { t.dn.clone() } else { renamed_dn(t.dn, name) }
                 }
                 .Move => {
                     let folders = false
@@ -544,7 +629,7 @@ pub fn Console.typed_form(c: Console) -> bool {
     if !c.has_sheet { return false }
     match c.sheet.kind {
         .Reset => c.secret_len(.New) > 0 || c.secret_len(.Again) > 0
-        .Rename => c.sheet.targets.len() > 0 && c.sheet.name != typed(rdn_value(c.sheet.targets[0].dn))
+        .Rename => c.sheet.targets.len() > 0 && (c.sheet.name != typed(rdn_value(c.sheet.targets[0].dn)) || !new_names(c.sheet).is_empty())
         .EditAttribute => kept(c.sheet.values) != c.sheet.held
         _ => holds_typing(c.sheet)
     }

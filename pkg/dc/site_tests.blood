@@ -410,7 +410,12 @@ test "the page can load nothing from elsewhere" {
             assert !t.contains("innerHTML") && !t.contains("https://") && !t.contains("{domain}")
         }
         assert dir.bytes_text(c.answer_site(http.Request { method: "GET", path: "/account/else" })).starts_with("HTTP/1.1 404")
+        // What people type when they do not know the exact address.
+        for p in ["/", "/account/"] {
+            let t = dir.bytes_text(c.answer_site(http.Request { method: "GET", path: p.clone() }))
+            assert t.starts_with("HTTP/1.1 302") && t.contains("Location: /account\r\n")
+        }
         c.config.passkeys = false
-        assert dir.bytes_text(c.answer_site(http.Request { method: "GET", path: "/account" })).starts_with("HTTP/1.1 404")
+        for p in ["/account", "/"] { assert dir.bytes_text(c.answer_site(http.Request { method: "GET", path: p.clone() })).starts_with("HTTP/1.1 404") }
     }
 }

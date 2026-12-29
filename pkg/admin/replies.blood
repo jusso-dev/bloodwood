@@ -158,6 +158,7 @@ priv fn Console.searched(mut c: Console, d: Done) {
 priv fn Console.binned(mut c: Console, d: Done) {
     for e in d.entries { c.bin.rows.push(deleted_row_of(e)) }
     c.bin.loading = !d.complete
+    if d.complete { c.bin.place_deleted() }
     if d.complete && d.code != 0 { c.bin.problem = refusal("read the recycle bin", d.code, d.text) }
     c.bin.arrange()
 }
@@ -331,6 +332,13 @@ priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
                 c.job.at += 1
             }
         }
+        while c.job.at < c.job.steps.len() {
+            let .Some(n) = c.job.steps[c.job.at].needs else { break }
+            if !c.job.refused.contains(n) { break }
+            c.job.refused.push(c.job.at)
+            c.job.left_out += 1
+            c.job.at += 1
+        }
         over = c.job.at >= c.job.steps.len()
     } else {
         return
@@ -356,13 +364,16 @@ priv fn Console.finish(mut c: Console) {
         else if changes == 1 { job.failures[0].clone() }
         else if worked == 0 { "Nothing was changed. ${job.failures[0]}" }
         else { "$worked of $changes done. ${std.text.join(job.failures, " ")}" }
+    if job.left_out > 0 { message = "$message ${job.left_out} more ${if job.left_out == 1 { "was" } else { "were" }} left out, because what ${if job.left_out == 1 { "it was" } else { "they were" }} in did not come back." }
     let bad = failed > 0
     // A form that failed stays, with what was typed, and says why.
     let form_stays = false
     if c.has_sheet {
         if c.sheet.busy {
             c.sheet.busy = false
-            if bad && worked == 0 {
+            // A new name that is taken: the other names are changed, and the form is there for another one.
+            let taken = c.sheet.kind == .Rename && job.refused.len() > 0 && job.steps[if job.refused.len() > 0 { job.refused[0] } else { 0 }].op is .ModifyDn { .. }
+            if bad && (worked == 0 || taken) {
                 c.sheet.problem = message.clone()
                 form_stays = true
             } else {
@@ -373,6 +384,7 @@ priv fn Console.finish(mut c: Console) {
     if form_stays {
         // Someone else changed the permissions: read them again, so that the next try starts from those.
         if c.has_sheet && c.sheet.kind == .Delegate { c.load_access() }
+        if worked > 0 { c.load_folder(true) }
         if c.has_sheet && c.sheet.kind == .LinkPolicy { c.load_links() }
         // Read it again, so that the form can say what the other value is.
         if c.has_sheet && c.sheet.kind == .EditAttribute && (job.last_code == 16 || job.last_code == 19 || job.last_code == 20) {

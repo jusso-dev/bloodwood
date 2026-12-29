@@ -8,7 +8,7 @@ pub struct Args {
 }
 
 /// Options that stand alone.
-priv const SWITCHES: [str; 9] = ["public", "disabled", "distribution", "enforced", "help", "not-enforced", "off", "on", "seize"]
+priv const SWITCHES: [str; 10] = ["with-contents", "public", "disabled", "distribution", "enforced", "help", "not-enforced", "off", "on", "seize"]
 
 pub fn Args.parse(list: Vec<str>) -> Args fails { Failure } {
     let a = Args { words: [], options: Map.new() }
@@ -119,7 +119,12 @@ pub fn admin(mut c: Client, home: str, a: Args) -> bool needs { std.sys.Net, std
         "gpo" => c.group_policies(p.base, verb, a)?
         "certificate" => c.certificates(p, verb, a)?
         "passkey" => c.passkeys(p, verb, a)?
-        "app" => c.applications(p, verb, a)?
+        "app" => {
+            c.applications(p, verb, a)?
+            // Easily forgotten, and the application only shows an error.
+            let conf = std.sys.Fs.read_text("$home/bloodwood.conf") ?? ""
+            if verb == "add" && !conf.lines().any({ l => l.trim().replace(" ", "").starts_with("openid=true") }) { say("Nobody can sign in with it yet: set passkeys = true and openid = true in $home/bloodwood.conf, and start the server again") }
+        }
         "server" => c.servers(p, home, verb, a)?
         "roles" => if verb == "take" { c.take_roles(a)? } else { c.roles(p.base, p.config)? }
         "feature" => {
@@ -667,23 +672,91 @@ priv fn Client.service_names(mut c: Client, p: Place, verb: str, a: Args) needs 
     }
 }
 
+/// What a deleted object was in, if that is deleted too. It need not be a folder: computers have objects below them.
+priv fn gone_above(names: Map<str, u64>, r: Row) -> Option<u64> { names.get_cloned(dir.fold(r.text("lastKnownParent"))) }
+
+/// A deleted object's distinguished name from before, where what it was in may be deleted as well.
+priv fn old_name(rows: Vec<Row>, names: Map<str, u64>, r: Row) -> str {
+    let out: str = ""
+    let at = r.clone()
+    for _step in 0u64..64 {
+        out.push("${at.dn[..at.dn.find("=") ?? 2]}=${dir.escape_rdn(at.text("msDS-LastKnownRDN"))},")
+        let .Some(i) = gone_above(names, at) else { break }
+        at = rows[i].clone()
+    }
+    "$out${at.text("lastKnownParent")}"
+}
+
+/// When something was deleted, and by which change. Whatever went in one request has the same change. An older
+/// server only knows when the object last changed.
+priv fn gone_when(r: Row) -> (str, str) {
+    let f = r.text("isDeleted;x-change").split(" ")
+    if f.len() == 3 { (f[0].clone(), "${f[1]} ${f[2]}") } else { (r.text("whenChanged"), "") }
+}
+
 priv fn Client.trash(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
     let show: Vec<ldap.Control> = [ldap.Control { oid: "1.2.840.113556.1.4.417", critical: true }]
     let gone = dir.Filter.And([equal("isDeleted", "TRUE"), .Present("lastKnownParent")])
-    let rows = c.find(p.base, 2, gone, ["objectGUID", "msDS-LastKnownRDN", "lastKnownParent", "objectClass", "whenChanged"], show)?
+    let rows = c.find(p.base, 2, gone, ["objectGUID", "msDS-LastKnownRDN", "lastKnownParent", "whenChanged", "isDeleted;x-change"], show)?
+    let names: Map<str, u64> = Map.new()
+    for i in 0u64..rows.len() { names.insert(dir.fold(rows[i].dn), i) }
     match verb {
-        "list" => for r in rows { say("${readable_value("objectGUID", r.values("objectGUID")[0])}\t${r.text("msDS-LastKnownRDN")}\t${r.text("lastKnownParent")}\t${r.text("whenChanged")}") }
+        "list" => for r in rows {
+            let parts = dir.parse_dn(old_name(rows, names, r)) catch { _ => [] }
+            let place = if parts.len() > 1 { dir.format_dn(parts.view_of()[1..]) } else { r.text("lastKnownParent") }
+            say("${readable_value("objectGUID", r.values("objectGUID")[0])}\t${r.text("msDS-LastKnownRDN")}\t$place\t${gone_when(r).0}")
+        }
         "restore" => {
             let want = a.word(2, "a GUID from 'trash list'")?
-            for r in rows {
-                if readable_value("objectGUID", r.values("objectGUID")[0]) != want { continue }
-                let rdn: str = r.dn[..r.dn.find("=") ?? 2].clone()
-                let dn = "$rdn=${dir.escape_rdn(r.text("msDS-LastKnownRDN"))},${r.text("lastKnownParent")}"
-                c.call(.Modify { dn: r.dn.clone(), mods: [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, replace("distinguishedName", dn)] }, show)?
-                say("Restored $dn")
-                return
+            let found: Option<Row> = .None
+            for r in rows { if readable_value("objectGUID", r.values("objectGUID")[0]) == want { found = .Some(r.clone()) } }
+            let .Some(one) = found else { fail failure("There is no deleted object with that GUID") }
+            if gone_above(names, one) is .Some(i) {
+                let f = rows[i]
+                fail failure("What it was in, '${f.text("msDS-LastKnownRDN")}', is deleted too. Restore that first: bloodwood trash restore ${readable_value("objectGUID", f.values("objectGUID")[0])}. With --with-contents, what was deleted together with it comes back as well")
             }
-            fail failure("There is no deleted object with that GUID")
+            let all: Vec<Row> = [one.clone()]
+            if a.option("with-contents").is_some() {
+                let by = gone_when(one).1
+                if by.is_empty() { fail failure("This server is too old to say what was deleted together. Restore one after the other") }
+                for r in rows {
+                    if gone_when(r).1 != by { continue }
+                    let next = gone_above(names, r)
+                    for _step in 0u64..64 {
+                        let .Some(i) = next else { break }
+                        if rows[i].dn == one.dn {
+                            all.push(r.clone())
+                            break
+                        }
+                        next = gone_above(names, rows[i])
+                    }
+                }
+                // Outer folders first.
+                all.sort_by { x, y => (dir.parse_dn(old_name(rows, names, x)) catch { _ => [] }).len().cmp((dir.parse_dn(old_name(rows, names, y)) catch { _ => [] }).len()) }
+            }
+            // What does not come back keeps back what was in it, and nothing else.
+            let stuck: Set<str> = Set.new()
+            let left: u64 = 0
+            for x in all {
+                let to = old_name(rows, names, x)
+                let id = readable_value("objectGUID", x.values("objectGUID")[0])
+                if stuck.contains(dir.fold(x.text("lastKnownParent"))) {
+                    let _ = stuck.insert(dir.fold(x.dn))
+                    say("Left out $to, because what it was in did not come back. Its GUID is $id")
+                    left += 1
+                    continue
+                }
+                let done = try c.call(.Modify { dn: x.dn.clone(), mods: [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, replace("distinguishedName", to)] }, show)
+                if done is .Err(f) {
+                    if all.len() == 1 { fail f.clone() }
+                    let _ = stuck.insert(dir.fold(x.dn))
+                    say("Could not restore $to: ${f.text}. Its GUID is $id")
+                    left += 1
+                    continue
+                }
+                say("Restored $to")
+            }
+            if left > 0 { fail failure("$left of ${all.len()} did not come back. Once the reason is gone, restore them one after the other by their GUIDs") }
         }
         _ => fail failure("Unknown command 'trash $verb'")
     }

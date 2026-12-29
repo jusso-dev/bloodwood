@@ -419,7 +419,7 @@ priv fn save_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let writes_nothing = !o.draft.uac_writable && !o.draft.fields.any({ f => f.writable })
     if changes == 0 && o.clash.is_empty() {
         if writes_nothing && (o.page == .General || o.page == .Passwords || o.page == .Account || o.page == .Organisation) {
-            v.row("readonly", ui.Box { h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v => say(mut v, "t", "Your account can read this object but not change it.", l.muted, 11.5) }
+            v.row("readonly", ui.Box { h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v => say(mut v, "t", "Your account may not change these details.", l.muted, 11.5) }
         }
         return
     }

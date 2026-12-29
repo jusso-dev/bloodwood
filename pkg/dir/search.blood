@@ -273,6 +273,8 @@ pub struct Pick {
     /// The name to answer with, which is the way the client wrote it.
     pub label: str
     pub range: Option<(u64, Option<u64>)>
+    /// Say when, where and by which update the attribute was changed, rather than what it is.
+    pub change: bool = false
 }
 
 pub struct Picks {
@@ -293,8 +295,11 @@ pub fn Dit.pick_attrs(d: Dit, names: Vec<str>) -> Picks {
         let name: str = parts[0].clone()
         let .Some(id) = d.schema.attr_id(name) else { continue }
         let range: Option<(u64, Option<u64>)> = .None
+        let change = false
         for i in 1..parts.len() {
             let opt = fold(parts[i])
+            // An option for private use (RFC 4512 section 2.5). What was deleted by one request has one change.
+            if opt == "x-change" && id == A_IS_DELETED { change = true }
             if !opt.starts_with("range=") { continue }
             let span: str = opt[6..].clone()
             let dash = span.find("-") ?? span.len()
@@ -303,7 +308,7 @@ pub fn Dit.pick_attrs(d: Dit, names: Vec<str>) -> Picks {
             if dash + 1 < span.len() && !span.ends_with("*") { to = parse_u64(span[dash + 1..].clone()) }
             range = .Some((from, to))
         }
-        out.list.push(Pick { id, label: name, range })
+        out.list.push(Pick { id, label: name, range, change })
     }
     out
 }
@@ -333,6 +338,10 @@ pub fn Dit.show(d: Dit, mut v: Viewer, o: Obj, p: Picks, view: View) -> Entry fa
 
 pub fn Dit.show_attr(d: Dit, mut v: Viewer, o: Obj, pick: Pick, view: View, mut out: Vec<(str, Vec<Vec<u8>>)>) fails { Fault } {
     if !v.can_read(d, o, pick.id) { return }
+    if pick.change {
+        if o.find(pick.id) is .Some(a) { if a.values.len() > 0 { out.push(("${pick.label};x-change", if view.types_only { [] } else { [text_bytes("${format_time(a.stamp.when)} ${a.stamp.origin.text()} ${a.stamp.origin_usn}")] })) } }
+        return
+    }
     let values = d.read_values(mut v, o, pick.id, view)
     if values.len() == 0 { return }
     let n = values.len()

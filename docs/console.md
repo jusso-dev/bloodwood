@@ -128,11 +128,11 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 
 | Job | In Microsoft's console | Here | Different or missing |
 |---|---|---|---|
-| New user | Right-click a folder, **New**, **User** | **New user** or ⌘N. It goes in the folder on screen | One form, not three steps. The domain's password rules stand under the boxes. No copying of a user |
+| New user | Right-click a folder, **New**, **User** | **New user** or ⌘N. It goes in the folder on screen | One form, not three steps. The domain's password rules stand under the boxes. The account name is made from the person's, without accents, and you can change it. No copying of a user |
 | Name, telephone, office, e-mail | **General** tab | **General** page | Mobile is here too, not on a Telephones tab |
 | Address, job title, manager | **Address** and **Organization** tabs | **Organisation** page | Direct reports are on the Attributes page |
 | Sign-in name, expiry, options | **Account** tab | **Account** page | No logon hours or "Log On To". The server follows logon hours that another program set. A date is typed, like `2027-03-31` |
-| Reset a password | Right-click, **Reset Password** | **Reset password** | It can unlock at the same time |
+| Reset a password | Right-click, **Reset Password** | **Reset password** | It can unlock at the same time, if you may unlock. If not, it says that the account stays locked |
 | Unlock | **Account** tab, tick **Unlock account** | **Unlock**, on the object or above the list | The list shows who is locked out |
 | Enable, disable | Right-click | **Enable**, **Disable** | |
 | Profile, home folder, sessions, dial-in | **Profile**, **Sessions**, **Dial-in** and other tabs | Attributes page | No pages of their own |
@@ -149,8 +149,9 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | New computer | **New**, **Computer** | Not here: `bloodwood computer add` or [joining](guide/clients.md) makes it | Contacts, printers and shared folders cannot be made here either |
 | New unit | **New**, **Organizational Unit** | **New OU** or ⇧⌘N | No tick against accidental deletion. The console counts what is inside and asks |
 | Move | Drag, or right-click, **Move** | **Move** | No drag and drop |
-| Rename, delete | F2, Delete | F2, ⌘⌫, or the buttons | Before a folder is deleted you see how much is in it |
-| Restore something deleted | Not there (Administrative Center) | **Recycle bin**, at the foot of the tree | Turn the [recycle bin](guide/accounts.md#the-recycle-bin) on first. Without it an object comes back without its groups and password |
+| Rename | F2 | F2 or **Rename** | For a person the form has first, last and full name, and what they sign in with. See [a new name](#somebody-has-a-new-name) |
+| Delete | Delete | ⌘⌫ or **Delete** | Before a folder is deleted you see how much is in it |
+| Restore something deleted | Not there (Administrative Center) | **Recycle bin**, at the foot of the tree | A folder comes back [with what was in it](guide/accounts.md#a-folder-that-was-deleted-by-mistake). Turn the [recycle bin](guide/accounts.md#the-recycle-bin) on first. Without it an object comes back without its groups and password |
 
 **Rights and everything else**
 
@@ -172,6 +173,20 @@ list. While anything is ticked, only ticked rows are acted on.
 
 **Saving.** Boxes that you changed are marked. **Save** or ⌘S sends them together, and nothing is sent
 before. **Discard** puts them back.
+
+### Somebody has a new name
+
+![The form for a new name: first, last and full name, the account name and the sign-in name](assets/console/new-name.png)
+
+Open the person and press F2 or **Rename**. Change the last name: the full name follows, and with the tick the display
+name too. If they are to sign in with the new name, change **Account name** as well. **Sign-in name** goes along with it.
+**Rename** sends it all.
+
+- What people sign in with only changes if you change it. Their password stays, and so do their groups and rights.
+- The e-mail address stays. Change it on the **General** page when the mailbox has its new address.
+- If the new account name is taken, nothing is changed and the form says so. If only the full name is taken in that
+  folder, the other names are changed already, and the form stays. Choose another full name and send it again.
+- The full name only follows if the old first or last name is in it as a word. Otherwise change it yourself.
 
 **Who may do what** is decided by the server, for the account that you signed in with. What it may not
 change is shown as text and not as a box.
@@ -198,7 +213,8 @@ powerful ones whose permissions the server resets by itself.
 
 **A lost connection.** The window stays as it was and asks you to sign in again, with the password or the
 ticket. Typed forms and
-edits are kept. A change that was on its way is reported as "may or may not have happened".
+edits are kept. A change that was on its way is reported as "may or may not have happened". With several
+objects it also says how many were done before that, and what was refused. Sign in again, and the list shows which.
 
 **Unsaved edits.** Anything that would take them off the screen asks first. A form with typing in it
 stays until it is sent or cancelled.
@@ -223,7 +239,7 @@ out, such as `⟨U+202E⟩`, and a box whose value holds one does not show it ra
 | ⌘1 to ⌘6 | Pages of the open object |
 | ⌘N, ⌘G, ⇧⌘N | New user, group, organisational unit |
 | ⌘S, F2, ⌘⌫ | Save, rename, delete |
-| ⌘A, ⌘R, ⌘D, ⌘/ | Tick all, read again, light or dark, list these |
+| ⌘A, ⌘R, ⌘D, ⌘/ | Tick all, read again, light or dark, list these. In a box ⌘A chooses the text |
 | Esc | Close what is open. A form with typing in it asks for Esc twice |
 
 ## When it goes wrong

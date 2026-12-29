@@ -76,7 +76,7 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
         "add" => {
             let urls: Vec<str> = []
             for i in 3u64..a.words.len() {
-                if !openid.is_good_redirect(a.words[i]) { fail failure("'${a.words[i]}' is no address to go back to. It has to start with https://, or with http://127.0.0.1 or http://localhost for a program on the person's own computer") }
+                if !openid.is_good_redirect(a.words[i]) { fail failure("'${a.words[i]}' is no address to go back to. It has to start with https://, or with http://127.0.0.1 or http://localhost for a program on the person's own computer, and have no '#' and no spaces") }
                 urls.push(a.words[i].clone())
             }
             if urls.is_empty() { fail failure("Missing the address that the application takes people back at") }
@@ -93,6 +93,7 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
             }
             let attrs: Vec<dir.Mod> = [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", dc.APP_KIND), dir.put("displayName", a.option("title") ?? name), dir.put_all("serviceBindingInformation", urls)]
             attrs.push(dir.put_all("keywords", marks))
+            if c.find(at, 1, equal("cn", name), ["cn"], [])?.len() > 0 { fail failure("There is an application called '$name' already. To change its addresses, delete it and add it again. 'bloodwood app secret $name' makes a new secret") }
             c.call(.Add { dn, attrs }, [])?
             say("Added $name")
             if a.option("public").is_none() { say("Its secret, which is not shown again: ${secret.0}") }
@@ -109,6 +110,7 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
             say("The new one, which is not shown again: ${secret.0}")
         }
         "delete" => {
+            if c.find("CN=Services,${p.config}", 2, dir.Filter.And([kind, equal("cn", name)]), ["cn"], [])?.is_empty() { fail failure("There is no application called '$name'") }
             c.call(.Delete { dn }, [])?
             say("Deleted $name")
         }

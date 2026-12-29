@@ -87,9 +87,13 @@ pub struct Sheet {
     /// Whether the account name was typed, so that the person's name no longer fills it.
     pub account_typed: bool = false
     pub name_typed: bool = false
+    pub upn_typed: bool = false
     pub enabled: bool = true
     pub must_change: bool = true
     pub unlock: bool = false
+    /// Whether the account that is signed in may do these two, as far as that is known.
+    pub may_unlock: bool = true
+    pub may_must: bool = true
     pub also_display: bool = true
     pub scope: i64 = GROUP_GLOBAL
     pub security: bool = true
@@ -226,6 +230,8 @@ pub struct Console {
     pub wants: Wants = .{}
     /// The password box that has the keyboard.
     pub typing: Option<Secret> = .None
+    /// The password box in which everything is chosen.
+    pub picked: Option<Secret> = .None
     /// Points scrolled that do not yet make a whole row.
     priv rest: i64 = 0
     /// How many rows of the list are on screen, as the window last measured.
@@ -262,7 +268,7 @@ pub struct Console {
 pub fn Console.new() -> Console {
     let pols = Listing.new()
     pols.sort = .Account
-    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing.new(), pols, access: Access.new() }
+    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing { sort: .Status, ascending: false, ..Listing.new() }, pols, access: Access.new() }
 }
 
 pub fn Console.found_capped(c: Console) -> bool { c.found_capped }

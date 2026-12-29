@@ -434,7 +434,8 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                         l.pulls[c.partner].compared = true
                         return
                     }
-                    let why: str = if !dc.has_changes(value) { "" } else if n.aside && !l.keep_files() { "those here cannot be kept aside first" } else { "" }
+                    // A server that has just joined has nothing worth keeping.
+                    let why: str = if !dc.has_changes(value) { "" } else if n.aside && l.core.dit.files_whole && !l.keep_files() { "those here cannot be kept aside first" } else { "" }
                     if why.is_empty() && (try l.core.files_expected(n)).is_err() { why = "nothing can be saved here" }
                     if !why.is_empty() {
                         // Nothing is touched. The next pull tries again.

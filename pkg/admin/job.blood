@@ -7,6 +7,8 @@ pub struct Step {
     pub what: str
     pub op: ldap.Op
     pub controls: Vec<ldap.Control> = []
+    /// An earlier step that has to have worked, or this one is left out.
+    pub needs: Option<u64> = .None
 }
 
 /// What to do once every step has been answered.
@@ -35,6 +37,8 @@ pub struct Job {
     pub failures: Vec<str> = []
     /// Which steps those were.
     pub refused: Vec<u64> = []
+    /// How many of those were not tried, because what they need did not work.
+    pub left_out: u64 = 0
     pub last_code: u32 = 0
     pub after: After = .Reload
     /// The object to show afterwards.

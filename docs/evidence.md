@@ -13,7 +13,7 @@ repository, so you can run it yourself.
 
 ## Life of a domain
 
-`tests/lifecycle/run.py`, with real servers, all on one machine. Around 340 checks in 14 parts. The domain has nested groups, access rights, policies
+`tests/lifecycle/run.py`, with real servers, all on one machine. Around 350 checks in 14 parts. The domain has nested groups, access rights, policies
 with files, password policies, DNS records, deleted objects and 110 accounts.
 
 | What happens | What was checked |

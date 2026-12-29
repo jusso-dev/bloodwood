@@ -84,6 +84,11 @@ indexes: by name, GUID, attribute value and link target.
 - **Secrets.** Credential attributes are never returned by a read or matched by
   a filter, whoever asks.
 
+A search may ask for `isDeleted;x-change` (an option for private use, RFC 4512 section 2.5). For a deleted object it gives
+the time, the server's invocation id and the update number of the change that deleted it. Everything that went with one
+request has the same, on every server, so the console and `bloodwood trash` can bring it back together. `whenChanged` would
+not do: it moves when something goes that the tombstone points to, and each server has its own.
+
 ## Replication (`pkg/dir/replicate.blood`)
 
 Each server keeps an up-to-dateness vector: the newest change it has seen from

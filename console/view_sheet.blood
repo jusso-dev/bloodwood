@@ -201,15 +201,29 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             .Reset => {
                 who_line(mut v, s, l)
                 passwords(mut v, c, l)
-                tick(mut v, "must", "Must change password at next sign-in", s.must_change, l, .Toggle(.MustChange))
-                if s.targets.len() > 0 && s.targets[0].status == .Locked { tick(mut v, "unlock", "Unlock the account too", s.unlock, l, .Toggle(.Unlock)) }
+                if s.may_must { tick(mut v, "must", "Must change password at next sign-in", s.must_change, l, .Toggle(.MustChange)) }
+                if s.targets.len() > 0 && s.targets[0].status == .Locked {
+                    if s.may_unlock { tick(mut v, "unlock", "Unlock the account too", s.unlock, l, .Toggle(.Unlock)) }
+                    else { prose(mut v, "locked", "The account stays locked: yours may reset the password but not unlock it. It opens by itself after the time in the password policy, or somebody who may has to unlock it.", l.warn, INNER) }
+                }
                 password_rules(mut v, c, l)
             }
             .Rename => {
                 who_line(mut v, s, l)
-                entry_box(mut v, "name", "New name", s.name, "", l, name_typed)
-                if s.targets.len() > 0 && s.targets[0].kind == .User { tick(mut v, "display", "Change the display name too", s.also_display, l, .Toggle(.AlsoDisplay)) }
-                if s.targets.len() > 0 && (s.targets[0].kind == .User || s.targets[0].kind == .Group || s.targets[0].kind == .Computer) { say(mut v, "note", "The account name people sign in with does not change.", l.faint, 11.5) }
+                let person = s.targets.len() > 0 && s.targets[0].kind == .User
+                if person {
+                    v.row("names", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                        v.col("first", ui.Box {}) { mut v => entry_box(mut v, "f", "First name", s.first, "", l, first_typed) }
+                        v.col("last", ui.Box {}) { mut v => entry_box(mut v, "f", "Last name", s.last, "", l, last_typed) }
+                    }
+                }
+                entry_box(mut v, "name", if person { "Full name" } else { "New name" }, s.name, "", l, name_typed)
+                if person {
+                    tick(mut v, "display", "Change the display name too", s.also_display, l, .Toggle(.AlsoDisplay))
+                    entry_box(mut v, "account", "Account name", s.account, "", l, account_typed)
+                    entry_box(mut v, "upn", "Sign-in name", s.upn, "name@${c.domain_dns}", l, upn_typed)
+                    prose(mut v, "note", "The last two are what people sign in with. Tell the person if you change them. The e-mail address stays as it is.", l.muted, INNER)
+                } else if s.targets.len() > 0 && (s.targets[0].kind == .Group || s.targets[0].kind == .Computer) { say(mut v, "note", "The account name does not change.", l.faint, 11.5) }
             }
             .Move => {
                 who_line(mut v, s, l)

@@ -13,6 +13,8 @@ pub enum Msg {
     // Text and ticks.
     Type { which: Box1, text: str }
     SecretType { which: Secret, text: str }
+    /// Everything in a password box is chosen, so that the next key replaces it.
+    SecretPick(Secret)
     SecretErase(Secret)
     SecretClear(Secret)
     Paste(Secret)

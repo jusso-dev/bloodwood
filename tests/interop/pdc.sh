@@ -133,7 +133,9 @@ slow_answer() {
     for n in 1 2 3 4 5 6 7 8; do
         b=$(opinions)
         echo "Tall-Tree-Reed-$n" | $bw user password quin --home "$A" > /dev/null
-        password "Red-Fern-Reed-$n"; signal_lab "$A" STOP || return 1
+        # The second server sleeps while the password changes, so it cannot have heard of it, however busy the machine is.
+        signal_lab "$B" STOP || return 1
+        password "Red-Fern-Reed-$n"; signal_lab "$A" STOP; r=$?; signal_lab "$B" CONT; [ $r = 0 ] || return 1
         bind "Red-Fern-Reed-$n" & local waiting=$!
         sleep 0.3; python3 -I tests/interop/guess_check.py offer $((10088 + OB)) quin; sleep 1.2
         signal_lab "$A" CONT; wait $waiting; r=$?

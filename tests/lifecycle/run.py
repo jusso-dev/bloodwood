@@ -240,6 +240,8 @@ def pair(lab):
     lab.must("and starts", b.start(), b.said())
     people(b, "early", 3)
     lab.must("both know the people", soon(lambda: knows(a, "early", 3)))
+    lab.must("the new one has the policy files", soon(lambda: (b.home / "sysvol.whole").exists()))
+    lab.check("and put nothing aside for them", not list(b.home.glob("sysvol.before-*")), b.said())
     return a, b
 
 
@@ -250,6 +252,10 @@ def people(s, name, n):
 
 def knows(s, name, n=1):
     return all(s.run("user", "show", f"{name}{i}")[0] for i in range(n))
+
+
+def knows_one(s, name):
+    return s.run("user", "show", name)[0]
 
 
 def told(s, who):
@@ -728,6 +734,24 @@ def older(lab):
     lab.must("this version starts with the backup", s.start(), s.said())
     people(s, "fresh", 3)
     lab.check("nobody gets an identifier that a lost account had", not (set(sids(s)) - before) & used, sids(s))
+    # A folder is deleted with everything in it, after somebody in it had been deleted already.
+    s.do("feature", "enable", "recycle-bin")
+    s.do("ou", "add", "Crew")
+    s.do("ou", "add", "Night, shift", "--in", f"OU=Crew,{BASE}")
+    for who, ou in [("left", f"OU=Crew,{BASE}"), ("mia", f"OU=Crew,{BASE}"), ("noa", f"OU=Night\\, shift,OU=Crew,{BASE}")]:
+        s.do("user", "add", who, "--ou", ou, given="Tall-Fern-Bark-31")
+    # What points to somebody is changed when they go, also in the bin.
+    s.do("user", "set", "left", f"manager=CN=mia,OU=Crew,{BASE}")
+    s.do("user", "delete", "left")
+    time.sleep(1.1)
+    code, said = s.ldap("ldapdelete", "-e", "!1.2.840.113556.1.4.805", f"OU=Crew,{BASE}")
+    lab.must("a folder is deleted with what is in it", code == 0 and not knows_one(s, "mia"), said)
+    listed = {x.split("\t")[1]: x.split("\t") for x in s.do("trash", "list").splitlines()}
+    lab.check("the bin says where each was", listed["noa"][2] == f"OU=Night\\, shift,OU=Crew,{BASE}" and "DEL:" not in str(listed), listed)
+    good, said = s.run("trash", "restore", listed["noa"][0])
+    lab.check("somebody whose folder is gone does not come back alone, and it says what to do", not good and listed["Night, shift"][0] in said, said)
+    said = s.do("trash", "restore", listed["Crew"][0], "--with-contents")
+    lab.check("the folder comes back with what went with it, and nobody else", knows_one(s, "mia") and knows_one(s, "noa") and not knows_one(s, "left") and s.kinit("noa", "Tall-Fern-Bark-31"), said)
     # A second server, which is replaced by a third at the same address before it is removed.
     b = Server(lab, "dc2", lab.offset + 500)
     lab.must("a second joins", *b.join(s))

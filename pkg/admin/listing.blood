@@ -9,6 +9,10 @@ pub struct Row {
     /// The column after the account name: a description, a job title or a location.
     pub detail: str = ""
     pub mail: str = ""
+    /// A person's names, for the form that changes them.
+    pub first: str = ""
+    pub last: str = ""
+    pub upn: str = ""
     pub status: Status = .Plain
     pub uac: i64 = 0
     pub advanced: bool = false
@@ -17,6 +21,10 @@ pub struct Row {
     /// For a deleted object: where it was, and what its name was.
     pub was_in: str = ""
     pub was_rdn: str = ""
+    /// When it was deleted, as the directory writes times.
+    pub gone_at: str = ""
+    /// The change that deleted it. Whatever went in one request has the same.
+    pub gone_by: str = ""
     priv key_name: str = ""
     priv key_account: str = ""
     priv key_detail: str = ""
@@ -26,7 +34,7 @@ pub struct Row {
 pub fn list_attrs() -> Vec<str> {
     ["objectClass", "name", "sAMAccountName", "userPrincipalName", "displayName", "mail", "description", "title", "department",
         "userAccountControl", "msDS-User-Account-Control-Computed", "groupType", "showInAdvancedViewOnly", "memberOf",
-        "primaryGroupID", "objectSid", "pwdLastSet"]
+        "primaryGroupID", "objectSid", "pwdLastSet", "givenName", "sn"]
 }
 
 pub fn row_of(e: Entry) -> Row {
@@ -59,6 +67,9 @@ pub fn row_of(e: Entry) -> Row {
         account
         detail
         mail: e.text("mail")
+        first: e.text("givenName")
+        last: e.text("sn")
+        upn: e.text("userPrincipalName")
         status: e.status()
         uac: e.int("userAccountControl")
         advanced: e.advanced()
@@ -79,8 +90,62 @@ pub fn deleted_row_of(e: Entry) -> Row {
     row.key_detail = folded(row.detail)
     row.was_in = was_in
     row.was_rdn = was_rdn
+    // The time of the last change of any kind is only a guess: a tombstone changes when something that it
+    // points to goes. Older servers have nothing better.
+    row.gone_at = e.text("whenChanged")
+    let change = e.text("isDeleted;x-change").split(" ")
+    if change.len() == 3 {
+        row.gone_at = change[0].clone()
+        row.gone_by = "${change[1]} ${change[2]}"
+    }
     row.status = .Plain
     row
+}
+
+/// The name of a deleted object before it was deleted, with its type.
+fn Row.own_rdn(r: Row) -> str {
+    let parts = dir.parse_dn(r.dn) catch { _ => [] }
+    "${if r.kind == .Ou { "OU" } else if parts.len() > 0 { parts[0].attr.clone() } else { "CN" }}=${dir.escape_rdn(r.was_rdn)}"
+}
+
+/// Whether a name is one that the server gave to something deleted.
+fn is_tombstone(dn: str) -> bool {
+    let parts = dir.parse_dn(dn) catch { _ => return false }
+    parts.any({ p => p.value.contains("\nDEL:") })
+}
+
+/// The deleted objects by name, for finding what each was in.
+fn gone_names(rows: Vec<Row>) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for i in 0u64..rows.len() { out.insert(std.text.lower(rows[i].dn), i) }
+    out
+}
+
+/// What a deleted object was in, if that is deleted too. It need not be a folder: computers have objects below them.
+fn gone_above(names: Map<str, u64>, r: Row) -> Option<u64> { names.get_cloned(std.text.lower(r.was_in)) }
+
+/// Where a deleted object was, by the names that were there then. Folders in between may be deleted as well.
+fn old_place(rows: Vec<Row>, names: Map<str, u64>, r: Row) -> str {
+    let front: str = ""
+    let was_in = r.was_in.clone()
+    let next = gone_above(names, r)
+    for _step in 0u64..64 {
+        let .Some(i) = next else { break }
+        front.push("${rows[i].own_rdn()},")
+        was_in = rows[i].was_in.clone()
+        next = gone_above(names, rows[i])
+    }
+    if was_in.is_empty() || is_tombstone(was_in) { "" } else { "$front$was_in" }
+}
+
+/// Say of every row in the bin where it was.
+pub fn Listing.place_deleted(mut l: Listing) {
+    let names = gone_names(l.rows)
+    let places: Vec<str> = l.rows.map({ r => old_place(l.rows, names, r) })
+    for i in 0u64..l.rows.len() {
+        l.rows[i].detail = if places[i].is_empty() { "" } else { path_of(places[i]) }
+        l.rows[i].key_detail = folded(l.rows[i].detail)
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -219,8 +284,11 @@ pub fn Listing.arrange(mut l: Listing) {
                 .Kind => compare_u64(rank(x.kind), rank(y.kind))
                 .Account => compare(x.key_account, y.key_account)
                 .Detail => compare(x.key_detail, y.key_detail)
-                .Status => compare_u64(status_rank(x.status), status_rank(y.status))
+                // In the bin this column says when something was deleted.
+                .Status => if x.gone_at.is_empty() { compare_u64(status_rank(x.status), status_rank(y.status)) } else { compare(x.gone_at, y.gone_at) }
             }
+            // Things that went together stay in the order of their names.
+            if first == .Equal && by == .Status { return if x.key_name == y.key_name { compare_u64(a, b) } else { compare(x.key_name, y.key_name) } }
             let full: Ordering = if first == .Equal { compare(x.key_name, y.key_name) } else { first }
             let tied: Ordering = if full == .Equal { compare_u64(a, b) } else { full }
             if up { tied } else { reverse(tied) }

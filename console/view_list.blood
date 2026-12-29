@@ -14,7 +14,7 @@ struct Columns {
 /// How the room is shared between the columns.
 priv fn columns(width: f32, bin: bool, status: bool) -> Columns {
     let room = std.num.max(width - CHECK_W - (if status { STATUS_W } else { 0.0 }) - 82.0, 260.0)
-    if bin { return Columns { name: room * 0.34, account: room * 0.22, detail: room * 0.44 } }
+    if bin { return Columns { name: room * 0.34, account: room * 0.22, detail: room * 0.44, status } }
     let name = room * 0.36
     let account = room * 0.25
     Columns { name, account, detail: room - name - account, status }
@@ -135,7 +135,7 @@ priv fn column_heads(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Co
         header_cell(mut v, "account", if c.place == .Policies { "ORDER" } else { "ACCOUNT" }, .Account, w.account, c, l)
         let third: str = match c.place { .Folder => "DETAILS", .Search => "LOCATION", .Bin => "WAS IN", .Policies => "SET ON" }
         header_cell(mut v, "detail", third, .Detail, w.detail, c, l)
-        if w.status { header_cell(mut v, "status", "STATUS", .Status, STATUS_W, c, l) }
+        if w.status { header_cell(mut v, "status", if c.place == .Bin { "DELETED" } else { "STATUS" }, .Status, STATUS_W, c, l) }
     }
 }
 
@@ -173,7 +173,8 @@ priv fn one_row(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, w: Columns
         if w.status {
             v.row("status", ui.Box { w: .Fixed { pt: STATUS_W }, align: .Center }) { mut v =>
                 // Only what differs from the ordinary is worth a colour.
-                if r.status != .Enabled { badge(mut v, "b", r.status.label(), status_color(r.status, l), l) }
+                if !r.gone_at.is_empty() { say(mut v, "when", admin.generalized_text(r.gone_at), l.muted, 12.0) }
+                else if r.status != .Enabled { badge(mut v, "b", r.status.label(), status_color(r.status, l), l) }
             }
         }
     }
@@ -278,7 +279,7 @@ pub fn center(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let pane: f32 = if c.has_sheet || c.has_open { PANE + 1.0 } else { 0.0 }
     let tree: f32 = if tree_fits(c, vp.w) { SIDE + 1.0 } else { 0.0 }
     let width = std.num.max(vp.w - tree - pane, 320.0)
-    let cols = columns(width, c.place == .Bin, c.place != .Bin && has_states(c.shown()))
+    let cols = columns(width, c.place == .Bin, c.place == .Bin || has_states(c.shown()))
     v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         heading(mut v, c, l, width)
         filters(mut v, c, l, width)

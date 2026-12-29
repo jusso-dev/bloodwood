@@ -96,6 +96,14 @@ priv fn admin_desk(mut core: dc.Core) -> Desk needs { dc.Store, dc.Files, std.sy
     open_desk(mut core, "administrator@corp.example.test", PW)
 }
 
+/// Let one message go to the server and its answer come back.
+priv fn step_once(mut d: Desk, mut core: dc.Core) needs { dc.Store, dc.Files, std.sys.Random } {
+    let sent = std.mem.take(mut d.console.link.out)
+    let out: Vec<u8> = []
+    let _ = d.session.feed(mut core, sent, mut out)
+    d.console.receive(out)
+}
+
 /// The row of the folder on screen whose name is `name`.
 priv fn row_at(d: Desk, name: str) -> u64 {
     let l = d.console.shown()
@@ -130,6 +138,8 @@ priv fn new_person(mut d: Desk, mut core: dc.Core, first: str, last: str, passwo
     does(mut d, mut core, .Toggle(.MustChange))
     does(mut d, mut core, .Submit)
 }
+
+priv fn one_change(dn: str) -> Step { Step { what: "change something", op: .Modify { dn: dn.clone(), mods: [dir.Mod { kind: .Replace, attr: "description", values: [dir.text_bytes("x")] }] } } }
 
 priv fn new_ou(mut d: Desk, mut core: dc.Core, name: str) needs { dc.Store, dc.Files, std.sys.Random } {
     does(mut d, mut core, .NewOu)
@@ -468,6 +478,132 @@ test "the recycle bin brings a user back into its groups" {
     }
 }
 
+test "a folder that was deleted by mistake comes back with what was in it" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        let on: ldap.Op = .Modify { dn: "", mods: [dir.Mod { kind: .Replace, attr: "enableOptionalFeature", values: [dir.text_bytes("CN=Partitions,CN=Configuration,$DOMAIN:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")] }] }
+        d.console.start("on", [Step { what: "turn on the recycle bin", op: on }], .Reload, "")
+        pump(mut d, mut core)
+        new_ou(mut d, mut core, "Sales, North")
+        does(mut d, mut core, .OpenFolder("OU=Sales\\, North,$DOMAIN"))
+        new_ou(mut d, mut core, "Field")
+        new_person(mut d, mut core, "Jordan", "Blake", OTHER_PW)
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        does(mut d, mut core, .OpenFolder("OU=Field,OU=Sales\\, North,$DOMAIN"))
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+        // Jordan left a while ago, and reported to Ann, whose own end changes Jordan's entry once more.
+        does(mut d, mut core, .OpenDn("CN=Jordan Blake,OU=Sales\\, North,$DOMAIN"))
+        d.console.start("set", [Step { what: "set the manager", op: .Modify { dn: "CN=Jordan Blake,OU=Sales\\, North,$DOMAIN", mods: [dir.put("manager", "CN=Ann Lee,OU=Sales\\, North,$DOMAIN")] } }], .Reload, "")
+        pump(mut d, mut core)
+        expect_quiet(d)
+        does(mut d, mut core, .Delete)
+        does(mut d, mut core, .Yes)
+        core.dit.now += 3600
+        // Then the whole folder goes.
+        does(mut d, mut core, .OpenFolder(DOMAIN))
+        let folder = row_at(d, "Sales, North")
+        does(mut d, mut core, .Mark(folder))
+        does(mut d, mut core, .Delete)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        does(mut d, mut core, .ShowBin)
+        // The newest first, and where each was in words that people know.
+        let shown_rows = d.console.shown()
+        assert shown_rows.len() == 5 && (shown_rows.row(4) ?? Row { dn: "", name: "", kind: .Other }).name == "Jordan Blake"
+        for r in shown_rows.rows { assert !r.detail.contains("DEL") && !r.detail.contains("Deleted Objects") && !r.gone_at.is_empty() }
+        let bob = row_at(d, "Bob Tan")
+        assert (shown_rows.row(bob) ?? Row { dn: "", name: "", kind: .Other }).detail.ends_with("Sales, North / Field")
+        // One person needs the folders above, and nothing else comes with them.
+        does(mut d, mut core, .Mark(bob))
+        does(mut d, mut core, .Restore)
+        assert d.console.confirm.title == "Restore 3 objects?" && d.console.confirm.lines.any({ l => l.contains("Field was deleted too") })
+        does(mut d, mut core, .No)
+        does(mut d, mut core, .Unmark)
+        // The folder brings what went with it, and not who had left before.
+        let top = row_at(d, "Sales, North")
+        does(mut d, mut core, .Mark(top))
+        does(mut d, mut core, .Restore)
+        assert d.console.confirm.title == "Restore 4 objects?" && d.console.confirm.lines.any({ l => l.contains("deleted together with it: 3 objects") })
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert d.console.shown().len() == 1 && names(d).contains("Jordan Blake")
+        does(mut d, mut core, .OpenDn("CN=Bob Tan,OU=Field,OU=Sales\\, North,$DOMAIN"))
+        assert d.console.open.loaded && d.console.open.entry.text("sAMAccountName") == "bob.tan"
+        does(mut d, mut core, .CloseObject)
+        does(mut d, mut core, .OpenFolder("OU=Sales\\, North,$DOMAIN"))
+        assert names(d).contains("Ann Lee") && names(d).contains("Field")
+    }
+}
+
+test "a taken name keeps back only what needs it, and the bin is read to its end first" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        // A name that looks like the mark of something deleted.
+        new_ou(mut d, mut core, "MODEL: 2026")
+        does(mut d, mut core, .OpenFolder("OU=MODEL: 2026,$DOMAIN"))
+        new_ou(mut d, mut core, "Field")
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        does(mut d, mut core, .OpenFolder("OU=Field,OU=MODEL: 2026,$DOMAIN"))
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+        does(mut d, mut core, .OpenFolder(DOMAIN))
+        let folder = row_at(d, "MODEL: 2026")
+        does(mut d, mut core, .Mark(folder))
+        does(mut d, mut core, .Delete)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        does(mut d, mut core, .ShowBin)
+        for r in d.console.shown().rows { assert !r.detail.is_empty() }
+        d.console.bin.loading = true
+        d.console.apply(.Restore)
+        assert !d.console.has_confirm
+        d.console.bin.loading = false
+        // The folder inside cannot come back, because its name is taken as soon as the outer one is there.
+        let top = row_at(d, "MODEL: 2026")
+        does(mut d, mut core, .Mark(top))
+        does(mut d, mut core, .Restore)
+        assert d.console.confirm.steps.len() == 4
+        for i in 0u64..4 { if d.console.confirm.steps[i].what.contains("Field") { d.console.confirm.steps[i].op = .Modify { dn: "CN=nobody,$DOMAIN", mods: [dir.put("description", "x")] } } }
+        does(mut d, mut core, .Yes)
+        if d.console.notice is .Some(n) { assert n.bad && n.text.starts_with("2 of 4 done.") && n.text.contains("Field") && n.text.contains("1 more was left out") } else { assert false }
+        assert names(d).contains("Bob Tan") && names(d).contains("Field") && !names(d).contains("Ann Lee")
+    }
+}
+
+test "a new name replaces whole words, and leaves alone what it does not know" {
+    assert renamed("Freya Jensen", ("Freya", "Jensen"), ("Freya", "Lindqvist")) == "Freya Lindqvist"
+    assert renamed("Lee, Ann (Sales)", ("Ann", "Lee"), ("Ann", "Berg")) == "Berg, Ann (Sales)"
+    assert renamed("Lin, Li", ("Li", "Lin"), ("Mei", "Lin")) == "Lin, Mei"
+    assert renamed("Lee, Ann", ("Ann", "Lee"), ("Bob", "Annan")) == "Annan, Bob"
+    assert renamed("Li Li", ("Li", "Li"), ("Li", "Wang")) == "Li Wang" && renamed("Li, Li", ("Li", "Li"), ("Li", "Wang")) == "Wang, Li"
+    assert renamed("Ann Hann", ("Ann", "Hann"), ("Eva", "Hann")) == "Eva Hann"
+    assert renamed("Zoë D'Àlton", ("Zoë", "D'Àlton"), ("Zoë", "Berg")) == "Zoë Berg"
+    // Nothing is known of the old names, or they are not in it.
+    assert renamed("Freya Jensen", ("", ""), ("Freya", "Jensen")) == "Freya Jensen"
+    assert renamed("The  Boss", ("Ann", "Lee"), ("Ann", "Berg")) == "The  Boss"
+}
+
+test "a connection that goes during a long job tells what was done and what was refused" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        let step = one_change("CN=Ann Lee,CN=Users,$DOMAIN")
+        d.console.start("done", [step.clone(), one_change("CN=nobody,$DOMAIN"), step.clone(), step.clone()], .Reload, "")
+        // The first two are answered, and then the line goes.
+        while d.console.job.at < 2 { step_once(mut d, mut core) }
+        d.console.disconnected("The connection was closed.")
+        if d.console.notice is .Some(n) { assert n.text.contains("1 of 4 were done") && n.text.contains("no longer exists") } else { assert false }
+        // Without a job there is nothing to say, and nothing old is left on show.
+        let e = admin_desk(mut core)
+        e.console.notice = .Some(Notice { text: "Created something", bad: true })
+        e.console.disconnected("The connection was closed.")
+        assert e.console.notice.is_none()
+    }
+}
+
 test "an account with few rights sees what it may not do" {
     provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
         let core = lab()?
@@ -777,6 +913,119 @@ test "every field of the user, group, computer and unit forms is saved and read 
     }
 }
 
+test "names with marks and stray spaces make good accounts" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        for p in [(" Zoë ", " D'Àlton-Smith\t", "zoe.dalton-smith", "Zoë D'Àlton-Smith"), ("Łukasz", "Großmann", "lukasz.grossmann", "Łukasz Großmann"), ("Nguyễn", "Đặng", "nguyen.dang", "Nguyễn Đặng"), ("Thị Mỹ", "Lý", "thimy.ly", "Thị Mỹ Lý"),
+            ("Jose\u{301}", "Van  Der\u{a0}Berg", "jose.vanderberg", "Jose\u{301} Van Der Berg"), ("Alexandrina-Marie", "St. Clair", "alexandrina-marie.st", "Alexandrina-Marie St. Clair"), ("Maximiliana-Sophia", "Xu", "maximiliana-sophia.x", "Maximiliana-Sophia Xu")] {
+            new_person(mut d, mut core, p.0, p.1, OTHER_PW)
+            expect_quiet(d)
+            let e = d.console.open.entry
+            assert e.text("sAMAccountName") == p.2 && e.text("userPrincipalName") == "${p.2}@corp.example.test"
+            assert e.name() == p.3 && e.text("displayName") == p.3 && !e.text("sn").contains("  ")
+        }
+        // A cut that would leave a full stop at the end, which the server refuses.
+        does(mut d, mut core, .NewUser)
+        does(mut d, mut core, .Type { which: .First, text: "Bartholomew-Edmunds" })
+        does(mut d, mut core, .Type { which: .Last, text: "Ng" })
+        assert d.console.sheet.account == "bartholomew-edmunds"
+        // There is no plain way to write this one, so somebody has to choose.
+        does(mut d, mut core, .Type { which: .First, text: "李" })
+        does(mut d, mut core, .Type { which: .Last, text: "娜" })
+        does(mut d, mut core, .Submit)
+        assert d.console.sheet.problem == "Type the account name."
+    }
+}
+
+test "somebody with a new name gets it everywhere, in one go" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Bob", "Tan", OTHER_PW)
+        new_person(mut d, mut core, "Freya", "Jensen", OTHER_PW)
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .Last, text: "Lindqvist " })
+        assert d.console.sheet.name == "Freya Lindqvist" && d.console.sheet.account == "freya.jensen" && d.console.typed_form()
+        does(mut d, mut core, .Type { which: .Account, text: "bob.tan" })
+        assert d.console.sheet.upn == "bob.tan@corp.example.test"
+        // Somebody has that name, so nothing at all is changed, and the form can be sent again.
+        does(mut d, mut core, .Submit)
+        assert d.console.has_sheet && !d.console.sheet.problem.is_empty()
+        assert d.console.shown().rows.any({ r => r.name == "Freya Jensen" && r.account == "freya.jensen" })
+        does(mut d, mut core, .Type { which: .Account, text: "freya.lindqvist" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        let e = d.console.open.entry.clone()
+        assert e.name() == "Freya Lindqvist" && e.text("sn") == "Lindqvist" && e.text("givenName") == "Freya" && e.text("displayName") == "Freya Lindqvist"
+        assert e.text("sAMAccountName") == "freya.lindqvist" && e.text("userPrincipalName") == "freya.lindqvist@corp.example.test"
+        // The full name is taken: the form stays, and another one can be tried.
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .Name, text: "Bob Tan" })
+        does(mut d, mut core, .Type { which: .First, text: "Freyja" })
+        does(mut d, mut core, .Submit)
+        assert d.console.has_sheet && d.console.sheet.problem.contains("already there") && d.console.sheet.name == "Bob Tan"
+        does(mut d, mut core, .Type { which: .Name, text: "Freyja Lindqvist" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert !d.console.has_sheet && d.console.open.entry.name() == "Freyja Lindqvist" && d.console.open.entry.text("givenName") == "Freyja"
+        // A sign-in name that was typed is not changed along with the account name.
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .Upn, text: "f@corp.example.test" })
+        does(mut d, mut core, .Type { which: .Account, text: "other" })
+        assert d.console.sheet.upn == "f@corp.example.test"
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .OpenDn("CN=Freyja Lindqvist,CN=Users,$DOMAIN"))
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .First, text: "Freya" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        // A name that is put together in another way keeps its form.
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .Name, text: "Lindqvist, Freya (Sales)" })
+        does(mut d, mut core, .Submit)
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Type { which: .Last, text: "Berg" })
+        assert d.console.sheet.name == "Berg, Freya (Sales)"
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .Cancel)
+        // Only the sign-in name, and nothing else.
+        does(mut d, mut core, .Rename)
+        does(mut d, mut core, .Submit)
+        assert d.console.sheet.problem == "That is its name now."
+        does(mut d, mut core, .Type { which: .Upn, text: "freya@corp.example.test" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert d.console.open.entry.text("userPrincipalName") == "freya@corp.example.test" && d.console.open.entry.name() == "Lindqvist, Freya (Sales)"
+    }
+}
+
+test "choosing everything in a password box does not choose the rows behind it" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        does(mut d, mut core, .NewUser)
+        does(mut d, mut core, .MarkAll)
+        assert d.console.shown().marked.len() == 0
+        does(mut d, mut core, .SecretType { which: .New, text: "wrong" })
+        does(mut d, mut core, .SecretPick(.New))
+        does(mut d, mut core, .SecretType { which: .New, text: "right" })
+        assert d.console.secret_len(.New) == 5 && d.console.picked.is_none()
+        does(mut d, mut core, .SecretPick(.New))
+        does(mut d, mut core, .SecretErase(.New))
+        assert d.console.secret_len(.New) == 0
+        does(mut d, mut core, .SecretPick(.New))
+        assert d.console.picked.is_none()
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .MarkAll)
+        assert d.console.shown().marked.len() > 0
+    }
+}
+
 test "a rename that fails leaves the owner of that name alone" {
     provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
         let core = lab()?
@@ -1051,6 +1300,29 @@ test "password resets in one unit are handed to a group, and to nothing else" {
                 does(mut tom, mut core, .Cancel)
             }
         }
+        // Somebody is locked out. A reset still works, though unlocking was not handed over, and the form says so.
+        let ann = core.dit.resolve("CN=Ann Lee,OU=People,$DOMAIN")?
+        for _i in 0u64..20 { core.note_sign_in(ann, false) }
+        // Not even opened: chosen in the list.
+        does(mut tom, mut core, .CloseObject)
+        does(mut tom, mut core, .OpenFolder("OU=People,$DOMAIN"))
+        does(mut tom, mut core, .Refresh)
+        let at_ann = row_at(tom, "Ann Lee")
+        does(mut tom, mut core, .Mark(at_ann))
+        assert !tom.console.has_open
+        does(mut tom, mut core, .ResetPassword)
+        assert !tom.console.sheet.may_unlock && !tom.console.sheet.unlock && tom.console.sheet.may_must && tom.console.sheet.must_change
+        does(mut tom, mut core, .SecretType { which: .New, text: "Paperbark-Ridge-Lamp-6" })
+        does(mut tom, mut core, .SecretType { which: .Again, text: "Paperbark-Ridge-Lamp-6" })
+        does(mut tom, mut core, .Submit)
+        assert !tom.console.has_sheet
+        // An administrator gets the tick, already set.
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .OpenDn("CN=Ann Lee,OU=People,$DOMAIN"))
+        does(mut d, mut core, .Refresh)
+        does(mut d, mut core, .ResetPassword)
+        assert d.console.sheet.may_unlock && d.console.sheet.unlock
+        does(mut d, mut core, .Cancel)
         does(mut tom, mut core, .OpenDn("CN=Ann Lee,OU=People,$DOMAIN"))
         does(mut tom, mut core, .Disable)
         does(mut tom, mut core, .Yes)

@@ -52,7 +52,8 @@ The first command prints a secret, **once**. Copy it now. The directory only kee
 | `--public` | For a program on a person's computer, which cannot keep a secret. It gets none |
 
 `bloodwood app secret wiki` makes a new secret, and the old one stops working. `bloodwood app delete wiki`
-removes the application. To change its addresses, delete it and add it again.
+removes the application. To change its addresses, delete it and add it again. While `openid` is off, `app add` works and
+reminds you to turn it on.
 
 ## Set up the application
 

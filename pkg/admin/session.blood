@@ -104,6 +104,10 @@ pub fn Console.disconnected(mut c: Console, why: str) {
     if c.phase == .SignedOut || c.phase == .Lost { return }
     let working = c.phase != .Ready
     let lost: Option<str> = if c.has_job { c.job.current() } else { .None }
+    let all = c.job.steps.len()
+    let refused = c.job.refused.len()
+    let done = c.job.at - std.num.min(refused, c.job.at)
+    let failures = c.job.failures.clone()
     c.link = Link.new()
     c.proving = .None
     c.drop_job()
@@ -125,9 +129,15 @@ pub fn Console.disconnected(mut c: Console, why: str) {
     c.refused = why.clone()
     if lost is .Some(what) {
         c.lost_while = what.clone()
-        c.complain(lost_while(what))
+        let said = lost_while(what)
+        if all > 1 && done > 0 { said.push(" Before that, $done of $all were done.") }
+        if refused > 0 { said.push(" ${std.text.join(failures, " ")}") }
+        c.complain(said)
         // The question, if one was up, is about a change that must be looked at again.
         c.close_question()
+    } else {
+        // Whatever was said before has nothing to do with this.
+        c.notice = .None
     }
 }
 
@@ -193,7 +203,7 @@ pub fn Console.load_bin(mut c: Console) {
     c.bin.loading = true
     c.link.search(.Deleted { gen: c.bin_gen }, Search {
         base: "CN=Deleted Objects,${c.domain_dn}", scope: ONE, filter: .Equal { attr: "isDeleted", value: dir.text_bytes("TRUE") },
-        attrs: ["objectClass", "name", "sAMAccountName", "lastKnownParent", "msDS-LastKnownRDN", "userAccountControl"], paged: true,
+        attrs: ["objectClass", "name", "sAMAccountName", "lastKnownParent", "msDS-LastKnownRDN", "userAccountControl", "whenChanged", "isDeleted;x-change"], paged: true,
         controls: [ldap.Control { oid: SHOW_DELETED, critical: true }],
     })
 }
@@ -322,6 +332,8 @@ pub fn Console.waiting_on_time(c: Console) -> bool { c.search_due != 0 || c.pick
 pub fn Console.secret_type(mut c: Console, which: Secret, text: str) {
     let clean = typed(text)
     let bytes = dir.text_bytes(clean)
+    if c.picked == .Some(which) { c.secret_clear(which) }
+    c.picked = .None
     match which {
         .SignIn => if c.password.len() + bytes.len() <= 512 { c.password.push_bytes(bytes) }
         .New => if c.fresh.len() + bytes.len() <= 512 { c.fresh.push_bytes(bytes) }
@@ -339,6 +351,7 @@ priv fn drop_char(mut b: Vec<u8>) {
 }
 
 pub fn Console.secret_erase(mut c: Console, which: Secret) {
+    if c.picked == .Some(which) { return c.secret_clear(which) }
     match which {
         .SignIn => drop_char(mut c.password)
         .New => drop_char(mut c.fresh)
@@ -347,6 +360,7 @@ pub fn Console.secret_erase(mut c: Console, which: Secret) {
 }
 
 pub fn Console.secret_clear(mut c: Console, which: Secret) {
+    c.picked = .None
     match which {
         .SignIn => wipe(mut c.password)
         .New => wipe(mut c.fresh)

@@ -32,6 +32,8 @@ there. It gives no Kerberos ticket, so computers, file shares and LDAP programs 
    bloodwood: the account site is at https://dc1.corp.example.test:10443/account
    ```
 
+   The address without `/account` leads there too.
+
 3. Make sure that browsers can open exactly that address:
 
    - **The name has to lead to the server**, through the domain's [DNS](dns.md) or a line in the hosts file.

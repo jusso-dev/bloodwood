@@ -60,5 +60,31 @@ pub fn typed(s: str) -> str {
     out
 }
 
+/// Text without spaces at its ends, and with single ones inside, as names that were pasted need it.
+pub fn tidy(s: str) -> str {
+    let words: Vec<str> = []
+    // A space that does not break lines is one too. Web pages and mail are full of them.
+    for w in s.replace("\u{a0}", " ").split(" ") { if !w.trim().is_empty() { words.push(w.trim().clone()) } }
+    std.text.join(words, " ")
+}
+
+/// Letters with marks, and the plain ones that people type instead.
+priv const PLAIN: [(str, str); 28] = [
+    ("àáâãäåāăą", "a"), ("æ", "ae"), ("çćĉċč", "c"), ("ďđð", "d"), ("èéêëēĕėęě", "e"), ("ĝğġģ", "g"), ("ĥħ", "h"), ("ìíîïĩīĭįıỉị", "i"), ("ĵ", "j"),
+    ("ķ", "k"), ("ĺļľŀł", "l"), ("ñńņňŉ", "n"), ("òóôõöøōŏő", "o"), ("œ", "oe"), ("ŕŗř", "r"), ("śŝşšș", "s"), ("ß", "ss"), ("ţťŧț", "t"),
+    ("þ", "th"), ("ùúûüũūŭůűų", "u"), ("ŵ", "w"), ("ýÿŷỳỵỷỹ", "y"), ("źżž", "z"), ("ầấẫẩậằắẵẳặảạǎ", "a"), ("ǐ", "i"), ("ềếễểệẻẽẹ", "e"), ("ồốỗổộờớỡởợơỏọǒ", "o"), ("ừứữửựưủụǔǖǘǚǜ", "u"),
+]
+
+/// A small letter as it is typed on any keyboard, or nothing for a sign that has none.
+pub fn plain_letter(ch: u32) -> str {
+    if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+        let out: str = ""
+        std.text.push_scalar(mut out, ch)
+        return out
+    }
+    for p in PLAIN { for c in p.0.chars() { if c == ch { return p.1.clone() } } }
+    ""
+}
+
 /// The name to sort and filter by.
 pub fn folded(s: str) -> str { std.text.lower(s) }

@@ -125,8 +125,33 @@ bloodwood user show ann
 ```
 
 Objects stay in the bin for 180 days (`msDS-DeletedObjectLifetime`, or `tombstoneLifetime` without it,
-on `CN=Directory Service,CN=Windows NT,CN=Services` in the configuration). A folder has to be restored before
-what was in it.
+on `CN=Directory Service,CN=Windows NT,CN=Services` in the configuration).
+
+### A folder that was deleted by mistake
+
+The console and other programs can delete a folder with everything in it (`bloodwood ou delete` refuses unless it is
+empty). Bring it all back in one go:
+
+<!-- not run here: tests/lifecycle does these steps -->
+```sh skip
+bloodwood trash list
+bloodwood trash restore GUID-OF-THE-FOLDER --with-contents
+```
+
+- `--with-contents` restores what the same request deleted. What was deleted from the folder earlier stays in the bin.
+  The server has to be of 30 December 2026 or later to know that.
+- Without it, only the folder comes back.
+- Something in a folder that is still deleted cannot come back alone. The command says which folder to restore first.
+- When one thing cannot come back, because its name is taken by now for example, the rest still does. Only what was
+  in it is left out. The command lists what is missing with its GUID, for when the reason is gone.
+
+![The recycle bin with the time and place of each deletion, and the question before a folder comes back with what was in it](../assets/console/restore-folder.png)
+
+**In the console:** open **Recycle bin** at the foot of the tree. The newest deletions are at the top, with the time and
+the place that each was in. Tick the folder and press **Restore**. What was deleted together with it comes back too,
+unless you tick single things in it yourself. If you tick only a person, the folders that are missing on the way
+to them come back as well, and nothing else. The question says all this before anything happens. What could not be
+restored stays in the bin, and the message says why.
 
 ## When it goes wrong
 

@@ -322,6 +322,57 @@ priv fn helpdesk(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std
     expect(mut d, "with his groups", d.c.has_open && d.c.open.entry.texts("memberOf").contains("CN=Finance,OU=Groups,$DOMAIN"))
 }
 
+/// A name change, a new starter with a name that not every keyboard has, and a folder that goes by mistake.
+priv fn names_and_folders(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    find(mut d, "freya", "Freya Jensen")
+    click(mut d, action("second", "rename"))
+    click(mut d, form().child("names").child("last").child("f").child("box").child("in"))
+    retype(mut d, "Lindqvist ")
+    click(mut d, form().child("account").child("box").child("in"))
+    retype(mut d, "freya.lindqvist")
+    press(mut d, .Enter)
+    let e = d.c.open.entry.clone()
+    expect(mut d, "somebody with a new name has it everywhere", open_is(d, "Freya Lindqvist") && e.text("sn") == "Lindqvist" && e.text("displayName") == "Freya Lindqvist" && e.text("userPrincipalName") == "freya.lindqvist@corp.example.test")
+    expect(mut d, "and signs in with it", signs_in(d, "freya.lindqvist@corp.example.test", PASSWORD) && !signs_in(d, "freya.jensen@corp.example.test", PASSWORD))
+
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    folder(mut d, "Sales")
+    command(mut d, 'n')
+    type_text(mut d, " Zoë ")
+    press(mut d, .Tab)
+    type_text(mut d, "D'Àlton-Smith")
+    click(mut d, form().child("password").child("box").child("box"))
+    type_text(mut d, "a slip of the finger")
+    command(mut d, 'a')
+    expect(mut d, "choosing the text of a password box leaves the list alone", d.c.shown().marked.len() == 0)
+    type_text(mut d, PASSWORD)
+    press(mut d, .Tab)
+    type_text(mut d, PASSWORD)
+    press(mut d, .Enter)
+    expect(mut d, "a name with accents makes a plain account name", open_is(d, "Zoë D'Àlton-Smith") && d.c.open.entry.text("sAMAccountName") == "zoe.dalton-smith")
+
+    // The whole folder goes.
+    press(mut d, .Escape)
+    press(mut d, .Escape)
+    folder(mut d, "People")
+    let sales = line_of(d, "Sales")
+    click(mut d, list_row(sales).child("pick"))
+    send(mut d, .Key { key: .Backspace, mods: ui.Mods { cmd: true } })
+    click(mut d, answer("yes"))
+    expect(mut d, "a folder is deleted with everybody in it", !lists(d, "Sales") && !signs_in(d, "freya.lindqvist@corp.example.test", PASSWORD))
+    click(mut d, body().child("side").child("below").child("bin"))
+    let said = true
+    for r in d.c.shown().rows { if r.detail.contains("DEL") || r.gone_at.is_empty() { said = false } }
+    expect(mut d, "the bin says in plain words where and when", said && lists(d, "Freya Lindqvist"))
+    let gone = line_of(d, "Sales")
+    click(mut d, list_row(gone).child("pick"))
+    click(mut d, body().child("center").child("head").child("restore"))
+    click(mut d, answer("yes"))
+    expect(mut d, "the folder comes back with them", !lists(d, "Sales") && !lists(d, "Freya Lindqvist") && signs_in(d, "freya.lindqvist@corp.example.test", PASSWORD))
+    expect(mut d, "and without who had left before", lists(d, "Jordan Blake"))
+}
+
 priv fn cut_lines(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     let lost_form = ui.key("app").child("lost").child("card").child("form")
     find(mut d, "priya", "Priya Nair")
@@ -586,6 +637,7 @@ pub fn main() -> u8 {
         } else {
             impostors(mut d, args[2].clone())
             helpdesk(mut d)
+            names_and_folders(mut d)
             cut_lines(mut d)
             hostile(mut d)
             permissions(mut d)

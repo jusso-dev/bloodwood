@@ -42,9 +42,11 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .Type { which, text } => c.type_in(which, text)
         .SecretType { which, text } => c.secret_type(which, text)
         .SecretErase(which) => c.secret_erase(which)
+        .SecretPick(which) => if c.secret_len(which) > 0 { c.picked = .Some(which) }
         .SecretClear(which) => c.secret_clear(which)
         .Paste(which) => c.wants.paste = .Some(which)
         .SecretFocus { which, on } => {
+            c.picked = .None
             if on { c.typing = .Some(which) }
             else if c.typing == .Some(which) { c.typing = .None }
         }
@@ -108,7 +110,8 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
             let at = c.shown().cursor
             c.marking(at, false)
         }
-        .MarkAll => c.mark_all()
+        // With a form open the keys are meant for the form, not for the list behind it.
+        .MarkAll => if !c.has_sheet { c.mark_all() }
         .Unmark => c.unmark()
         .CloseObject => c.close_object()
         .Turn(page) => c.turn(page)
@@ -175,7 +178,7 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
 priv fn works_signed_out(m: Msg) -> bool {
     match m {
         .Toggle(which) => which == .ByTicket
-        .Type { .. } | .SecretType { .. } | .SecretErase(_) | .SecretClear(_) | .Paste(_) => true
+        .Type { .. } | .SecretType { .. } | .SecretErase(_) | .SecretPick(_) | .SecretClear(_) | .Paste(_) => true
         .SignIn | .SignOut | .ToggleDark | .Dismiss | .CloseWindow | .Help | .Escape | .Nothing | .SecretFocus { .. } => true
         _ => false
     }
@@ -260,17 +263,60 @@ priv fn suggested(first: str, last: str) -> str {
     let out: str = ""
     for part in [first.clone(), last.clone()] {
         let clean: str = ""
-        for ch in std.text.lower(part).chars() {
-            if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
-                std.text.push_scalar(mut clean, ch)
-            }
-        }
+        for ch in std.text.lower(part).chars() { clean.push(plain_letter(ch)) }
         if clean.is_empty() { continue }
         if !out.is_empty() { out.push(".") }
         out.push(clean)
     }
     // Account names for old clients are at most 20 characters.
-    if out.len() > 20 { out[0..20].clone() } else { out }
+    if out.len() > 20 { out = out[0..20].clone() }
+    // The server takes no name that ends with a full stop.
+    while out.ends_with(".") || out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+priv fn in_a_word(b: u8) -> bool { b >= 0x80 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == 39 }
+
+/// Where a word or several stand in a name as a whole, not as a part of a longer word.
+priv fn places_of(full: str, part: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if part.is_empty() { return out }
+    let at: u64 = 0
+    while at + part.len() <= full.len() {
+        let i = full[at..].find(part) catch { _ => break }
+        let from = at + i
+        let to = from + part.len()
+        if (from == 0 || !in_a_word(full.byte(from - 1))) && (to == full.len() || !in_a_word(full.byte(to))) { out.push(from) }
+        at = to
+    }
+    out
+}
+
+/// A person's full name after a change of first or last name: the part that changed is replaced, however the
+/// name is put together, as in "Lee, Ann (Sales)". A name in which the old ones cannot be found stays as it is.
+fn renamed(full: str, old: (str, str), new: (str, str)) -> str {
+    let firsts = places_of(full, old.0)
+    let lasts = places_of(full, old.1)
+    // With both alike, the last name comes last, unless a comma says otherwise.
+    let turned = full.contains(",")
+    let last_at: Option<u64> = if lasts.is_empty() { .None } else if turned { .Some(lasts[0]) } else { .Some(lasts[lasts.len() - 1]) }
+    let first_at: Option<u64> = .None
+    for f in firsts {
+        if last_at is .Some(l) { if f < l + old.1.len() && l < f + old.0.len() { continue } }
+        if first_at.is_none() { first_at = .Some(f) }
+    }
+    let cuts: Vec<(u64, u64, str)> = []
+    if first_at is .Some(f) { cuts.push((f, f + old.0.len(), new.0.clone())) }
+    if last_at is .Some(l) { cuts.push((l, l + old.1.len(), new.1.clone())) }
+    cuts.sort_by { a, b => a.0.cmp(b.0) }
+    let out: str = ""
+    let at: u64 = 0
+    for x in cuts {
+        out.push("${full[at..x.0]}${x.2}")
+        at = x.1
+    }
+    out.push(full[at..])
+    if out == full { full.clone() } else { tidy(out) }
 }
 
 priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
@@ -290,9 +336,18 @@ priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
             .Account => {
                 c.sheet.account = typed(text)
                 c.sheet.account_typed = true
-                if c.sheet.kind == .NewUser { c.sheet.upn = "${c.sheet.account}@$suffix" }
+                if c.sheet.kind == .NewUser && !c.sheet.upn_typed { c.sheet.upn = "${c.sheet.account}@$suffix" }
+                // The sign-in name goes along when it was made from the account name.
+                if c.sheet.kind == .Rename && !c.sheet.upn_typed && c.sheet.targets.len() > 0 {
+                    let t = c.sheet.targets[0]
+                    let was = "${t.account}@"
+                    if !t.account.is_empty() && folded(t.upn).starts_with(folded(was)) { c.sheet.upn = "${c.sheet.account}@${t.upn[was.len()..]}" }
+                }
             }
-            .Upn => c.sheet.upn = typed(text)
+            .Upn => {
+                c.sheet.upn = typed(text)
+                c.sheet.upn_typed = true
+            }
             .Description => c.sheet.description = typed(text)
             .Picker => {
                 c.sheet.query = typed(text)
@@ -302,13 +357,18 @@ priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
         }
         if c.sheet.kind == .NewUser && (which == .First || which == .Last) {
             if !c.sheet.name_typed {
-                let full = "${c.sheet.first} ${c.sheet.last}"
-                c.sheet.name = full.trim().clone()
+                c.sheet.name = tidy("${c.sheet.first} ${c.sheet.last}")
             }
             if !c.sheet.account_typed {
                 c.sheet.account = suggested(c.sheet.first, c.sheet.last)
-                c.sheet.upn = if c.sheet.account.is_empty() { "" } else { "${c.sheet.account}@$suffix" }
+                if !c.sheet.upn_typed { c.sheet.upn = if c.sheet.account.is_empty() { "" } else { "${c.sheet.account}@$suffix" } }
             }
+        }
+    }
+    if c.has_sheet {
+        if c.sheet.kind == .Rename && (which == .First || which == .Last) && !c.sheet.name_typed && c.sheet.targets.len() > 0 {
+            let t = c.sheet.targets[0].clone()
+            c.sheet.name = renamed(typed(rdn_value(t.dn)), (t.first.clone(), t.last.clone()), (tidy(c.sheet.first), tidy(c.sheet.last)))
         }
     }
     if again { c.pick_soon() }

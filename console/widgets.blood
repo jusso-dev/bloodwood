@@ -126,7 +126,10 @@ pub fn secret(mut v: ui.View<admin.Msg>, key: str, label: str, which: admin.Secr
         v.row("box", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 3.0, pad: ui.Insets.xy(11.0, 0.0), style: boxed }) { mut v =>
             let dots: str = ""
             for _i in 0..n { dots.push("•") }
-            if !dots.is_empty() { say(mut v, "dots", dots, l.text, 15.0) }
+            if !dots.is_empty() {
+                let chosen = v.style(ui.Style { bg: .Some(if c.picked == .Some(which) { l.picked } else { l.clear }), radius: 3.0 })
+                v.row("chosen", ui.Box { w: .Hug, h: .Hug, style: chosen }) { mut v => say(mut v, "dots", dots, l.text, 15.0) }
+            }
             if has {
                 let caret = v.style(ui.Style { bg: .Some(l.accent) })
                 v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 16.0 }, style: caret })
@@ -140,10 +143,10 @@ pub fn secret(mut v: ui.View<admin.Msg>, key: str, label: str, which: admin.Secr
                 .Down { .. } => ui.Reply<admin.Msg>.Take
                 .Text { text } => .Send(.SecretType { which, text: text.clone() })
                 .Key { key, .. } => match key {
-                    .Backspace => .Send(.SecretErase(which))
+                    .Backspace => .Send(if e.mods.cmd { .SecretClear(which) } else { .SecretErase(which) })
                     .Space => .Send(.SecretType { which, text: " " })
                     .Enter => .Send(enter.clone())
-                    .Char { ch } => if e.mods.cmd && ch == 'v' { .Send(.Paste(which)) } else { .Pass }
+                    .Char { ch } => if e.mods.cmd && ch == 'v' { .Send(.Paste(which)) } else if e.mods.cmd && ch == 'a' { .Send(.SecretPick(which)) } else { .Pass }
                     _ => .Pass
                 }
                 .Focus => .Send(.SecretFocus { which, on: true })
