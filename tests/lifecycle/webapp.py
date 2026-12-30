@@ -26,7 +26,7 @@ class WebApp:
     """Listens on this computer, with a certificate from an authority of its own."""
 
     def __init__(self, lab, port, name="wiki"):
-        self.lab, self.port, self.name, self.heard, self.answer, self.server = lab, port, name, [], 200, None
+        self.lab, self.port, self.name, self.heard, self.told, self.answer, self.server = lab, port, name, [], [], 200, None
         self.dir = pathlib.Path(lab.dir) / f"app-{name}"
         self.dir.mkdir()
         key, cert = self.dir / "key.pem", self.dir / "cert.pem"
@@ -49,7 +49,9 @@ class WebApp:
             def do_POST(self):
                 form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
                 if app.answer == 200:
-                    app.heard.append(part(form["logout_token"][0], 1)["sid"])
+                    said = part(form["logout_token"][0], 1)
+                    app.told.append((said["sid"], said["iss"]))
+                    app.heard.append(said["sid"])
                 self.send_response(app.answer)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -73,25 +75,32 @@ class WebApp:
 class Browser:
     """What a browser and the page in it do, without the page."""
 
-    def __init__(self, server):
-        self.host = f"{server.name}.corp.example.test"
-        self.server, self.cookie = server, ""
+    def __init__(self, server, shared=""):
+        """`shared` is the address that the applications share. `server` is where its name leads, which can change."""
+        self.shared, self.server, self.cookie, self.problem, self.issuer = shared, server, "", "", ""
+
+    @property
+    def place(self):
+        """The host and port of the address that this browser is at."""
+        return self.shared.removeprefix("https://") or f"{self.server.name}.corp.example.test:{self.server.port(10443)}"
 
     def send(self, method, path, body, headers):
         c = ssl.create_default_context(cafile=str(self.server.home / "tls/ca.pem"))
         port = self.server.port(10443)
         h = http.client.HTTPSConnection("127.0.0.1", port, timeout=20)
-        h.sock = c.wrap_socket(__import__("socket").create_connection(("127.0.0.1", port), 20), server_hostname=self.host)
-        h.request(method, path, body, {"Host": f"{self.host}:{port}", **headers})
+        h.sock = c.wrap_socket(__import__("socket").create_connection(("127.0.0.1", port), 20), server_hostname=self.place.split(":")[0])
+        h.request(method, path, body, {"Host": self.place, **headers})
         r = h.getresponse()
         text = r.read().decode()
         if (new := r.getheader("Set-Cookie")) is not None:
             self.cookie = new.split(";")[0].split("=", 1)[1]
         h.close()
-        return r.status, json.loads(text or "{}")
+        said = json.loads(text or "{}")
+        self.problem = said.get("problem", "")
+        return r.status, said
 
     def ask(self, what, **body):
-        return self.send("POST", f"/account/{what}", json.dumps(body), {"Origin": f"https://{self.host}:{self.server.port(10443)}", "Content-Type": "application/json", "Cookie": f"__Host-bloodwood={self.cookie}"})
+        return self.send("POST", f"/account/{what}", json.dumps(body), {"Origin": f"https://{self.place}", "Content-Type": "application/json", "Cookie": f"__Host-bloodwood={self.cookie}"})
 
     def sign_in(self, name, password):
         return self.ask("password", name=name, password=password)[0] == 200
@@ -108,7 +117,10 @@ class Browser:
         code = urllib.parse.parse_qs(urllib.parse.urlparse(r["go"]).query)["code"][0]
         basic = base64.b64encode(f"{app.name}:{app.secret}".encode()).decode()
         status, t = self.send("POST", "/openid/token", urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": back, "code_verifier": proof}), {"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Basic {basic}"})
-        return part(t["id_token"], 1).get("sid", "") if status == 200 else None
+        if status != 200:
+            return None
+        self.issuer = part(t["id_token"], 1)["iss"]
+        return part(t["id_token"], 1).get("sid", "")
 
     def sign_out(self):
         return self.ask("bye", query="", sure=True)[0] == 200

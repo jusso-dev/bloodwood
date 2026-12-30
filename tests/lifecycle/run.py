@@ -952,12 +952,140 @@ def sessions(lab, a, wiki):
     lab.check("the version of 30 December 2026 starts with a home that this one has used", a.start() and "wiki" in a.do("app", "list"), a.said())
 
 
-PARTS = {f.__name__: f for f in (one, two, back, snapshot, long, machine, lost, killed, full, away, three, holder, older, policies, applications)}
+def outage(lab):
+    """Two applications that share an address, and the server that looks after it is lost."""
+    a, b = Server(lab, "dc1", lab.offset), Server(lab, "dc2", lab.offset + 500)
+    a.init()
+    a.settle(passkeys="true", openid="true")
+    lab.must("the first server starts", a.start(), a.said())
+    lab.must("a second one joins", *b.join(a))
+    b.settle(passkeys="true", openid="true")
+    lab.must("and starts", b.start(), b.said())
+    for who in ("ann", "bea", "cleo", "dora", "eve"):
+        a.do("user", "add", who, given=ANN)
+    # New certificates, one server at a time, as the guide says.
+    in_step = lambda s: soon(lambda: "in step" in s.do("repl") and "refused" not in s.do("repl"), 40)
+    for s, other in ((b, a), (a, b)):
+        (s.home / "tls/applications.pem").write_text("kept\n")
+        s.stop()
+        said = s.do("new-certificate", "sso.corp.example.test")
+        lab.check(f"{s.name} gets a new certificate with another name, and keeps what else is there", "sso.corp.example.test" in said and "id.corp.example.test" in said and (s.home / "tls/applications.pem").exists(), said)
+        lab.must("and starts with it", s.start(), s.said())
+        other.do("user", "set", "ann", f"description=after {s.name}")
+        lab.check("both go on exchanging changes", soon(lambda: f"after {s.name}" in s.do("search", "(sAMAccountName=ann)", "description")) and in_step(s) and in_step(other), s.do("repl") + other.do("repl"))
+    shared = f"https://id.corp.example.test:{a.port(10443)}"
+    lab.check("without a shared address each application depends on its server, and the program says so", "Each one depends on the server" in a.do("app", "address"))
+    said = a.do("app", "address", shared)
+    lab.check("an address is set, and this server looks after it", "is looked after by this server" in said and "can look after it" in said, said)
+    lab.check("the other one knows, and says that it could", soon(lambda: "looked after by dc1.corp.example.test" in b.do("app", "address") and "CANNOT" not in b.do("app", "address")), b.do("app", "address"))
+    lab.check("it is a role like the others", soon(lambda: "web sign-in" in b.do("roles") and "web" in b.do("server", "list").splitlines()[0]), b.do("roles") + b.do("server", "list"))
+    wiki, rota = WebApp(lab, lab.offset + 9443), WebApp(lab, lab.offset + 9444, "rota")
+    trusted = b""
+    for app in (wiki, rota):
+        app.add_to(a)
+        app.open()
+        trusted += app.cert.read_bytes()
+    for s in (a, b):
+        (s.home / "tls/applications.pem").write_bytes(trusted)
+    try:
+        loses(lab, a, b, wiki, rota, shared)
+    finally:
+        wiki.close()
+        rota.close()
+
+
+def loses(lab, a, b, wiki, rota, shared):
+    leads = [a]
+
+    def comes(who, *apps, at=None):
+        p = Browser(at or leads[0], shared)
+        lab.must(f"{who} signs in", p.sign_in(who, ANN), p.problem + leads[0].said())
+        sids = [p.visit(x) for x in apps]
+        lab.must("and goes on to " + " and ".join(x.name for x in apps), all(sids) and p.issuer == shared, p.problem + leads[0].said())
+        return p, sids
+
+    def hears(app, sid, seconds=30):
+        return soon(lambda: sid in app.heard, seconds) and (sid, shared) in app.told
+
+    copied = lambda s, app, n: soon(lambda: s.do("app", "sessions", app).count("signed in 2") == n)
+    lab.must("the second server has the applications", soon(lambda: "rota" in b.do("app", "list")), b.said())
+    refused = Browser(b, shared)
+    lab.check("only one server answers at the address", not refused.sign_in("ann", ANN) and "Another server looks after this address" in refused.problem, refused.problem)
+    ann, (ann_wiki, ann_rota) = comes("ann", wiki, rota)
+    bea, (bea_wiki,) = comes("bea", wiki)
+    lab.check("the other one has a copy of the sessions within seconds", copied(b, "wiki", 2) and copied(b, "rota", 1), b.do("app", "sessions", "wiki") + b.said())
+
+    # Moved on purpose, and back again.
+    lab.check("the address is moved to the second server", "web	moved here" in b.do("roles", "take", "web"), b.said() + a.said())
+    lab.check("the first one stops at once", refused.server is b and not Browser(a, shared).sign_in("ann", ANN) and "does not look after" in a.said(), a.said())
+    leads[0] = b
+    ann.server = bea.server = b
+    lab.check("somebody who was signed in signs out in the same browser", bea.sign_out() and hears(wiki, bea_wiki), bea.problem + b.said())
+    lab.check("which says nothing about anybody else", ann_wiki not in wiki.heard and ann_rota not in rota.heard)
+    _, (cleo_wiki,) = comes("cleo", wiki)
+    lab.check("it goes back the same way", "web	moved here" in a.do("roles", "take", "web"), a.said() + b.said())
+    leads[0] = a
+
+    # A working day. One application is away, somebody signs in, and the server is lost the moment after that.
+    dora, (dora_wiki, dora_rota) = comes("dora", wiki, rota)
+    rota.close()
+    lab.must("dora signs out while one application is away", dora.sign_out() and hears(wiki, dora_wiki), a.said())
+    lab.check("the other server knows of the sign-out that still waits", soon(lambda: "ENDED" in b.do("app", "sessions", "rota")), b.do("app", "sessions", "rota"))
+    a_reader = soon(lambda: "in step" in b.do("server", "list"))
+    _, (eve_wiki,) = comes("eve", wiki)
+    a.kill()
+    good, said = b.run("roles", "take", "web")
+    lab.check("the address does not move by itself, nor without saying that the other one is lost", not good and "dc1" in said and not Browser(b, shared).sign_in("bea", ANN), said)
+    said = b.do("roles", "take", "all", "--seize")
+    leads[0] = b
+    lab.check("taking all roles of a lost server takes this one too", a_reader and "web	seized" in said and "looks after " + shared in b.said(), said + b.said())
+    lab.check("and it says how old its copy is", "it goes on with" in b.said() and "Whoever signed in after that is not known here" in b.said(), b.said())
+    comes("bea", wiki, rota)
+    # What was still to be told is told, and somebody who leaves during the outage is out of both.
+    rota.open()
+    lab.check("a sign-out from before the loss gets through from the second server", hears(rota, dora_rota, 60), b.said())
+    b.do("user", "disable", "ann")
+    lab.check("somebody who is disabled during the outage is out of both applications", hears(wiki, ann_wiki) and hears(rota, ann_rota), b.said())
+    b.do("user", "disable", "eve")
+    ann.server = b
+    lab.check("and does not get back in", not ann.visit(wiki) and not ann.sign_in("ann", ANN), ann.problem)
+
+    # The lost one comes back by mistake, while the other is away for a moment: it knows nothing of what has happened.
+    b.stop()
+    lab.must("the lost server is started by mistake", a.start(), a.said())
+    lab.check("alone, it does not take up the address again", "has just started and is not sure" in (Browser(a, shared).ask("password", name="ann", password=ANN)[1].get("problem", "")) and not ann_try(a, shared), a.said())
+    lab.check("and says so", "waits until it has heard from another one" in a.do("app", "address"), a.do("app", "address"))
+    lab.must("the second one is back", b.start(), b.said())
+    lab.check("the first gives way", soon(lambda: "looked after by dc2.corp.example.test" in a.do("app", "address"), 60), a.do("app", "address") + a.said())
+    lab.check("and exactly one of them answers", soon(lambda: Browser(b, shared).sign_in("bea", ANN), 60) and not Browser(a, shared).sign_in("bea", ANN), b.said() + a.said())
+    lab.check("the one who was disabled gets in at neither", not ann_try(a, shared) and not ann_try(b, shared) and soon(lambda: not Browser(a).sign_in("ann", ANN)))
+    lab.check("the session from its last moment is known to the second server now, and ended", hears(wiki, eve_wiki, 90), b.said() + a.said())
+    # An application may hear of one twice, when the address moves between telling it and noting that down. That does no harm.
+    lab.check("nobody else was signed out", set(wiki.heard) == {bea_wiki, dora_wiki, ann_wiki, eve_wiki} and set(rota.heard) == {ann_rota, dora_rota}, str(wiki.heard))
+    lab.check("it can have the address back when somebody wants that", "web	moved here" in a.do("roles", "take", "web"), a.said() + b.said())
+    lab.check("and still knows who is signed in", "cleo" in a.do("app", "sessions", "wiki"), a.do("app", "sessions", "wiki"))
+    lab.check("no server is removed while it looks after the address", not b.run("server", "remove", "dc1")[0])
+    good, said = a.run("app", "address", "none")
+    lab.check("the address is not taken away while somebody is signed in by it", not good and "--anyway" in said, said)
+    lab.check("nor led to a name that belongs to one server, or to nobody here", not a.run("app", "address", "https://dc2.corp.example.test")[0] and not a.run("app", "address", "https://id.example.org")[0] and shared in a.do("app", "address"))
+    # The way back.
+    a.stop()
+    b.stop()
+    a.program = FORGETFUL
+    lab.check("the version of 30 December 2026 starts with this home", a.start() and "rota" in a.do("app", "list"), a.said())
+
+
+def ann_try(server, shared):
+    return Browser(server, shared).sign_in("ann", ANN)
+
+
+PARTS = {f.__name__: f for f in (one, two, back, snapshot, long, machine, lost, killed, full, away, three, holder, older, policies, applications, outage)}
 
 
 def run(job):
     number, name = job
-    lab = Lab(name, int(os.environ.get("LIFECYCLE_OFFSET", "5040")) + 1005 * number)
+    # The last one goes below the others. Above them are the ports that Linux hands out.
+    lab = Lab(name, int(os.environ.get("LIFECYCLE_OFFSET", "5040")) + 1005 * (-1 if name == "outage" else number))
     began = time.time()
     try:
         PARTS[name](lab)

@@ -1,0 +1,280 @@
+/// Copies of the sessions that began at the shared address, at the servers that could take it over.
+///
+/// The server in charge gives the others every change about once a second: who signed in to which application, and which
+/// sign-outs an application has not heard of. Whoever takes the address over goes on from its copy. What began after the
+/// last copy is known only to the server that was lost. If that one ever comes back, it passes those on.
+///
+/// A copy says who is signed in where. It holds no password, no secret of an application and nothing that a browser or an
+/// application could show to get in: only hashes, as at the server that they come from.
+namespace dc
+
+pub const OP_SESSIONS: str = "2.25.226789364328980999206227386426424181753.12"
+
+/// Records in one answer. Whoever asked asks again at once when there are more.
+priv const MOST_RECORDS: u64 = 4000
+/// Names of sessions that are gone are remembered for servers that have yet to hear of it, up to this many.
+priv const MOST_GONE: u64 = 20000
+
+/// What a server knows of its own changes, and how far its copy of another one's goes.
+pub struct Copies {
+    /// This start of this server, and the number of its last change. Each session has the number of its own last one.
+    priv era: str = ""
+    priv last: u64 = 0
+    priv changed: Map<str, u64>
+    /// There is something for the others.
+    priv tell: bool = false
+    /// Changes up to here can only be had with everything else.
+    priv floor: u64 = 0
+    /// Of the server in charge: which start of it, how far, and what came with the first full copy.
+    priv their_era: str = ""
+    priv their_last: u64 = 0
+    priv full: bool = false
+    /// The other server's last change when that full copy began. 0 when none is under way.
+    priv begun: u64 = 0
+    priv seen: Map<str, bool>
+    /// The time at the server in charge up to which the copy is whole.
+    pub whole_at: i64 = 0
+    /// Sessions that began here in the last moments, for the server that has taken over since.
+    priv mine: Vec<(str, str)> = []
+}
+
+pub fn Copies.new() -> Copies { Copies { changed: Map.new(), seen: Map.new() } }
+
+priv fn put(mut out: Vec<u8>, s: str) {
+    let b = dir.text_bytes(s)
+    out.push_u32_le(b.len().to_u32())
+    out.push_bytes(b)
+}
+
+priv fn put_records(mut out: Vec<u8>, list: Vec<(str, str)>) {
+    out.push_u32_le(list.len().to_u32())
+    for r in list {
+        put(mut out, r.0)
+        put(mut out, r.1)
+    }
+}
+
+priv fn records(mut c: dir.Cursor) -> Vec<(str, str)> fails { dir.Corrupt } {
+    let out: Vec<(str, str)> = []
+    let n = c.u32()?.to_u64()
+    if n > MOST_RECORDS { fail dir.Corrupt { at: c.at } }
+    for _ in 0u64..n {
+        let name = c.text()?
+        out.push((name, c.text()?))
+    }
+    out
+}
+
+/// Something about a session has changed.
+fn Core.note_change(mut c: Core, session: str) {
+    c.site.copies.last += 1
+    let _ = c.site.copies.changed.insert(session.clone(), c.site.copies.last)
+    c.site.copies.tell = true
+}
+
+/// Have the others ask for what is new, if they have to. The server calls this once a second.
+pub fn Core.pass_on_sessions(mut c: Core) {
+    if std.mem.replace(mut c.site.copies.tell, false) && c.leads() { c.dit.urgent = true }
+}
+
+/// The record of a session or a notice of the shared address. Empty when there is none.
+priv fn Core.shared_record(c: Core, session: str) -> str {
+    let r = c.record_of(session)
+    if r is .Some(k) { if !(k.at.clone() ?? "").is_empty() { return std.json.encode(k) } }
+    ""
+}
+
+/// The question of a server that keeps a copy: which it has, and what it has to add.
+pub fn Core.sessions_request(c: Core) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put(mut out, c.site.copies.their_era)
+    out.push_u64_le(c.site.copies.their_last)
+    out.push_u64_le(c.site.copies.begun)
+    let some = c.site.copies.mine.view_of()
+    put_records(mut out, some[..std.num.min(some.len, MOST_RECORDS)].to_vec())
+    out
+}
+
+/// Whether this server should ask `host` for its sessions.
+pub fn Core.copies_from(c: Core, host: str) -> bool { c.config.openid && c.config.passkeys && !c.dit.has_role(.Web) && !host.is_empty() && dir.fold(c.leader()) == dir.fold(host) }
+
+/// What has changed since the state that the question names, and whether that is all.
+fn Core.session_changes(mut c: Core, value: [u8]) -> (Vec<u8>, bool) needs { std.sys.Random } fails { dir.Corrupt } {
+    let r = dir.Cursor { d: value, at: 0 }
+    let era = r.text()?
+    let from = r.u64()?
+    let begun = r.u64()?
+    let theirs = records(mut r)?
+    if c.site.copies.era.is_empty() { c.site.copies.era = url64(std.sys.Random.bytes(16) catch { _ => fail dir.Corrupt { at: 0 } }) }
+    c.take_mine(theirs)
+    if era != c.site.copies.era || std.num.max(from, begun) < c.site.copies.floor || from > c.site.copies.last { from = 0 }
+    let list: Vec<(u64, str)> = []
+    c.site.copies.changed.for_each { k, n => if n > from { list.push((n, k.clone())) } }
+    list.sort_by({ a, b => a.0.cmp(b.0) })
+    let all = list.len() <= MOST_RECORDS
+    let upto = if all { c.site.copies.last } else { list[MOST_RECORDS - 1].0 }
+    let give: Vec<(str, str)> = []
+    for i in 0u64..std.num.min(list.len(), MOST_RECORDS) {
+        let text = c.shared_record(list[i].1)
+        // Nobody who starts from nothing has to hear of what is gone.
+        if !text.is_empty() || from > 0 { give.push((list[i].1.clone(), text)) }
+    }
+    let out: Vec<u8> = []
+    put(mut out, c.site.copies.era)
+    out.push(if from == 0 { 1 } else { 0 })
+    out.push_u64_le(upto)
+    out.push_u64_le(c.site.copies.last)
+    out.push(if all { 1 } else { 0 })
+    out.push_u64_le(c.dit.now.to_u64())
+    put_records(mut out, give)
+    (out, all)
+}
+
+/// Answer a server that keeps a copy.
+fn Core.give_sessions(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs { Store, std.sys.Random } fails { dir.Fault } {
+    if c.dsa_of(v.account) == 0 { fail dir.fault(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for this") }
+    c.dit.check_acts(.Web)?
+    let got = c.session_changes(value) catch { dir.Corrupt { .. } => fail dir.fault(dir.UNWILLING, 0x57, "The request is not valid") }
+    c.keep_links()
+    got.0
+}
+
+/// Sessions that a server began in the last moments before this one took over from it.
+priv fn Core.take_mine(mut c: Core, list: Vec<(str, str)>) {
+    let n: u64 = 0
+    for r in list {
+        let ends = if (try std.json.decode<Kept>(r.1)).ok() is .Some(k) { k.ended > 0 || !k.over.is_empty() } else { false }
+        if c.record_of(r.0) is .Some(k) {
+            // It ended there, and only the news was lost.
+            if !ends || k.ended > 0 || !k.over.is_empty() { continue }
+            c.drop_record(r.0)
+        } else if c.site.copies.changed.contains(r.0) {
+            // One that this server has known is over, if it is not there now.
+            continue
+        }
+        if c.take_record(r.0, r.1) { n += 1 }
+    }
+    if n > 0 { c.log("took over $n sessions of web applications from the last moments of the server that looked after ${c.shared_address()} before") }
+}
+
+/// Take in an answer. Returns whether that was all.
+pub fn Core.take_sessions(mut c: Core, value: [u8]) -> bool fails { dir.Corrupt } {
+    let r = dir.Cursor { d: value, at: 0 }
+    let era = r.text()?
+    let whole = r.take(1)?[0] == 1
+    let upto = r.u64()?
+    let last = r.u64()?
+    let all = r.take(1)?[0] == 1
+    let at = r.u64()?.to_i64()
+    let list = records(mut r)?
+    if c.dit.has_role(.Web) { return true }
+    // What the question brought has arrived.
+    let sent = std.num.min(c.site.copies.mine.len(), MOST_RECORDS)
+    c.site.copies.mine = c.site.copies.mine.slice(sent, c.site.copies.mine.len())
+    // An answer that starts from nothing can come in several parts. What was here stays until the last one, because the
+    // other server may be lost before that.
+    if whole {
+        c.site.copies.full = true
+        c.site.copies.begun = last
+        c.site.copies.seen = Map.new()
+    }
+    for x in list {
+        if c.site.copies.full { let _ = c.site.copies.seen.insert(x.0.clone(), true) }
+        let had = c.record_of(x.0)
+        if had is .Some(k) {
+            if (k.at.clone() ?? "").is_empty() { continue }
+            if std.json.encode(k) == x.1 { continue }
+            c.keep_for_leader(x.0, k, true)
+            c.drop_record(x.0)
+        }
+        if !x.1.is_empty() { let _ = c.take_record(x.0, x.1) }
+    }
+    c.site.copies.their_era = era
+    c.site.copies.their_last = upto
+    if !all { return false }
+    if c.site.copies.full {
+        c.site.copies.full = false
+        c.site.copies.begun = 0
+        c.compare_mine()
+    }
+    c.site.copies.whole_at = at
+    true
+}
+
+/// A full copy is here. What this server has beyond it is over, or began here after the other one's last copy.
+priv fn Core.compare_mine(mut c: Core) {
+    let extra: Vec<str> = []
+    c.site.links.for_each { k, l => if !l.at.is_empty() && !c.site.copies.seen.contains(k) { extra.push(k.clone()) } }
+    for n in c.site.notices { if !n.issuer.is_empty() && !c.site.copies.seen.contains(n.session) { extra.push(n.session.clone()) } }
+    for k in extra {
+        if c.record_of(k) is .Some(x) { c.keep_for_leader(k, x, false) }
+        c.drop_record(k)
+    }
+    c.site.copies.seen = Map.new()
+}
+
+/// Up to when the server in charge knew the sessions as it took over, by its own words.
+priv fn Core.copied_at(c: Core) -> i64 {
+    let copied: i64 = std.i64.MAX
+    if c.dit.role_object(.Web) is .Some(id) { if c.dit.get(id) is .Some(o) { for m in c.texts(o, "keywords") {
+        if !m.starts_with("copied=") { continue }
+        let when: str = m[7..m.find(" ") ?? m.len()].clone()
+        copied = dir.parse_i64(dir.text_bytes(when)) ?? copied
+    } } }
+    copied
+}
+
+/// Something that the server in charge does not have, or has as still open. It is to know when that began or ended here, after its
+/// last copy.
+priv fn Core.keep_for_leader(mut c: Core, session: str, k: Kept, only_ends: bool) {
+    let ends = k.ended > 0 || !k.over.is_empty()
+    if (k.by.clone() ?? "") != c.host_name() || (only_ends && !ends) { return }
+    if (if k.ended > 0 { k.ended } else { k.since }) >= c.copied_at() { c.site.copies.mine.push((session.clone(), std.json.encode(k))) }
+}
+
+/// Whether this server has something for the one in charge, so that it should ask again at once.
+pub fn Core.has_mine(c: Core) -> bool { !c.site.copies.mine.is_empty() }
+
+/// This server looks after the address from now on. Write down up to when it knows the sessions, for the server that did so before.
+fn Core.begin_leading(mut c: Core) needs { Store, std.sys.Random } {
+    let open: u64 = 0
+    // After a start nobody knows how old the copy is, but it is not older than the newest thing in it.
+    let newest: i64 = 0
+    c.site.links.for_each { _, l => if !l.at.is_empty() {
+        open += 1
+        newest = std.num.max(newest, l.since)
+    } }
+    let waiting = c.site.notices.filter({ n => !n.issuer.is_empty() })
+    for n in waiting { newest = std.num.max(newest, n.at) }
+    let .Some(id) = c.dit.role_object(.Web) else { return }
+    let marks: Vec<str> = if c.dit.get(id) is .Some(o) { c.texts(o, "keywords") } else { [] }
+    let me = c.host_name()
+    // Whatever this server had of another one is its own now.
+    c.site.copies.their_era = ""
+    c.site.copies.their_last = 0
+    c.site.copies.begun = 0
+    c.site.copies.full = false
+    c.site.copies.seen = Map.new()
+    // The same one again after a start is no takeover.
+    if marks.any({ m => m.starts_with("copied=") && m.ends_with(" $me") }) { return }
+    let at = if c.site.copies.whole_at > 0 { c.site.copies.whole_at } else { newest }
+    c.site.copies.whole_at = 0
+    if at > 0 { c.log("it goes on with $open sessions of web applications and ${waiting.len()} sign-outs that wait, as they were at ${dir.format_time(at)}. Whoever signed in after that is not known here") }
+    else if marks.any({ m => m.starts_with("copied=") }) { c.log("IT KNOWS NO SESSIONS of web applications, because it never had a copy of them. Whoever is signed in there stays so until the application ends it") }
+    let next = marks.filter({ m => !m.starts_with("copied=") }).map({ m => dir.text_bytes(m) })
+    next.push(dir.text_bytes("copied=$at $me"))
+    c.dit.begin()
+    let done = (try c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "keywords", values: next }], dir.How {})).is_ok()
+    let _ = try c.finish(done)
+}
+
+/// Forget the names of sessions that are long gone, before they fill the memory.
+fn Core.trim_changes(mut c: Core) {
+    if c.site.copies.changed.len() < c.site.links.len() + c.site.notices.len() + MOST_GONE { return }
+    let gone: Vec<str> = []
+    let waiting: Map<str, bool> = Map.new()
+    for n in c.site.notices { let _ = waiting.insert(n.session.clone(), true) }
+    for k in c.site.copies.changed.keys() { if !c.site.links.contains(k) && !waiting.contains(k) { gone.push(k.clone()) } }
+    for k in gone { let _ = c.site.copies.changed.remove(k) }
+    c.site.copies.floor = c.site.copies.last
+}

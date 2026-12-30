@@ -53,16 +53,23 @@ pub struct Site {
     /// Sessions whose record has to be written or removed, and whether the last try failed.
     priv unsaved: Map<str, bool> = Map.new()
     priv unsavable: bool = false
+    /// For the other servers, and from them.
+    pub copies: Copies
     /// Records that nobody can read, to be removed, and when old ones were last looked for.
     priv unreadable: Vec<Vec<u8>> = []
     priv aged_at: i64 = 0
     /// When a request that led nowhere was last written down, for each application, and for all that do not exist.
     priv strays: Map<str, i64> = Map.new()
+    /// The shared address, while a request that came for it is being answered.
+    priv at: str = ""
+    /// The shared address while this server looks after it, and what was last said about its name in DNS.
+    priv led: str = ""
+    priv dns_said: str = ""
     /// Why an application could not be told, by its name.
     priv troubles: Map<str, str> = Map.new()
 }
 
-pub fn Site.new() -> Site { Site { secret: [], visits: Map.new(), counts: Map.new() } }
+pub fn Site.new() -> Site { Site { secret: [], visits: Map.new(), counts: Map.new(), copies: Copies.new() } }
 
 @derive(std.Json)
 priv struct ByPassword { name: str, password: str }
@@ -122,6 +129,7 @@ priv fn guarded(cookie: str) -> Vec<(str, str)> {
 /// Answer one request to the site.
 pub fn Core.answer_site(mut c: Core, q: http.Request) -> Vec<u8> needs { Store, PublicKeys, std.sys.Random } {
     if !c.config.passkeys || !is_site(q.path) { return http.respond_with(404, "", guarded(""), []) }
+    c.look_at(q)
     if q.method == "GET" {
         if q.path == "/" || q.path == "$HOME/" {
             let to = guarded("")
@@ -146,11 +154,13 @@ pub fn Core.answer_site(mut c: Core, q: http.Request) -> Vec<u8> needs { Store, 
 priv fn Core.site_step(mut c: Core, q: http.Request) -> Answer needs { Store, PublicKeys, std.sys.Random } {
     if q.method != "POST" { return no(405, "That is not something to ask for.") }
     // Another site's page can make a browser send requests here, but not with this header and this kind.
-    if !c.config.passkey_origins.contains(q.header("origin") ?? "") {
+    let from = q.header("origin") ?? ""
+    if !c.config.passkey_origins.contains(from) && (from.is_empty() || from != c.site.at) {
         c.log("the account site refused a request from the page '${plain(q.header("origin") ?? "")}'")
         return no(403, "Open this page at ${c.config.passkey_origins.get_cloned(0) ?? "its own address"}$HOME.")
     }
     if (q.header("content-type") ?? "") != "application/json" || q.body.len() > LONGEST_BODY { return no(415, "That is not something to ask for.") }
+    if c.is_elsewhere() { return no(503, c.not_here()) }
     if !c.dit.knows_keys() { return no(503, "This forest has no place for passkeys yet. The server that holds the schema role has to be started with passkeys on.") }
     if c.site.secret.is_empty() { c.site.secret = std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") } }
     let text = std.text.from_utf8_slice(q.body) catch { _ => return no(400, "That cannot be read.") }
@@ -337,7 +347,9 @@ fn Core.has_asked(c: Core, purpose: str, account: u64, q: [u8]) -> bool {
 }
 
 priv fn Core.expected(c: Core, challenge: Vec<u8>) -> passkey.Expected {
-    passkey.Expected { site: c.config.passkey_domain.clone(), origins: c.config.passkey_origins.clone(), challenge: challenge.clone() }
+    let origins = c.config.passkey_origins.clone()
+    if !c.site.at.is_empty() { origins.push(c.site.at.clone()) }
+    passkey.Expected { site: c.config.passkey_domain.clone(), origins, challenge: challenge.clone() }
 }
 
 /// Sign in with a passkey. Whatever is wrong with it, the browser hears the same, and the log says more.

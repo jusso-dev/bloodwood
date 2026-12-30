@@ -2,7 +2,7 @@
 namespace bloodwood
 
 /// A server, as the directory knows it.
-priv struct Known {
+pub struct Known {
     /// Its short name, its full name, and its entry below "Sites".
     name: str
     host: str
@@ -10,9 +10,10 @@ priv struct Known {
     roles: Vec<str>
 }
 
-priv fn Client.known_servers(mut c: Client, p: Place) -> Vec<Known> needs { std.sys.Net } fails { Failure } {
+pub fn Client.known_servers(mut c: Client, p: Place) -> Vec<Known> needs { std.sys.Net } fails { Failure } {
     let owners: Vec<(str, str)> = []
-    for r in [("schema", "CN=Schema,${p.config}"), ("naming", "CN=Partitions,${p.config}"), ("pdc", p.base.clone()), ("rid", "CN=RID Manager$$,CN=System,${p.base}"), ("infrastructure", "CN=Infrastructure,${p.base}")] {
+    for r in [("schema", "CN=Schema,${p.config}"), ("naming", "CN=Partitions,${p.config}"), ("pdc", p.base.clone()), ("rid", "CN=RID Manager$$,CN=System,${p.base}"), ("infrastructure", "CN=Infrastructure,${p.base}"), ("web", web_place(p.config))] {
+        if r.0 == "web" && !c.has_web_role(p.config)? { continue }
         for row in c.find(r.1, 0, .Present("objectClass"), ["fSMORoleOwner"], [])? { owners.push((r.0.clone(), dir.fold(row.text("fSMORoleOwner")))) }
     }
     let out: Vec<Known> = []

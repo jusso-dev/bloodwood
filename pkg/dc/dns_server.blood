@@ -218,7 +218,7 @@ priv fn Core.own_records(c: Core, addresses: Vec<[u8; 4]>) -> Vec<(str, dns.Stor
     out
 }
 
-priv fn Core.addresses_of(c: Core, host: str) -> Vec<[u8; 4]> {
+fn Core.addresses_of(c: Core, host: str) -> Vec<[u8; 4]> {
     let out: Vec<[u8; 4]> = []
     if c.zone_for(host) is .Some(z) { for s in c.records_at(z.0.id, z.1) { if s.data is .A(ip) { out.push(ip) } } }
     out

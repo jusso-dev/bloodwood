@@ -13,7 +13,7 @@ repository, so you can run it yourself.
 
 ## Life of a domain
 
-`tests/lifecycle/run.py`, with real servers, all on one machine. Around 400 checks in 15 parts. The domain has nested groups, access rights, policies
+`tests/lifecycle/run.py`, with real servers, all on one machine. Around 450 checks in 16 parts. The domain has nested groups, access rights, policies
 with files, password policies, DNS records, deleted objects and 110 accounts.
 
 | What happens | What was checked |
@@ -35,11 +35,12 @@ with files, password policies, DNS records, deleted objects and 110 accounts.
 | A server was away for longer than deletions are remembered | It is kept out, and gets neither changes nor a role. Both sides say why |
 | The server is killed in the middle of work, twelve times | It starts each time, and every change that it had confirmed is there |
 | The server stops, is killed or is upgraded while people are signed in to a web application, or the application is away | It still tells the application when somebody signs out or an account is switched off. After an upgrade from the version of 30 December 2026, which forgot, and after a backup, it does so for those it can know of. With two servers, an account that is switched off at the second is passed on when the first is back. The application here is a small one made for the test |
+| The server that looks after the shared address of two web applications is moved on purpose, and later killed while people work | Another takes over by one command. Whoever is signed in stays signed in. A sign-out that still waited is delivered, and somebody who is disabled during the outage is out of both and does not get back in. The lost server is then started by mistake, alone at first: it answers nobody, and gives way when it hears from the other. The session from its last second is ended too. At no time do both answer. The applications here are small ones made for the test |
 | The disk is full | Changes are refused with a reason, sign-in goes on, and it saves again when there is room. Skipped where a small disk cannot be mounted, which it says |
 
 ## Clients that others wrote
 
-`tests/interop/all.sh`, 22 suites. [The table in the README](../README.md#what-works-and-with-which-clients) says which
+`tests/interop/all.sh`, 23 suites. [The table in the README](../README.md#what-works-and-with-which-clients) says which
 client did what.
 
 | Area | With |
@@ -51,6 +52,7 @@ client did what.
 | Web services | Microsoft's WCF client for .NET |
 | Passkeys and the account site | Chromium and Firefox, with simulated authenticators |
 | Web applications, with signing out of them | Apache with `mod_auth_openidc`, in both browsers |
+| Web applications, when the server that signs people in is killed and another takes over | The same, in Chromium. The module fetches the new server's key by itself |
 
 ## Everything else
 
@@ -76,6 +78,7 @@ client did what.
 | **Size** | The console was tried with 10,000 objects. No server has held more in a test here, and none has run for weeks |
 | **Distance** | All servers and clients were on one machine. Slow or lossy connections between servers were not tried |
 | **More than three servers** | Never tried |
+| **Two servers that are cut off from each other but both reached by people** | The guide says to switch the first one off. What happens if nobody does was thought through and not tried: both answer until they hear from each other |
 | **An attack on purpose** | Tests send damaged and crafted input, and reviews looked for ways in. But nobody has set out to break into a running server and reported on it. That round was planned for 30 December 2026 and **has not been done** |
 | **Someone who attacks it for a living** | No outside security review has taken place |
 | **Web applications other than Apache's module** | Only `mod_auth_openidc` signed people in and out |

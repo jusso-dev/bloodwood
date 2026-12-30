@@ -340,6 +340,12 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             l.verdicts.push((r.id, if counts { value } else { [] }))
             continue
         }
+        if outcome.code != 0 && c.step is .CopyingSessions {
+            // It is not sure of its role yet, or it is older. The copy here stays as it is.
+            l.ask_files(mut c)
+            if c.closing { return }
+            continue
+        }
         if outcome.code != 0 && c.step is .Copying {
             // Its files are not to be had. That says nothing about the directory. When it is only busy, ask again.
             let said = "gives no SYSVOL files: ${outcome.text}"
@@ -404,20 +410,25 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                         return
                     }
                 }
-                // The owner of the SYSVOL files also gets a list of what is here. After this server has gone back
-                // in time, anybody does: whoever has them all has newer ones.
-                if l.core.dit.past.files_stale || !l.core.dit.has_role(.Pdc) && dir.fold(l.core.pdc_host()) == dir.fold(host) {
-                    c.step = .Copying
-                    if l.core.files_request() is .Some((list, look)) {
-                        c.asked_look = look
-                        queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: list })
+                if l.core.copies_from(host) {
+                    l.ask_sessions(mut c)
+                    continue
+                }
+                l.ask_files(mut c)
+                if c.closing { return }
+                continue
+            }
+            .CopyingSessions => {
+                match (try l.core.take_sessions(value)) {
+                    .Ok(all) => if !all || l.core.has_mine() {
+                        l.ask_sessions(mut c)
                         continue
                     }
-                    l.core.log("the SYSVOL files here cannot all be read, or a change to them cannot be saved, so nothing is copied")
+                    .Err(_) => l.core.log("$host sent damaged sessions of web applications")
                 }
-                c.step = .Done
-                c.closing = true
-                return
+                l.ask_files(mut c)
+                if c.closing { return }
+                continue
             }
             .Copying => {
                 // The role may have come here since the files were asked for. Then these are old.
@@ -471,6 +482,30 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
     }
 }
 
+/// After the directory come the SYSVOL files, if this partner has them.
+priv fn Loop.ask_files(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std.sys.Random } {
+    let host = l.pulls[c.partner].partner.host.clone()
+    // The owner of the SYSVOL files also gets a list of what is here. After this server has gone back
+    // in time, anybody does: whoever has them all has newer ones.
+    if l.core.dit.past.files_stale || !l.core.dit.has_role(.Pdc) && dir.fold(l.core.pdc_host()) == dir.fold(host) {
+        c.step = .Copying
+        if l.core.files_request() is .Some((list, look)) {
+            c.asked_look = look
+            queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: list })
+            return
+        }
+        l.core.log("the SYSVOL files here cannot all be read, or a change to them cannot be saved, so nothing is copied")
+    }
+    c.step = .Done
+    c.closing = true
+}
+
+/// The server that looks after the shared address of web applications passes on their sessions.
+priv fn Loop.ask_sessions(l: Loop, mut c: Conn) {
+    c.step = .CopyingSessions
+    queue(mut c, 7, .Extended { oid: dc.OP_SESSIONS, value: l.core.sessions_request() })
+}
+
 priv fn Loop.ask_rids(l: Loop, mut c: Conn) {
     if !l.core.dit.wants_rids() { return l.ask_changes(mut c) }
     c.step = .AskingRids
@@ -501,7 +536,7 @@ priv fn Loop.errand_reply(mut l: Loop, mut c: Conn, move e: Errand, outcome: lda
             .Ok(false) => {
                 e.rounds += 1
                 if e.rounds >= MAX_ROUNDS {
-                    problem = .Some(dc.role_kept("The SYSVOL files on $host keep changing. Try again later"))
+                    problem = .Some(dc.role_kept("${if e.role is .Web { "The sessions of web applications" } else { "The SYSVOL files" }} on $host keep changing. Try again later"))
                     over = true
                 }
             }

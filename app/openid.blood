@@ -93,7 +93,59 @@ priv fn new_marks(have: Vec<str>, next: Vec<str>) -> Vec<dir.Mod> {
     out
 }
 
-pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Random } fails { Failure } {
+/// Show the address that web applications share, or set it, and have this server look after it.
+priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Args) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { Failure } {
+    let entry = web_place(p.config)
+    let there = c.has_web_role(p.config)?
+    if a.words.get_cloned(2) is .Some(next) {
+        if next == "none" {
+            if !there { fail failure("Web applications share no address") }
+            for l in dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines() {
+                let f = l.split("\t")
+                if f.len() == 4 && f[0] == "#" && (f[1] != "0" || f[2] != "0") && a.option("anyway").is_none() { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. Without the address nobody ends these sessions or tells the applications any more. Set the applications up with another address first, and wait until people have signed in anew. To do it all the same, add --anyway") }
+            }
+            c.call(.Delete { dn: entry }, [])?
+            say("There is no shared address any more. Applications that were set up with it cannot sign anybody in until they have the address of a server")
+            return
+        }
+        let s = read_settings(std.sys.Fs.read_text("$home/bloodwood.conf") catch { _ => fail failure("Cannot read $home/bloodwood.conf") })?
+        let domain = dir.fold(dir.dn_to_dns(p.base))
+        let why = dc.address_problem(next, std.text.lower(if s.passkey_domain.is_empty() { domain } else { s.passkey_domain }), domain, c.known_servers(p)?.map({ x => x.host.clone() }))
+        if !why.is_empty() { fail failure("'$next' cannot be the address, because $why") }
+        if there {
+            c.modify(entry, [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [dir.text_bytes(next)] }])?
+            say("The shared address is $next now. Applications that were set up with the one before need this one")
+        } else {
+            if c.find("CN=Services,${p.config}", 1, equal("cn", dc.APP_FOLDER), ["cn"], [])?.is_empty() { c.call(.Add { dn: at.clone(), attrs: [dir.put("objectClass", "container")] }, [])? }
+            c.call(.Add { dn: entry.clone(), attrs: [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", dir.WEB_KIND), dir.put("serviceBindingInformation", next)] }, [])?
+            // Nobody has the role yet, so there is nobody to ask for it.
+            let root = c.find("", 0, .Present("objectClass"), ["dsServiceName"], [])?
+            c.modify(entry, [dir.Mod { kind: .Replace, attr: "fSMORoleOwner", values: [dir.text_bytes(root[0].text("dsServiceName"))] }])?
+            say("Web applications can use $next from now on, and this server looks after it")
+        }
+    } else if !there {
+        say("Web applications share no address. Each one depends on the server that it was set up with. See the guide, under 'When a server is lost'")
+        return
+    }
+    let mine = ""
+    let trouble: Vec<str> = []
+    for l in dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines() {
+        let f = l.split("\t")
+        if f.len() != 4 { continue }
+        if f[0] == "=" { mine = f[3].clone() }
+        if f[0] == "!" { trouble.push(f[1].clone()) }
+        if f[0] == "@" { say(match f[3] {
+            "here" => "${safe(f[1])} is looked after by this server"
+            "unsure" => "${safe(f[1])} was looked after by this server. It has just started, and waits until it has heard from another one"
+            "there" => "${safe(f[1])} is looked after by ${safe(f[2])}"
+            _ => "${safe(f[1])} is looked after by NOBODY. To have this server do it: bloodwood roles take web --seize"
+        }) }
+    }
+    if trouble.is_empty() { say("This server, ${safe(mine)}, can look after it") }
+    for t in trouble { say("THIS SERVER, ${safe(mine)}, CANNOT LOOK AFTER IT: ${safe(t)}") }
+}
+
+pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Args) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Random } fails { Failure } {
     let at = folder(p)
     let kind = equal("serviceClassName", dc.APP_KIND)
     if verb == "list" {
@@ -128,6 +180,7 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
         else if !unknown.is_empty() { say("How many sessions they have, and which sign-outs they have not heard of, cannot be told: ${safe(unknown)}") }
         return
     }
+    if verb == "address" { return c.shared_address(p, home, at, a)? }
     if verb == "sessions" {
         let ask = if a.option("user") is .Some(u) {
             let id = c.account(p, u, ["objectGUID"])?.values("objectGUID")
@@ -230,6 +283,6 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
             c.call(.Delete { dn }, [])?
             say("Deleted $name. If that was a mistake: bloodwood trash list")
         }
-        _ => fail failure("app takes list, sessions, add, set, secret, enable, disable or delete")
+        _ => fail failure("app takes list, sessions, address, add, set, secret, enable, disable or delete")
     }
 }

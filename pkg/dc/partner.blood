@@ -112,11 +112,12 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
     let bad = refuse(dir.UNWILLING, 0x57, "The request is not valid")
     let head: dir.Obj = c.dit.edit(c.dit.heads.domain)?
     match oid {
-        _ if oid == OP_CHANGES || oid == OP_FILES || oid == OP_ROLE => {
+        _ if oid == OP_CHANGES || oid == OP_FILES || oid == OP_ROLE || oid == OP_SESSIONS => {
             for r in [dir.R_GET_CHANGES, R_GET_CHANGES_ALL] {
                 if !v.may(c.dit, head, sec.CONTROL_ACCESS, [dir.guid_of(r)]) { fail refuse(dir.INSUFFICIENT_ACCESS, 0x2105, "You may not replicate this directory") }
             }
             if oid == OP_ROLE { return c.hand_over(v, value)? }
+            if oid == OP_SESSIONS { return c.give_sessions(v, value)? }
             if oid == OP_FILES { return c.send_files(value)? }
             let has = dir.decode_known(value) catch { _ => fail bad }
             c.check_partner(has)?

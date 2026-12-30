@@ -67,6 +67,8 @@ priv struct Code {
     nonce: str
     signed_in: i64
     by_passkey: bool
+    /// The shared address, if that is where it was given.
+    at: str
     /// The access token that it was traded for. It is taken back when somebody tries the code again.
     spent: str = ""
 }
@@ -83,7 +85,10 @@ priv struct Onward { go: str }
 
 pub fn is_openid(path: str) -> bool { path.starts_with("/openid/") || path == "/.well-known/openid-configuration" || path == "/.well-known/oauth-authorization-server" }
 
-fn Core.issuer(c: Core) -> str { c.config.passkey_origins.get_cloned(0) ?? "" }
+/// The address that whoever asks knows this server by: the shared one, or its own.
+fn Core.issuer(c: Core) -> str { if c.site.at.is_empty() { c.own_address() } else { c.site.at.clone() } }
+
+fn Core.own_address(c: Core) -> str { c.config.passkey_origins.get_cloned(0) ?? "" }
 
 fn Core.texts(c: Core, o: dir.Obj, attr: str) -> Vec<str> {
     let .Some(a) = c.dit.schema.attr_id(attr) else { return [] }
@@ -220,7 +225,7 @@ fn Core.enter_app(mut c: Core, visit: Option<Visit>, visit_name: str, p: ForApp)
     if c.site.codes.len() >= MOST_GRANTS { return no(503, "Too many people are signing in. Try again in a minute.") }
     let code = url64(std.sys.Random.bytes(32) catch { _ => return no(503, "The server cannot do this now.") })
     let g = Grant { app: a.name.clone(), app_id: a.id.clone(), account: v.account, scope: ask.scope.clone(), until: c.dit.now + CODE_LIFE, password: v.password.clone(), visit: visit_name.clone(), key: v.key.clone() }
-    let _ = c.site.codes.insert(visit_key(code), Code { grant: g, redirect: ask.redirect.clone(), challenge: ask.challenge.clone(), nonce: ask.nonce.clone(), signed_in: v.since, by_passkey: v.by_passkey })
+    let _ = c.site.codes.insert(visit_key(code), Code { grant: g, redirect: ask.redirect.clone(), challenge: ask.challenge.clone(), nonce: ask.nonce.clone(), signed_in: v.since, by_passkey: v.by_passkey, at: c.site.at.clone() })
     c.log("'$who' signed in to the application '${a.name}'")
     c.back(f, [("code", code)])
 }
@@ -294,6 +299,14 @@ priv fn no_bearer(how: str) -> Vec<u8> {
 /// Answer one request that is not the page's own.
 pub fn Core.answer_openid(mut c: Core, q: http.Request) -> Vec<u8> needs { Store, TokenKey, std.sys.Random } {
     if !c.config.openid || !c.config.passkeys { return http.respond_with(404, "", guarded(""), []) }
+    c.look_at(q)
+    // The page for people is shown all the same. It says what is the matter.
+    if c.is_elsewhere() && q.path != "/openid/authorize" && q.path != "/openid/logout" {
+        let m = openid.Members.new()
+        m.text("error", "temporarily_unavailable")
+        m.text("error_description", c.not_here())
+        return of(503, m.done())
+    }
     match q.path {
         "/.well-known/openid-configuration" | "/.well-known/oauth-authorization-server" => if q.method == "GET" { of(200, c.metadata()) } else { of(405, "{}") }
         "/openid/keys" => {
@@ -400,7 +413,7 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
     let bad = refusal("invalid_grant", "The code is wrong, was used, or is too old")
     let key = visit_key(openid.field(f, "code"))
     let .Some(x) = c.site.codes.get_cloned(key) else { return .Err(bad) }
-    if x.grant.app_id != a.id { return .Err(bad) }
+    if x.grant.app_id != a.id || x.at != c.site.at { return .Err(bad) }
     if !x.spent.is_empty() {
         // Somebody has it who should not. Nobody can tell who came first, so the token goes too.
         let _ = c.site.tokens.remove(x.spent)
@@ -412,7 +425,8 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
         let _ = c.site.codes.remove(key)
         return .Err(bad)
     }
-    let .Some(o) = c.dit.get(x.grant.account) else { return .Err(bad) }
+    let .Some(found) = c.dit.get(x.grant.account) else { return .Err(bad) }
+    let o = found.clone()
     let sorry = refusal("server_error", "The server cannot do this now")
     let point = TokenKey.point()
     c.forget_grants(x.grant.account)

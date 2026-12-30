@@ -69,7 +69,7 @@ pub struct Conn {
 pub enum Watched { Nothing, Reads, Writes, Both }
 
 @derive(Copy, Eq)
-pub enum Step { Checking, Connecting, SigningIn, Telling, AskingRids, Pulling, Copying, TakingRole, Done }
+pub enum Step { Checking, Connecting, SigningIn, Telling, AskingRids, Pulling, CopyingSessions, Copying, TakingRole, Done }
 
 /// A partner and when to pull from it next.
 pub struct Pull {
@@ -242,6 +242,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
         core.config.synced_passkeys = s.synced_passkeys
         core.config.passkey_domain = at.0.clone()
         core.config.passkey_origins = at.1.clone()
+        core.config.tls_names = certificate_names(home)
     }
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
     let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), max_conns: MAX_CONNS, max_asks: 256,
@@ -256,7 +257,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
     std.sys.Stdio.eprintln("bloodwood: serving ${l.core.dit.dns_domain()} on ${s.listen} (LDAP ${s.ldap_port}, LDAPS ${s.ldaps_port}, Kerberos ${s.kerberos_port}, DNS ${s.dns_port}, SMB ${s.smb_port}, RPC ${s.rpc_port})")
 
     if s.passkeys { std.sys.Stdio.eprintln("bloodwood: the account site is at ${l.core.config.passkey_origins.get_cloned(0) ?? ""}/account") }
-    if l.core.dit.settling && dir.ROLES.any({ r => l.core.dit.has_role(r) }) { l.core.log("holding back in this server's roles until another server has been heard from") }
+    if l.core.dit.settling && dir.MOVABLE.any({ r => l.core.dit.has_role(r) }) { l.core.log("holding back in this server's roles until another server has been heard from") }
     if s.reach() is .Some(address) {
         if (try std.sys.Fs.read("$home/tls/ca.pem")).ok() is .Some(ca) {
             let _ = l.core.keep_contact(l.core.dit.heads.dsa, address, ca)
@@ -340,6 +341,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
             l.core.review_links()
             if s.openid { l.tell_apps() }
             l.core.keep_links()
+            l.core.pass_on_sessions()
         }
         if l.tick >= next_chore {
             l.sweep(mut poller)
@@ -355,6 +357,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
             l.policies_at = l.core.dit.usn
             make_policy_folders(home, l.core)
             l.core.keep_pdc_record()
+            l.core.tend_address()
             if l.core.config.passkeys { l.core.prepare_passkeys() }
             l.follow_directory()
         }

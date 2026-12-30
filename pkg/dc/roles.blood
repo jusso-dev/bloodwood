@@ -73,14 +73,23 @@ pub fn Core.role_request(c: Core, r: dir.Role) -> Vec<u8> needs { Files } {
     let out: Vec<u8> = []
     block(mut out, dir.text_bytes(r.name()))
     block(mut out, c.dit.known())
-    let files: Vec<u8> = if r is .Pdc { mirror_list() ?? [0, 0, 0, 0] } else { [] }
+    // Of the files, or of the sessions of web applications.
+    let files: Vec<u8> = match r { .Pdc => mirror_list() ?? [0, 0, 0, 0], .Web => c.sessions_request(), _ => [] }
     block(mut out, files)
     out
+}
+
+/// Which copy of the sessions a request names: the start of the server that it comes from, and how far it goes.
+priv fn web_position(value: [u8]) -> (str, u64) fails { dir.Corrupt } {
+    let c = dir.Cursor { d: value, at: 0 }
+    let era = c.text()?
+    (era, c.u64()?)
 }
 
 /// How an answer to a request for a role starts.
 priv const ROLE_GIVEN: u8 = 1
 priv const ROLE_FILES_FIRST: u8 = 2
+priv const ROLE_SESSIONS_FIRST: u8 = 3
 
 /// Give a role to the server that asks for it. The answer holds every change it lacks, or the
 /// files that it needs before it can have the role.
@@ -102,6 +111,16 @@ pub fn Core.hand_over(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs 
         if !alike {
             out.push(ROLE_FILES_FIRST)
             out.push_bytes(answer)
+            return out
+        }
+    }
+    if role is .Web {
+        let has = web_position(parts.2) catch { _ => fail bad }
+        let made = c.session_changes(parts.2) catch { _ => fail bad }
+        // Only a server that has every session gets the role, and with it goes the news that nothing is missing.
+        if has != (c.site.copies.era.clone(), c.site.copies.last) {
+            out.push(ROLE_SESSIONS_FIRST)
+            out.push_bytes(made.0)
             return out
         }
     }
@@ -130,6 +149,11 @@ pub fn Core.take_role(mut c: Core, r: dir.Role, answer: [u8]) -> bool needs { St
     if answer[0] == ROLE_FILES_FIRST {
         let (_, lost, _) = mirror_apply(answer[1..]) catch { _ => fail bad }
         if lost > 0 { fail role_kept("$lost SYSVOL files could not be copied here, so the role stays where it is") }
+        return false
+    }
+    if answer[0] == ROLE_SESSIONS_FIRST {
+        let _ = c.take_sessions(answer[1..]) catch { _ => fail bad }
+        c.keep_links()
         return false
     }
     if answer[0] != ROLE_GIVEN { fail bad }

@@ -8,6 +8,8 @@ Set up and run:
        [--address 127.0.0.1]
        Create a forest. The administrator password comes from standard input.
   serve                          Run the server until it is interrupted.
+  new-certificate [NAME...]      Replace this server's own certificate, for example so that it names another
+       address as well. Start the server again afterwards, and give tls/ca.pem to everybody who has it.
   join --server HOST --address IP:PORT --ca FILE --host dc2 [--port-offset 1000] [--user NAME]
        [--own-address 127.0.0.1]
        Add another server to a running domain. FILE is the first server's tls/ca.pem. The
@@ -54,13 +56,14 @@ Administer a running server:
             secret NAME [--keep-old | --stop-old]
             enable NAME | disable NAME | delete NAME
             sessions NAME | sessions --user USER
+            address [URL | none [--anyway]]
             Web applications that sign people in here (openid = true). URL is an address that the
             application takes people back at. --public is for programs that cannot keep a secret.
             The server tells the application at --sign-out when a session has to end, and people may
             go on to --after-sign-out when they have signed out.
   roles                          Show which server holds each operations master role.
             take ROLE... [--seize]
-            Move roles to this server: schema, naming, pdc, rid, infrastructure, or all.
+            Move roles to this server: schema, naming, pdc, rid, infrastructure, web, or all.
             --seize takes a role whose holder is gone for good. Never start that server again.
   server    list | remove NAME
             Remove a server that is gone for good, with its account and its records in DNS.
@@ -171,7 +174,7 @@ priv fn join(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs,
     let key = record_key(home)?
     let machine = new_machine_password(home)?
     let now = std.sys.Clock.wall()
-    make_certificates(home, "${dir.fold(host)}.$domain", now)?
+    make_certificates(home, "${dir.fold(host)}.$domain", now, [])?
     let id = sec.Guid.from_bytes(dir.random(16) catch { _ => fail failure("The system has no random bytes") }) ?? sec.Guid { b: [0; 16] }
     let my_ca = std.sys.Fs.read("$home/tls/ca.pem") catch { _ => fail failure("Cannot read $home/tls/ca.pem") }
     let ask = dc.JoinRequest { host: dir.fold(host), invocation: id, password: machine, address: s.reach() ?? "127.0.0.1:${s.ldaps_port}", ca_pem: my_ca }
@@ -236,12 +239,57 @@ priv fn init(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs,
     } catch {
         dir.Fault { text, .. } => fail failure(text)
     }
-    make_certificates(home, "$host.$dns_name", now)?
+    make_certificates(home, "$host.$dns_name", now, [])?
     write_settings(home, settings)?
     save_new(home, mut core)?
     keep_place(home, place_of_home(home))
     say("Created the forest $dns_name with ${core.dit.count()} objects in $home")
     say("Start it with: bloodwood serve --home $home")
+}
+
+/// The server that `tls/ca.pem` was made for, if Bloodwood made it.
+priv fn made_for(home: str) -> str needs { std.sys.Fs } {
+    let ca = pem_blocks(std.sys.Fs.read("$home/tls/ca.pem") ?? [], "CERTIFICATE")
+    if ca.len() != 1 { return "" }
+    let c = pki.read_certificate(ca[0]) catch { _ => return "" }
+    let name = dir.bytes_text(c.subject)
+    let at = name.find(OWN_AUTHORITY) catch { _ => return "" }
+    name[at + OWN_AUTHORITY.len()..].clone()
+}
+
+/// Make a new certificate for this server, with more names in it if somebody wants that.
+priv fn new_certificate(home: str, a: Args) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let host = made_for(home)
+    if !(std.sys.Fs.exists("$home/tls") ?? true) { fail failure("$home/tls is missing. If this was cut off before, rename the newest $home/tls.before-… to tls and try again") }
+    if host.is_empty() { fail failure("The certificate in $home/tls was not made by Bloodwood. Get a new one from whoever made it, and put it there") }
+    let also: Vec<str> = []
+    for i in 1u64..a.words.len() {
+        let n = dir.fold(a.words[i])
+        if dc.site_place("https://$n") is .Some(x) && x.0 == n { also.push(n) } else { fail failure("'${a.words[i]}' is no host name, such as id.corp.example.test") }
+    }
+    for n in certificate_names(home) { if !also.contains(n) { also.push(n.clone()) } }
+    let now = std.sys.Clock.wall()
+    let aside = "$home/tls.before-${dir.format_time(now.ns / 1_000_000_000)[0u64..14]}"
+    let next = "$home/tls.new"
+    // A folder of its own first, so that nothing is missing if this is cut off.
+    let _ = try std.sys.Fs.remove_tree(next)
+    if (try std.sys.Fs.create_dir_mode(next, 0o700)).is_err() { fail failure("Cannot make $next") }
+    make_certificates(next, host, now, also)?
+    for e in std.sys.Fs.list("$home/tls") ?? [] {
+        if e.name == "server.key" || e.name == "server.pem" || e.name == "ca.pem" || e.kind is .Dir { continue }
+        let body = std.sys.Fs.read("$home/tls/${e.name}") catch { _ => continue }
+        std.sys.Fs.write("$next/tls/${e.name}", body) catch { _ => fail failure("Cannot write $next/tls/${e.name}") }
+    }
+    std.sys.Fs.rename("$home/tls", aside) catch { _ => fail failure("Cannot move $home/tls") }
+    std.sys.Fs.rename("$next/tls", "$home/tls") catch { _ => {
+        let _ = try std.sys.Fs.rename(aside, "$home/tls")
+        fail failure("Cannot move $next/tls")
+    } }
+    let _ = try std.sys.Fs.remove_tree(next)
+    say("The new certificate names ${std.text.join(certificate_names(home), ", ")}")
+    say("1. Start this server again, and wait until 'bloodwood repl' on it and on every other server says 'in step'. Only then do the same at another server. They tell each other of their new certificates")
+    say("2. Give $home/tls/ca.pem to everybody who has the old one: web applications, browsers, consoles, and computers that check it")
+    say("The old files are in $aside")
 }
 
 priv fn run(home: str)
@@ -324,6 +372,7 @@ pub fn main() -> u8
                 if r is .Err(f) { fail f.clone() }
             }
             "serve" => run(home)?
+            "new-certificate" => new_certificate(home, a)?
             // The server starts this one.
             "tell-application" => tell_application(home)?
             "join" => {

@@ -2,6 +2,9 @@
 /// and the work with public keys that the protocol code asks for.
 namespace bloodwood
 
+/// How the name of a server's own authority begins.
+pub const OWN_AUTHORITY: str = "Bloodwood lab CA for "
+
 priv fn random32() -> [u8; 32] needs { std.sys.Random } fails { Failure } {
     let r = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
     let out: [u8; 32] = [0; 32]
@@ -19,20 +22,24 @@ priv fn serial() -> [u8; 16] needs { std.sys.Random } fails { Failure } {
 }
 
 /// Write `tls/ca.pem`, `tls/server.pem` and `tls/server.key`. The authority's key is thrown away:
-/// it signs this one certificate and nothing else.
-pub fn make_certificates(home: str, host: str, now: std.time.Timestamp) needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+/// it signs this one certificate and nothing else. The certificate also names `id` in the domain, the usual
+/// place for the address that web applications share, and the names in `also`.
+pub fn make_certificates(home: str, host: str, now: std.time.Timestamp, also: Vec<str>) needs { std.sys.Fs, std.sys.Random } fails { Failure } {
     let day: i64 = 86_400_000_000_000
     let validity = tls.CertValidity { not_before: std.time.Timestamp { ns: now.ns - day }, not_after: std.time.Timestamp { ns: now.ns + 825 * day } }
     let ca_key = random32()?
     let leaf_key = random32()?
-    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "Bloodwood lab CA for $host", key: ca_key, serial: serial()?, validity }) catch { _ => fail failure("Cannot make a certificate authority") }
+    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "$OWN_AUTHORITY$host", key: ca_key, serial: serial()?, validity }) catch { _ => fail failure("Cannot make a certificate authority") }
     let authority = pki.read_certificate(ca) catch { _ => fail failure("Cannot read the new certificate authority") }
     if !tls.p256_scalar_valid(leaf_key) { fail failure("Cannot make a key for $host") }
     let point: std.bytes.Bytes = std.bytes.Bytes.new()
     tls.p256_public(leaf_key, mut point)
+    let domain = dir.fold(host[(host.find(".") ?? 0) + 1..].clone())
+    let names: Vec<str> = ["id.$domain"]
+    for n in also { if !names.contains(n) && n != host && n != domain { names.push(n.clone()) } }
     let covered = pki.encode_controller(pki.Issue {
         serial: serial()?.to_vec(), issuer: authority.subject.clone(), issuer_key_id: authority.key_id.clone(), from: validity.not_before.ns / 1_000_000_000,
-        until: validity.not_after.ns / 1_000_000_000, point: std.bytes.Bytes.into_vec(move point), host: host.clone(), domain: dir.fold(host[(host.find(".") ?? 0) + 1..].clone()),
+        until: validity.not_after.ns / 1_000_000_000, point: std.bytes.Bytes.into_vec(move point), host: host.clone(), domain, also: names,
     })
     let leaf = pki.encode_certificate(covered, tls.ecdsa_p256_sign(ca_key, std.crypto.sha256(covered)))
     let key_pem = tls.p256_pkcs8_pem(leaf_key) catch { _ => fail failure("Cannot encode the server key") }
@@ -44,6 +51,13 @@ pub fn make_certificates(home: str, host: str, now: std.time.Timestamp) needs { 
     write_private("$home/tls/server.key", key_pem)?
     std.sys.Fs.write("$home/tls/server.pem", chain) catch { _ => fail failure("Cannot write $home/tls/server.pem") }
     std.sys.Fs.write("$home/tls/ca.pem", tls.cert_pem(ca)) catch { _ => fail failure("Cannot write $home/tls/ca.pem") }
+}
+
+/// The names that this server's certificate is good for.
+pub fn certificate_names(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let chain = pem_blocks(std.sys.Fs.read("$home/tls/server.pem") ?? [], "CERTIFICATE")
+    if chain.is_empty() { return [] }
+    if (try pki.read_certificate(chain[0])).ok() is .Some(c) { c.host_names.map({ n => dir.fold(n) }) } else { [] }
 }
 
 pub fn load_tls(home: str, host: str) -> tls.TlsServer needs { std.sys.Fs } fails { Failure } {

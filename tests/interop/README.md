@@ -74,6 +74,9 @@ The `tickets` suite checks ticket rules with MIT Kerberos (`linux-tickets.sh`).
 The `armor` suite signs in with MIT Kerberos on a server that requires armoring
 (`linux-armor.sh`).
 
+The `takeover` suite gives two sites on Apache one address, kills the server that looks after it while somebody is signed in, and has a second server take over
+(`takeover.sh`, `linux-takeover.sh`, `takeover_check.py`). Only the first server's forwarding is switched, which is what a change in DNS does elsewhere.
+
 The `web` suite needs a client built on Microsoft's WCF libraries for .NET. Build it
 once with `tests/interop/adws/build.sh`, which needs the .NET 10 SDK. It is a test tool,
 and the only thing here that is not Blood, shell or Python.

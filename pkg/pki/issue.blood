@@ -12,6 +12,8 @@ pub struct Issue {
     pub point: Vec<u8>
     pub host: str
     pub domain: str
+    /// More host names that it serves.
+    pub also: Vec<str> = []
 }
 
 /// The part of a domain controller's certificate that is signed, with ECDSA and SHA-256. It serves
@@ -56,6 +58,7 @@ pub fn encode_controller(c: Issue) -> Vec<u8> {
     let ss = s.open(asn1.SEQ)
     s.text(asn1.ctx_prim(2), c.host)
     s.text(asn1.ctx_prim(2), c.domain)
+    for n in c.also { s.text(asn1.ctx_prim(2), n) }
     let o = s.open(asn1.ctx(0))
     put_oid(mut s, "1.3.6.1.5.2.2")
     let ov = s.open(asn1.ctx(0))

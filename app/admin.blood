@@ -8,7 +8,7 @@ pub struct Args {
 }
 
 /// Options that stand alone.
-priv const SWITCHES: [str; 12] = ["keep-old", "stop-old", "with-contents", "public", "disabled", "distribution", "enforced", "help", "not-enforced", "off", "on", "seize"]
+priv const SWITCHES: [str; 13] = ["keep-old", "stop-old", "with-contents", "public", "disabled", "distribution", "enforced", "help", "not-enforced", "off", "on", "seize", "anyway"]
 
 pub fn Args.parse(list: Vec<str>) -> Args fails { Failure } {
     let a = Args { words: [], options: Map.new() }
@@ -120,7 +120,7 @@ pub fn admin(mut c: Client, home: str, a: Args) -> bool needs { std.sys.Net, std
         "certificate" => c.certificates(p, verb, a)?
         "passkey" => c.passkeys(p, verb, a)?
         "app" => {
-            c.applications(p, verb, a)?
+            c.applications(p, home, verb, a)?
             // Easily forgotten, and the application only shows an error.
             let on = if (try read_settings(std.sys.Fs.read_text("$home/bloodwood.conf") ?? "")) is .Ok(s) { s.openid && s.passkeys } else { true }
             if verb == "add" && !on { say("Nobody can sign in with it yet: set passkeys = true and openid = true in $home/bloodwood.conf, and start the server again") }

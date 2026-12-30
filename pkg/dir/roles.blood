@@ -7,10 +7,22 @@
 namespace dir
 
 @derive(Copy, Eq, Show)
-pub enum Role { Schema, Naming, Pdc, Rid, Infrastructure }
+pub enum Role {
+    Schema, Naming, Pdc, Rid, Infrastructure
+    /// Looks after the address that web applications know, if they share one. Active Directory has no such role.
+    Web
+}
 
 /// In the order that the directory replication interface lists them.
 pub const ROLES: [Role; 5] = [.Schema, .Naming, .Pdc, .Rid, .Infrastructure]
+
+/// Every role that can be moved. The last one is only there while there is an address to look after.
+pub const MOVABLE: [Role; 6] = [.Schema, .Naming, .Pdc, .Rid, .Infrastructure, .Web]
+
+/// Where the shared address of web applications is, below "Services", and what marks its entry.
+pub const WEB_FOLDER: str = "OpenID Connect"
+pub const WEB_ADDRESS: str = "Sign-in address"
+pub const WEB_KIND: str = "bloodwood-openid-address"
 
 /// RIDs left out when the RID master role is seized, or its holder has gone back in time. Blocks may have been
 /// handed out that nobody here has heard of. There are a thousand million, so this can happen often.
@@ -24,6 +36,7 @@ pub fn Role.name(r: Role) -> str {
         .Pdc => "PDCEmulator"
         .Rid => "RIDMaster"
         .Infrastructure => "InfrastructureMaster"
+        .Web => "WebSignIn"
     }
 }
 
@@ -35,11 +48,12 @@ pub fn Role.operation(r: Role) -> str {
         .Pdc => "becomePdc"
         .Rid => "becomeRidMaster"
         .Infrastructure => "becomeInfrastructureMaster"
+        .Web => "becomeWebSignIn"
     }
 }
 
 pub fn role_named(name: str) -> Option<Role> {
-    for r in ROLES { if r.name() == name { return .Some(r) } }
+    for r in MOVABLE { if r.name() == name { return .Some(r) } }
     .None
 }
 
@@ -48,7 +62,7 @@ pub fn role_of_operation(attr: str) -> Option<Role> {
     let a = fold(attr)
     // The difference between these two only shows in a domain with Windows NT 4.0 servers.
     if a == "becomepdcwithcheckpoint" { return .Some(.Pdc) }
-    for r in ROLES { if fold(r.operation()) == a { return .Some(r) } }
+    for r in MOVABLE { if fold(r.operation()) == a { return .Some(r) } }
     .None
 }
 
@@ -60,6 +74,8 @@ priv fn Role.right(r: Role) -> sec.Guid {
         .Pdc => "bae50096-4752-11d1-9052-00c04fc2d4cf"
         .Rid => "d58d5f36-0a98-11d1-adbb-00c04fd8d5cd"
         .Infrastructure => "cc17b1fb-33d9-11d2-97d4-00c04fd8d5cd"
+        // Bloodwood's own. Whoever has full control of the entry has it.
+        .Web => "c0399e5b-2a31-4024-bb25-da5e99dbcc80"
     })
 }
 
@@ -71,6 +87,14 @@ pub fn Dit.role_object(d: Dit, r: Role) -> Option<u64> {
         .Pdc => .Some(d.heads.domain)
         .Rid => d.rid_manager()
         .Infrastructure => d.child_named(d.heads.domain, "Infrastructure")
+        .Web => {
+            let .Some(services) = d.child_named(d.heads.config, "Services") else { return .None }
+            let .Some(folder) = d.child_named(services, WEB_FOLDER) else { return .None }
+            let .Some(id) = d.child_named(folder, WEB_ADDRESS) else { return .None }
+            let .Some(o) = d.get(id) else { return .None }
+            let .Some(kind) = d.schema.attr_id("serviceClassName") else { return .None }
+            if o.is_deleted() || o.values(kind).map({ v => bytes_text(v) }) != [WEB_KIND.clone()] { .None } else { .Some(id) }
+        }
     }
 }
 
@@ -122,6 +146,7 @@ pub fn Dit.check_seizure(mut d: Dit, v: Viewer, before: Obj, mut o: Obj, m: Mod)
         "domainDNS" => .Some(.Pdc)
         "rIDManager" => .Some(.Rid)
         "infrastructureUpdate" => .Some(.Infrastructure)
+        _ if d.role_object(.Web) == .Some(before.id) => .Some(.Web)
         _ => .None
     }
     let .Some(role) = r else { fail fault(UNWILLING, 0x57, "This object does not stand for a role") }

@@ -127,7 +127,7 @@ pub fn load(mut db: kv.KvDb, move key: Vec<u8>) -> dir.Dit needs { std.sys.Fs, s
 /// keeping the server from starting.
 pub fn saved_sessions(mut db: kv.KvDb) -> Option<Vec<(Vec<u8>, Vec<u8>)>> needs { std.sys.Fs } {
     let out: Vec<(Vec<u8>, Vec<u8>)> = []
-    let _ = db.scan_prefix_each([dc.SESSION_KEY], { key, value => out.push((key.to_vec(), value.to_vec())) }) catch { _ => return .None }
+    for kind in [dc.SESSION_KEY, dc.SHARED_KEY] { let _ = db.scan_prefix_each([kind], { key, value => out.push((key.to_vec(), value.to_vec())) }) catch { _ => return .None } }
     .Some(out)
 }
 

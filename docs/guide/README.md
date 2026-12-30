@@ -13,6 +13,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 | [Signing in](sign-in.md) | Kerberos, SPAKE, armoring, Kerberos over HTTPS, delegation, tickets |
 | [Passkeys](passkeys.md) | The account site, where people add passkeys and sign in with them |
 | [Web applications](web-applications.md) | OpenID Connect: let web applications sign people in with their account |
+| [Keep web applications going when a server is lost](sign-in-address.md) | One address for all of them, which another server can take over |
 | [Sign-in with certificates](../certificates.md) | Smart cards and other certificates |
 | [DNS and sites](dns.md) | Zones, records, forwarding, sites and subnets |
 | [Several servers](servers.md) | Add a server, replication, operations master roles, a server that is gone, was away or went back in time |

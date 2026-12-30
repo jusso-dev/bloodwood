@@ -59,7 +59,7 @@ meanwhile goes to `CN=LostAndFound`.
 
 ## Operations master roles
 
-Five jobs can only be done by one server at a time:
+Some jobs can only be done by one server at a time:
 
 | Role | What it does |
 |---|---|
@@ -68,6 +68,7 @@ Five jobs can only be done by one server at a time:
 | `pdc` | The last word on passwords, and the master copy of the Group Policy files |
 | `rid` | Hands out numbers for new accounts |
 | `infrastructure` | Has no work in a forest of one domain |
+| `web` | Looks after the [address that web applications share](sign-in-address.md). It is only there while there is such an address |
 
 ```sh
 bloodwood roles --home "$FIRST"
@@ -100,10 +101,11 @@ role or still answers, and it cannot remove the server that you run it on.
 - It removes what the server had written into DNS itself. Records that somebody made and that lead to it, such as an
   alias, stay. The command lists them, so that you can change them.
 - An address that another server has too, because it is the replacement, stays.
-- **Web applications that signed people in through the lost server** cannot do that any more, and hear of no sign-outs. The
-  servers that are left do not know who is signed in there. Set each application up for another server
-  ([guide](web-applications.md#set-up-the-application)), and end its old sessions in the application itself. This matters most for
-  people who have just left.
+- **Web applications with a [shared address](sign-in-address.md)** go on: `roles take all --seize` has moved it here. See
+  [what becomes of what](sign-in-address.md#the-server-is-lost).
+- **Web applications that were set up with the lost server's own address** cannot sign anybody in any more, and hear of no sign-outs. Set each one up
+  with [an address for all servers](sign-in-address.md), and end its old sessions in the application itself. This matters most for people who
+  have just left.
 
 **Never start the lost server again.** To replace it, [join a new one](#add-a-server) with an empty folder. It can have
 the same name.

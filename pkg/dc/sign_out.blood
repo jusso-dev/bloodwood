@@ -25,6 +25,8 @@ priv const UNHEARD_EACH: u64 = 20
 /// Why an application hears nothing.
 priv const NO_ADDRESS: str = "it has no address for sign-outs"
 priv const NOT_THERE: str = "it was deleted or its entry is damaged"
+/// How long an account may take to come from another server after a session of its own.
+priv const LATE_ACCOUNT: i64 = 3600
 /// Lines in one answer about who is signed in.
 priv const MOST_SHOWN: u64 = 500
 /// Seconds before each new try, and before every one after those.
@@ -35,6 +37,9 @@ priv const AT_A_TIME: u64 = 200
 /// What the records of sessions begin with in the server's database. They are this server's own business, and other
 /// servers do not get them: only this one has the key and the address that its applications trust.
 pub const SESSION_KEY: u8 = 0x77
+/// The same for those of the shared address, which other servers do get. A version from before there was one leaves them
+/// alone, and does not take them for its own.
+pub const SHARED_KEY: u8 = 0x78
 
 /// A session that an application has because of a sign-in here.
 priv struct Link {
@@ -48,6 +53,10 @@ priv struct Link {
     password: str
     key: Vec<u8>
     since: i64
+    /// The shared address, if the application knows this server by that. Empty for the server's own.
+    at: str
+    /// The server where it began.
+    by: str
     /// Why it has ended, if there was no room for the notice yet, or no address to send it to. Then `since` is when that was.
     over: str = ""
 }
@@ -58,6 +67,10 @@ priv struct Notice {
     app_id: str
     person: str
     session: str
+    /// As in [[Link]].
+    issuer: str
+    /// The server where the session ended.
+    by: str
     /// When the session ended, when to try next, and how often that was.
     at: i64
     next: i64 = 0
@@ -68,7 +81,7 @@ priv struct Notice {
 
 /// Either of the two, as it is saved.
 @derive(std.Json)
-priv struct Kept { app: str, app_id: str, person: str, visit: str, password: str, key: str, since: i64, ended: i64, over: str }
+priv struct Kept { app: str, app_id: str, person: str, visit: str, password: str, key: str, since: i64, ended: i64, over: str, at: Option<str>, by: Option<str> }
 
 /// Notices for one application, ready to be sent.
 pub struct Errands { pub app: str, pub url: str, pub tokens: Vec<str>, pub sessions: Vec<str> }
@@ -94,9 +107,10 @@ priv struct ByeShown { app: str, ask: bool, go: str }
 fn Core.link(mut c: Core, a: App, g: Grant, person: str) -> str needs { std.sys.Random } {
     let mine: Vec<(i64, str)> = []
     let same: str = ""
+    let at = c.site.at.clone()
     c.site.links.for_each { k, l =>
         if l.account == g.account && l.over.is_empty() {
-            if l.visit == g.visit && l.app_id == a.id { same = k.clone() }
+            if l.visit == g.visit && l.app_id == a.id && l.at == at { same = k.clone() }
             mine.push((l.since, k.clone()))
         }
     }
@@ -112,12 +126,15 @@ fn Core.link(mut c: Core, a: App, g: Grant, person: str) -> str needs { std.sys.
         return ""
     }
     let id = url64(std.sys.Random.bytes(16) catch { _ => return "" })
-    let _ = c.site.links.insert(id.clone(), Link { app: a.name.clone(), app_id: a.id.clone(), account: g.account, person: person.clone(), visit: g.visit.clone(), password: g.password.clone(), key: g.key.clone(), since: c.dit.now })
+    let _ = c.site.links.insert(id.clone(), Link { app: a.name.clone(), app_id: a.id.clone(), account: g.account, person: person.clone(), visit: g.visit.clone(), password: g.password.clone(), key: g.key.clone(), since: c.dit.now, at: c.site.at.clone(), by: c.host_name() })
     c.to_save(id)
     id
 }
 
-fn Core.to_save(mut c: Core, session: str) { let _ = c.site.unsaved.insert(session.clone(), true) }
+fn Core.to_save(mut c: Core, session: str) {
+    let _ = c.site.unsaved.insert(session.clone(), true)
+    c.note_change(session)
+}
 
 priv fn Core.forget_link(mut c: Core, session: str) {
     let _ = c.site.links.remove(session)
@@ -136,7 +153,7 @@ priv fn Core.unlink(mut c: Core, session: str, why: str) {
         // The person may be in there still. So it is not forgotten, and administrators can see it.
         if !l.over.is_empty() { return }
         c.log("'$who' is signed out, but the application '${l.app}' cannot hear of it, because $deaf: $why")
-        let _ = c.site.links.insert(session.clone(), Link { over: why.clone(), since: c.dit.now, ..l.clone() })
+        let _ = c.site.links.insert(session.clone(), Link { over: why.clone(), since: c.dit.now, by: c.host_name(), ..l.clone() })
         return c.to_save(session)
     }
     let n: u64 = 0
@@ -145,14 +162,14 @@ priv fn Core.unlink(mut c: Core, session: str, why: str) {
         // It has ended all the same. The next rounds try to find room for it.
         if l.over.is_empty() {
             c.log("the application '${l.app}' cannot be told that '$who' is signed out before some of the $n notices that wait for it are gone")
-            let _ = c.site.links.insert(session.clone(), Link { over: why.clone(), since: c.dit.now, ..l.clone() })
+            let _ = c.site.links.insert(session.clone(), Link { over: why.clone(), since: c.dit.now, by: c.host_name(), ..l.clone() })
             c.to_save(session)
         }
         return
     }
     c.forget_link(session)
     c.log("telling the application '${l.app}' that '$who' is signed out: $why")
-    c.site.notices.push(Notice { app: l.app.clone(), app_id: l.app_id.clone(), person: l.person.clone(), session: session.clone(), at: if l.over.is_empty() { c.dit.now } else { l.since } })
+    c.site.notices.push(Notice { app: l.app.clone(), app_id: l.app_id.clone(), person: l.person.clone(), session: session.clone(), issuer: l.at.clone(), by: c.host_name(), at: if l.over.is_empty() { c.dit.now } else { l.since } })
 }
 
 /// The sessions that applications have from one browser.
@@ -196,6 +213,7 @@ priv fn Core.forget_old_links(mut c: Core) {
     let now = c.dit.now
     if !c.clock_steady || (now >= c.site.aged_at && now - c.site.aged_at < 60) { return }
     c.site.aged_at = now
+    c.trim_changes()
     let old: Vec<str> = []
     let late: Vec<str> = []
     c.site.links.for_each { k, l =>
@@ -270,6 +288,15 @@ pub fn Core.review_links(mut c: Core) {
     for _ in 0u64..std.num.max(AT_A_TIME, c.site.links.len() / 10) {
         let .Some(k) = (try c.site.review.pop()).ok() else { return }
         let .Some(l) = c.site.links.get_cloned(k) else { continue }
+        // Those of the shared address are for the server that looks after it.
+        if !l.at.is_empty() && !c.leads() { continue }
+        if l.account == 0 {
+            // It came from another server before the account did.
+            let there: u64 = if (try sec.Guid.parse(l.person)).ok() is .Some(g) { c.dit.by_guid(g) ?? 0 } else { 0 }
+            if there == 0 && now >= l.since && now - l.since < LATE_ACCOUNT { continue }
+            let _ = c.site.links.insert(k.clone(), Link { account: there, ..l.clone() })
+            l.account = there
+        }
         if !l.over.is_empty() {
             c.unlink(k, l.over)
             continue
@@ -302,7 +329,7 @@ pub fn Core.next_errands(mut c: Core, busy: Vec<str>, most: u64) -> Option<Erran
     let mine: Vec<Notice> = []
     for n in c.site.notices {
         // Somebody may have set the clock back since.
-        let waits = n.next > now && n.next - now <= PAUSES[PAUSES.len() - 1]
+        let waits = !n.issuer.is_empty() && !c.leads() || n.next > now && n.next - now <= PAUSES[PAUSES.len() - 1]
         if n.busy || waits || busy.contains(n.app) || (!out.app.is_empty() && n.app != out.app) {
             left.push(n.clone())
             continue
@@ -339,7 +366,7 @@ priv fn Core.notice_token(c: Core, n: Notice, point: Vec<u8>) -> str needs { Tok
     let what = openid.Members.new()
     what.object(openid.SIGNED_OUT, openid.Members.new())
     let m = openid.Members.new()
-    m.text("iss", c.issuer())
+    m.text("iss", if n.issuer.is_empty() { c.own_address() } else { n.issuer.clone() })
     m.text("aud", n.app)
     m.number("iat", c.dit.now)
     m.number("exp", c.dit.now + NOTICE_LIFE)
@@ -389,8 +416,8 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
     if !trouble.is_empty() { let _ = c.site.troubles.insert(app.clone(), trouble) } else if told { c.no_trouble(app) }
 }
 
-priv fn record_key(session: str) -> Vec<u8> {
-    let k: Vec<u8> = [SESSION_KEY]
+priv fn record_key(session: str, shared: bool) -> Vec<u8> {
+    let k: Vec<u8> = [if shared { SHARED_KEY } else { SESSION_KEY }]
     k.push_str(session)
     k
 }
@@ -401,12 +428,53 @@ fn Core.link_writes(c: Core, most: u64) -> Vec<(str, dir.Write)> {
     for k in c.site.unreadable { out.push(("", dir.Write { key: k.clone(), value: .None })) }
     for k in c.site.unsaved.keys() {
         if out.len() >= most { break }
-        let r: Option<Kept> = .None
-        if c.site.links.get_cloned(k) is .Some(l) { r = .Some(Kept { app: l.app.clone(), app_id: l.app_id.clone(), person: l.person.clone(), visit: l.visit.clone(), password: l.password.clone(), key: url64(l.key), since: l.since, ended: 0, over: l.over.clone() }) }
-        for n in c.site.notices { if n.session == k { r = .Some(Kept { app: n.app.clone(), app_id: n.app_id.clone(), person: n.person.clone(), visit: "", password: "", key: "", since: n.at, ended: n.at, over: "" }) } }
-        out.push((k.clone(), dir.Write { key: record_key(k), value: if r is .Some(x) { .Some(dir.text_bytes(std.json.encode(x))) } else { .None } }))
+        let r = c.record_of(k)
+        let shared = if r is .Some(x) { !(x.at.clone() ?? "").is_empty() } else { false }
+        // It is in one place only, also after it has moved to the other.
+        for place in [false, true] { out.push((k.clone(), dir.Write { key: record_key(k, place), value: if r is .Some(x) && place == shared { .Some(dir.text_bytes(std.json.encode(x))) } else { .None } })) }
     }
     out
+}
+
+/// A session or a notice, as it is saved.
+fn Core.record_of(c: Core, k: str) -> Option<Kept> {
+    for n in c.site.notices { if n.session == k { return .Some(Kept { app: n.app.clone(), app_id: n.app_id.clone(), person: n.person.clone(), visit: "", password: "", key: "", since: n.at, ended: n.at, over: "", at: .Some(n.issuer.clone()), by: .Some(n.by.clone()) }) } }
+    if c.site.links.get_cloned(k) is .Some(l) { .Some(Kept { app: l.app.clone(), app_id: l.app_id.clone(), person: l.person.clone(), visit: l.visit.clone(), password: l.password.clone(), key: url64(l.key), since: l.since, ended: 0, over: l.over.clone(), at: .Some(l.at.clone()), by: .Some(l.by.clone()) }) } else { .None }
+}
+
+/// This server's own address has become the one that all share. So its sessions are for whoever looks after that.
+fn Core.adopt_own(mut c: Core, address: str) {
+    let mine: Vec<str> = []
+    c.site.links.for_each { k, l => if l.at.is_empty() { mine.push(k.clone()) } }
+    for n in c.site.notices { if n.issuer.is_empty() { mine.push(n.session.clone()) } }
+    if mine.is_empty() { return }
+    for k in mine { if c.site.links.get_cloned(k) is .Some(l) { let _ = c.site.links.insert(k.clone(), Link { at: address.clone(), by: c.host_name(), ..l.clone() }) } }
+    c.site.notices = c.site.notices.map({ n => if n.issuer.is_empty() { Notice { issuer: address.clone(), by: c.host_name(), ..n.clone() } } else { n.clone() } })
+    for k in mine { c.to_save(k) }
+}
+
+/// How many sessions and how many waiting sign-outs belong to the shared address.
+fn Core.shared_counts(c: Core) -> (u64, u64) {
+    let open: u64 = 0
+    let ended: u64 = 0
+    c.site.links.for_each { _, l => if !l.at.is_empty() { if l.over.is_empty() { open += 1 } else { ended += 1 } } }
+    for n in c.site.notices { if !n.issuer.is_empty() { ended += 1 } }
+    (open, ended)
+}
+
+fn Core.drop_record(mut c: Core, session: str) {
+    let _ = c.site.links.remove(session)
+    c.site.notices.retain({ n => n.session != session })
+    c.to_save(session)
+}
+
+/// Take up a record that another server sent. Returns whether it could be read.
+fn Core.take_record(mut c: Core, session: str, text: str) -> bool {
+    let k = std.json.decode<Kept>(text) catch { _ => return false }
+    if session.is_empty() || k.since <= 0 || k.ended < 0 || (k.at.clone() ?? "").is_empty() { return false }
+    c.put_kept(session, k)
+    c.to_save(session)
+    true
 }
 
 /// Save what has changed about sessions, before anybody relies on it. When that cannot be done now, sign-ins go on,
@@ -425,6 +493,12 @@ pub fn Core.keep_links(mut c: Core) needs { Store } {
     }
 }
 
+priv fn Core.put_kept(mut c: Core, session: str, k: Kept) {
+    if k.ended > 0 { return c.site.notices.push(Notice { app: k.app.clone(), app_id: k.app_id.clone(), person: k.person.clone(), session: session.clone(), issuer: k.at.clone() ?? "", by: k.by.clone() ?? "", at: k.ended }) }
+    let account: u64 = if (try sec.Guid.parse(k.person)).ok() is .Some(g) { c.dit.by_guid(g) ?? 0 } else { 0 }
+    let _ = c.site.links.insert(session.clone(), Link { app: k.app.clone(), app_id: k.app_id.clone(), account, person: k.person.clone(), visit: k.visit.clone(), password: k.password.clone(), key: from_url64(k.key), since: k.since, over: k.over.clone(), at: k.at.clone() ?? "", by: k.by.clone() ?? "" })
+}
+
 /// Take up the sessions from before the server stopped. One that cannot be read is dropped, and keeps nobody from
 /// signing in. Returns how many sessions and how many notices there are, and how many were dropped.
 pub fn Core.load_links(mut c: Core, list: Vec<(Vec<u8>, Vec<u8>)>) -> (u64, u64, u64) {
@@ -434,14 +508,10 @@ pub fn Core.load_links(mut c: Core, list: Vec<(Vec<u8>, Vec<u8>)>) -> (u64, u64,
         let good = false
         if (try std.json.decode<Kept>(dir.bytes_text(r.1))).ok() is .Some(k) {
             // A name that is not text could never be found again, and no time can be before 1970.
-            if r.0 == record_key(session) && !session.is_empty() && k.since > 0 && k.ended >= 0 {
+            if (r.0 == record_key(session, false) || r.0 == record_key(session, true)) && !session.is_empty() && k.since > 0 && k.ended >= 0 {
                 good = true
-                if k.ended > 0 {
-                    c.site.notices.push(Notice { app: k.app.clone(), app_id: k.app_id.clone(), person: k.person.clone(), session, at: k.ended })
-                } else {
-                    let account: u64 = if (try sec.Guid.parse(k.person)).ok() is .Some(g) { c.dit.by_guid(g) ?? 0 } else { 0 }
-                    let _ = c.site.links.insert(session, Link { app: k.app.clone(), app_id: k.app_id.clone(), account, person: k.person.clone(), visit: k.visit.clone(), password: k.password.clone(), key: from_url64(k.key), since: k.since, over: k.over.clone() })
-                }
+                c.put_kept(session, k)
+                c.note_change(session)
             }
         }
         if !good {
@@ -464,7 +534,9 @@ fn Core.app_status(c: Core) -> str {
     for a in waiting.keys() { if !names.contains(a) { names.push(a.clone()) } }
     names.sort()
     // No client ID looks like the first one, so a program that does not know the line passes it over.
-    let out: str = "=\t${c.issuer()}\t${if c.config.openid && c.config.passkeys { "on" } else { "off" }}\t${c.host_name()}\n"
+    let shared = c.shared_address()
+    let out: str = "=\t${if shared.is_empty() { c.own_address() } else { shared }}\t${if c.config.openid && c.config.passkeys { "on" } else { "off" }}\t${c.host_name()}\n"
+    out.push(c.lead_status())
     for a in names {
         let w = waiting.get_cloned(a) ?? 0
         out.push("$a\t${open.get_cloned(a) ?? 0}\t$w\t${if w == 0 { "" } else { c.why_unheard(a) }}\n")
@@ -479,7 +551,7 @@ priv fn Core.why_unheard(c: Core, app: str) -> str {
 }
 
 /// Text for one field of a line.
-priv fn one_field(s: str) -> str {
+fn one_field(s: str) -> str {
     let out: Vec<u8> = []
     for b in std.bytes.of_str(s) { out.push(if b < 0x20 || b == 0x7f { '?' } else { b }) }
     dir.bytes_text(out)

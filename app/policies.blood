@@ -93,22 +93,33 @@ pub fn Client.group_policies(mut c: Client, base: str, verb: str, a: Args) needs
 
 /// The five operations masters and who holds them.
 pub fn Client.roles(mut c: Client, base: str, config: str) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
-    for r in [("schema", "CN=Schema,$config"), ("domain naming", "CN=Partitions,$config"), ("PDC emulator", base.clone()), ("RID", "CN=RID Manager$$,CN=System,$base"), ("infrastructure", "CN=Infrastructure,$base")] {
+    for r in [("schema", "CN=Schema,$config"), ("domain naming", "CN=Partitions,$config"), ("PDC emulator", base.clone()), ("RID", "CN=RID Manager$$,CN=System,$base"), ("infrastructure", "CN=Infrastructure,$base"), ("web sign-in", web_place(config))] {
+        // This one is only there once web applications share an address.
+        if r.0 == "web sign-in" && !c.has_web_role(config)? { continue }
         let row = c.find(r.1, 0, .Present("objectClass"), ["fSMORoleOwner"], [])?
-        say("${r.0}\t${if row.is_empty() { "?" } else { row[0].text("fSMORoleOwner") }}")
+        say("${r.0}\t${if row.is_empty() { "?" } else if row[0].text("fSMORoleOwner").is_empty() { "nobody" } else { row[0].text("fSMORoleOwner") }}")
     }
 }
+
+/// The entry of the address that web applications share, if there is one.
+pub fn web_place(config: str) -> str { "CN=${dir.WEB_ADDRESS},CN=${dir.WEB_FOLDER},CN=Services,$config" }
+
+pub fn Client.has_web_role(mut c: Client, config: str) -> bool needs { std.sys.Net } fails { Failure } { !c.find("CN=Services,$config", 2, equal("serviceClassName", dir.WEB_KIND), ["cn"], [])?.is_empty() }
 
 /// Move roles to the server that this command talks to.
 pub fn Client.take_roles(mut c: Client, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
     let names: Vec<str> = a.words.slice(2, std.num.max(2, a.words.len()))
-    if names.is_empty() { fail failure("Name a role: schema, naming, pdc, rid, infrastructure or all") }
-    if names == ["all"] { names = ["schema", "naming", "pdc", "rid", "infrastructure"] }
+    if names.is_empty() { fail failure("Name a role: schema, naming, pdc, rid, infrastructure, web or all") }
     let root = c.find("", 0, .Present("objectClass"), ["dsServiceName", "defaultNamingContext", "configurationNamingContext"], [])?
     if root.len() != 1 { fail failure("The server gave no root entry") }
     let me = root[0].text("dsServiceName")
     let base = root[0].text("defaultNamingContext")
     let config = root[0].text("configurationNamingContext")
+    if names == ["all"] {
+        // People wait for this one, so it does not wait for the others.
+        names = if c.has_web_role(config)? { ["web"] } else { [] }
+        for n in ["schema", "naming", "pdc", "rid", "infrastructure"] { names.push(n.clone()) }
+    }
     for n in names {
         let r: (dir.Role, str) = match n {
             "schema" => (.Schema, "CN=Schema,$config")
@@ -116,8 +127,10 @@ pub fn Client.take_roles(mut c: Client, a: Args) needs { std.sys.Net, std.sys.St
             "pdc" => (.Pdc, base.clone())
             "rid" => (.Rid, "CN=RID Manager$$,CN=System,$base")
             "infrastructure" => (.Infrastructure, "CN=Infrastructure,$base")
+            "web" => (.Web, web_place(config))
             _ => fail failure("There is no role called '$n'")
         }
+        if r.0 is .Web && !c.has_web_role(config)? { fail failure("Web applications share no address, so there is no such role. 'bloodwood app address' makes one") }
         let value: Vec<u8> = b"1".to_vec()
         if r.0 is .Pdc { value = c.find(base, 0, .Present("objectClass"), ["objectSid"], [])?[0].values("objectSid")[0].clone() }
         let o = c.try_call(.Modify { dn: "", mods: [dir.Mod { kind: .Add, attr: r.0.operation(), values: [value] }] })?

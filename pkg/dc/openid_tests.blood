@@ -743,7 +743,7 @@ test "what an application asked for in vain is written down, but not without end
 layer Kept1(disk: view std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): Store {
     fn save(writes: Vec<dir.Write>) {
         for w in writes {
-            if w.key.is_empty() || w.key[0] != SESSION_KEY { continue }
+            if w.key.is_empty() || (w.key[0] != SESSION_KEY && w.key[0] != SHARED_KEY) { continue }
             let name = dir.bytes_text(w.key)
             std.sync.Shared.with_mutex(disk, { mut d => if w.value is .Some(v) { let _ = d.insert(name.clone(), v.clone()) } else { let _ = d.remove(name) } })
         }
@@ -801,7 +801,7 @@ priv fn waits_for_room(disk: view std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8
     assert b.send(mut c, "/account/password", ANN).0 == "200"
     let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
     let id = if c.app("wiki") is .Some(a) { a.id.clone() } else { "" }
-    for i in 0u64..MOST_NOTICES { c.site.notices.push(Notice { app: "wiki", app_id: id.clone(), person: "x", session: "other$i", at: c.dit.now }) }
+    for i in 0u64..MOST_NOTICES { c.site.notices.push(Notice { app: "wiki", app_id: id.clone(), person: "x", session: "other$i", issuer: "", by: "", at: c.dit.now }) }
     assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.links.len() == 1 && c.app_status().contains("\nwiki\t0\t5001\t") && c.logged("before some of the 5000")
     // The same browser does not get the session that has ended.
     assert b.send(mut c, "/account/password", ANN).0 == "200" && in_json(claims_of(to_wiki(mut b, mut c)), "sid") != session
@@ -917,5 +917,491 @@ test "the old secret works until it is stopped" {
         // Without a present one the old one is nothing.
         change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("old-secret=${visit_key("s3cret:%")}")])?
         assert go_on(mut Browser {}, mut c, query("wiki", "")).0 == "400"
+    }
+}
+
+priv const SHARED: str = "https://id.corp.example.test:10443"
+priv const SHARED_AT: str = "CN=Sign-in address,$APPS"
+
+/// A request of an application, for whichever address it has.
+priv fn app_asks(mut c: Core, method: str, address: str, path: str, form: str) -> (str, str) needs { Store, TokenKey, std.sys.Random } {
+    let h: Vec<(str, str)> = [("host", address[8..].clone()), ("content-type", "application/x-www-form-urlencoded"), ("authorization", "Basic ${std.enc.base64_str(std.bytes.of_str("wiki:s3cret%3A%25"), .Standard)}")]
+    let t = dir.bytes_text(c.answer_openid(http.Request { method: method.clone(), path: path.clone(), headers: h, body: dir.text_bytes(form) }))
+    let body: str = t[(t.find("\r\n\r\n") ?? 0) + 4..].clone()
+    (t[9..12].clone(), body)
+}
+
+/// Two servers with the wiki, which knows them by the shared address. The first one looks after it.
+priv fn two_at_one_address() -> (Core, Core, dir.Viewer) needs { Store, std.sys.Random, std.sys.Fs } fails { dir.Fault, dir.Corrupt, std.sys.IoError, std.Malformed } {
+    let a = hearing_lab()?
+    a.config.tls_names = ["dc1.corp.example.test", "id.corp.example.test"]
+    a.dit.begin()
+    let _ = a.dit.add(dir.Viewer.system(), SHARED_AT, [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", dir.WEB_KIND), dir.put("serviceBindingInformation", SHARED)], dir.How {})?
+    let id = sec.Guid { b: [9; 16] }
+    let made = a.dit.add_controller("dc2", id, "another-machine-secret")?
+    let _ = a.dit.commit()
+    let d = dir.adopt(a.dit.changes([]), std.crypto.SipKey.from_bytes([3; 16]), Vec.filled(32, 4), id, made.0, made.1, a.dit.now)?
+    let _ = d.commit()
+    let b = Core.new(move d, a.config.clone())
+    b.config.passkey_origins = ["https://dc2.corp.example.test:10443"]
+    b.clock_steady = true
+    let account = a.dit.by_guid(made.1) ?? 0
+    (a, b, dir.Viewer.new(a.dit.token_for(account), account))
+}
+
+priv fn at_shared() -> Browser { Browser { origin: SHARED, host: SHARED[8..].clone() } }
+
+/// Let one server have everything that the other knows.
+priv fn passes_on(mut to: Core, mut from: Core) needs { Store, Files, std.sys.Random } fails { dir.Fault } { let _ = to.take_changes(from.dit.changes_for(dir.decode_known(to.dit.known()) catch { _ => fail dir.fault(dir.OTHER, 0, "") }))? }
+
+/// Sign in to the wiki by the shared address. Returns the claims in the ID token.
+priv fn by_shared(mut b: Browser, mut c: Core) -> str needs { Store, TokenKey, PublicKeys, std.sys.Random } {
+    let r = go_on(mut b, mut c, query("wiki", ""))
+    if r.0 != "200" { return "" }
+    claims_of(in_json(app_asks(mut c, "POST", SHARED, "/openid/token", trade_form(from_url(r.1, "code"), "")).1, "id_token"))
+}
+
+test "one server at a time answers for the shared address" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        let own2 = "https://dc2.corp.example.test:10443"
+        // Nobody has it yet, so nobody answers.
+        for x in [app_asks(mut a, "GET", SHARED, "/openid/keys", ""), app_asks(mut b, "GET", SHARED, "/openid/keys", "")] { assert x.0 == "503" && x.1.contains("temporarily_unavailable") && x.1.contains("No server looks after") }
+        assert a.lead_status().contains("\tnobody\n") && (try a.role_path(dir.Viewer.system(), .Web)).is_err()
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        assert a.leads() && a.logged("this server looks after $SHARED now") && a.dit.role_owner(.Web) == .Some(a.dit.heads.dsa)
+        passes_on(mut b, mut a)?
+        assert !b.leads() && b.lead_status() == "@\t$SHARED\tdc1.corp.example.test\tthere\n#\t0\t0\t\n%\t0\t\t\n"
+        // The one in charge signs people in, and names the address that they came to.
+        assert in_json(app_asks(mut a, "GET", SHARED, "/.well-known/openid-configuration", "").1, "issuer") == SHARED
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let claims = by_shared(mut p, mut a)
+        assert in_json(claims, "iss") == SHARED && in_json(claims, "sid").len() == 22
+        // What was given at one address is nothing at the other.
+        let code = from_url(go_on(mut p, mut a, query("wiki", "")).1, "code")
+        assert app_asks(mut a, "POST", SITE, "/openid/token", trade_form(code, "")).1.contains("invalid_grant")
+        // The other one refuses for the shared address, also the people, and goes on for its own.
+        let q = at_shared()
+        let no = q.send(mut b, "/account/password", ANN)
+        assert no.0 == "503" && no.1.contains("Another server looks after this address") && q.cookie.is_empty()
+        for path in ["/openid/keys", "/.well-known/openid-configuration", "/openid/userinfo", "/openid/token"] { assert app_asks(mut b, "GET", SHARED, path, "").0 == "503" }
+        assert app_asks(mut b, "GET", SHARED, "/openid/authorize", "").0 == "200"
+        assert in_json(app_asks(mut b, "GET", own2, "/.well-known/openid-configuration", "").1, "issuer") == own2
+        let r = Browser { origin: own2.clone(), host: own2[8..].clone() }
+        assert r.send(mut b, "/account/password", ANN).0 == "200" && go_on(mut r, mut b, query("wiki", "")).0 == "200"
+        // A page elsewhere cannot use the address either.
+        let evil = Browser { origin: "https://evil.example.test", host: SHARED[8..].clone() }
+        assert evil.send(mut a, "/account/password", ANN).0 == "403"
+
+        // Handed over: at no moment do both answer.
+        assert !b.take_role(.Web, a.hand_over(machine, b.role_request(.Web))?)? && a.leads() && !b.leads()
+        let answer = a.hand_over(machine, b.role_request(.Web))?
+        assert !a.leads() && !b.leads()
+        assert b.take_role(.Web, answer)? && b.leads()
+        a.tend_address()
+        assert a.logged("this server does not look after $SHARED any more")
+        assert app_asks(mut a, "GET", SHARED, "/openid/keys", "").0 == "503" && app_asks(mut b, "GET", SHARED, "/openid/keys", "").0 == "200"
+        assert (try a.hand_over(machine, b.role_request(.Web))).is_err()
+
+        // The holder starts again and hears from nobody: it may have been replaced.
+        b.dit.settling = true
+        b.dit.confirmed = []
+        let s = app_asks(mut b, "GET", SHARED, "/openid/keys", "")
+        assert s.0 == "503" && s.1.contains("has just started") && b.lead_status().contains("\tunsure\n")
+        b.dit.settling = false
+        assert b.leads()
+    }
+}
+
+test "sign-outs at the shared address are told by whoever looks after it, in its name" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let session = in_json(by_shared(mut p, mut a), "sid")
+        // The same browser by the server's own name is another session, because the application is told in another name.
+        let o = Browser {}
+        assert o.send(mut a, "/account/password", ANN).0 == "200"
+        let own = in_json(claims_of(to_wiki(mut o, mut a)), "sid")
+        assert !own.is_empty() && own != session
+        // It does not look after the address any more. What belongs to that is not for it to say.
+        assert moves(mut b, mut a, machine)? > 0
+        change(mut a, ANN_DN, "userAccountControl", [b"514"])?
+        a.review_links()
+        let n = news(mut a)
+        assert n.len() == 1 && in_json(n[0], "sid") == own && in_json(n[0], "iss") == SITE
+        // It gets the role back, and makes up for it.
+        passes_on(mut b, mut a)?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.dit.now += 60
+        a.review_links()
+        let m = news(mut a)
+        assert m.len() == 1 && in_json(m[0], "sid") == session && in_json(m[0], "iss") == SHARED
+    }
+}
+
+test "a record of a session from before there was a shared address is still read" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        let key: Vec<u8> = [SESSION_KEY]
+        key.push_str("old")
+        assert c.load_links([(key, dir.text_bytes("{\"app\":\"wiki\",\"app_id\":\"x\",\"person\":\"p\",\"visit\":\"v\",\"password\":\"w\",\"key\":\"\",\"since\":5,\"ended\":0,\"over\":\"\"}"))]) == (1, 0, 0)
+        assert c.site.links.get_cloned("old") is .Some(l) && l.at.is_empty()
+    }
+}
+
+test "the name of the shared address leads to the server in charge, unless somebody has led it elsewhere" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.setup_dns()?
+        a.config.addresses = [[192, 0, 2, 1]]
+        b.config.addresses = [[192, 0, 2, 2]]
+        let name = "id.corp.example.test"
+        a.tend_address()
+        assert a.addresses_of(name).is_empty()
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        assert a.addresses_of(name) == [[192, 0, 2, 1]]
+        passes_on(mut b, mut a)?
+        assert moves(mut b, mut a, machine)? > 0
+        b.tend_address()
+        assert b.addresses_of(name) == [[192, 0, 2, 2]]
+        // Saying it again changes nothing.
+        let usn = b.dit.usn
+        b.tend_address()
+        assert b.dit.usn == usn
+        // Something that forwards.
+        let .Some(z) = b.zone_for(name) else { assert false; return }
+        let id = b.dit.child_named(z.0.id, z.1) ?? 0
+        b.dit.begin()
+        b.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "dnsRecord", values: [dns.Stored { kind: dns.T_A, serial: 1, ttl: 60, hours: 0, data: .A([198, 51, 100, 7]) }.encode()] }], dir.How {})?
+        let _ = b.dit.commit()
+        b.tend_address()
+        assert b.addresses_of(name) == [[198, 51, 100, 7]] && b.logged("is left alone")
+    }
+}
+
+test "an address for everybody is written the way that browsers write it" {
+    assert site_place("https://id.corp.example.test") == .Some(("id.corp.example.test", 443)) && site_place("https://id.corp.example.test:8443") == .Some(("id.corp.example.test", 8443))
+    for bad in ["", "id.corp.example.test", "http://id.corp.example.test", "https://", "https://:8443", "https://id.corp.example.test/", "https://ID.corp.example.test", "https://id.corp.example.test:443", "https://id.corp.example.test:0443", "https://id.corp.example.test:", "https://id.corp.example.test:70000", "https://a b", "https://[::1]"] { assert site_place(bad).is_none() }
+}
+
+/// One server asks the one in charge for its sessions until it has them all. Returns how many answers that took.
+priv fn copies(mut to: Core, mut from: Core, who: dir.Viewer) -> u64 needs { Store, std.sys.Random } fails { dir.Fault } {
+    let n: u64 = 0
+    loop {
+        n += 1
+        let all = to.take_sessions(from.give_sessions(who, to.sessions_request())?) catch { _ => fail dir.fault(dir.OTHER, 0, "damaged") }
+        if all && !to.has_mine() { return n }
+        assert n < 20
+    }
+}
+
+/// Hand the address over, as often as it takes. Until then it stays where it is.
+priv fn moves(mut to: Core, mut from: Core, who: dir.Viewer) -> u64 needs { Store, Files, std.sys.Random } fails { dir.Fault } {
+    let n: u64 = 0
+    loop {
+        n += 1
+        if to.take_role(.Web, from.hand_over(who, to.role_request(.Web))?)? { return n }
+        assert from.leads() && !to.leads() && n < 6
+    }
+}
+
+priv fn shared_links(c: Core) -> u64 {
+    let n: u64 = 0
+    c.site.links.for_each { _, l => if !l.at.is_empty() { n += 1 } }
+    n
+}
+
+test "another server goes on with the sessions when the first is lost, and learns the last ones when it comes back" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        assert b.copies_from("DC1.corp.example.test") && !b.copies_from("dc3.corp.example.test") && !a.copies_from("dc1.corp.example.test")
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let one = in_json(by_shared(mut p, mut a), "sid")
+        // One by the server's own name is its own business.
+        let o = Browser {}
+        assert o.send(mut a, "/account/password", ANN).0 == "200" && !to_wiki(mut o, mut a).is_empty()
+        a.pass_on_sessions()
+        assert a.dit.urgent
+        let _ = copies(mut b, mut a, machine)?
+        assert b.site.links.len() == 1 && b.site.links.get_cloned(one) is .Some(l) && l.at == SHARED && b.dit.get(l.account).is_some()
+        // The next answer only has what is new: another one, and the end of the first, which the application has not heard of.
+        a.dit.now += 5
+        let q = at_shared()
+        assert q.send(mut a, "/account/password", ANN).0 == "200"
+        let two = in_json(by_shared(mut q, mut a), "sid")
+        assert p.send(mut a, "/account/leave", "{}").0 == "200"
+        let _ = copies(mut b, mut a, machine)?
+        assert b.site.links.keys() == [two.clone()] && b.site.notices.len() == 1 && b.site.notices[0].session == one
+        // A copy is no reason to say anything to anybody.
+        b.dit.now = a.dit.now
+        b.review_links()
+        assert b.next_errands([], 3).is_none()
+        // Somebody signs in after the last copy, and then the first server is lost.
+        a.dit.now += 5
+        let r = at_shared()
+        assert r.send(mut a, "/account/password", ANN).0 == "200"
+        let three = in_json(by_shared(mut r, mut a), "sid")
+
+        b.dit.now = a.dit.now + 60
+        b.seize_role(dir.Viewer.system(), .Web)?
+        b.tend_address()
+        assert b.leads() && b.logged("it goes on with 1 sessions of web applications and 1 sign-outs that wait")
+        // The account is switched off while the first one is away. The sign-out from before is made up for as well.
+        change(mut b, ANN_DN, "userAccountControl", [b"514"])?
+        b.review_links()
+        let n = news(mut b)
+        assert n.len() == 2 && n.all({ x => in_json(x, "iss") == SHARED }) && n.any({ x => in_json(x, "sid") == one }) && n.any({ x => in_json(x, "sid") == two })
+        // Nobody signs in with it, neither here nor with the browser from before.
+        assert q.send(mut b, "/account/password", ANN).0 == "403" && by_shared(mut q, mut b).is_empty()
+
+        // The first server starts again. Until it hears from the other it answers nobody, and after that it knows better.
+        a.dit.now = b.dit.now + 60
+        a.dit.settling = true
+        a.dit.confirmed = []
+        a.tend_address()
+        assert !a.leads() && app_asks(mut a, "GET", SHARED, "/openid/keys", "").0 == "503"
+        a.review_links()
+        assert a.next_errands([], 3).is_none()
+        passes_on(mut a, mut b)?
+        a.dit.settling = false
+        a.tend_address()
+        assert !a.leads() && !a.dit.has_role(.Web) && b.leads() && a.logged("does not look after $SHARED any more")
+        let back = b.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("DC1$")) ?? 0
+        let first = dir.Viewer.new(b.dit.token_for(back), back)
+        let _ = copies(mut a, mut b, first)?
+        // The one session that only it knew of is told by the server in charge. The others are not begun again.
+        assert b.logged("took over 1 sessions of web applications from the last moments") && shared_links(b) == 1
+        b.dit.now += 60
+        b.review_links()
+        let m = news(mut b)
+        assert m.len() == 1 && in_json(m[0], "sid") == three && shared_links(b) == 0
+        let _ = copies(mut a, mut b, first)?
+        assert shared_links(a) == 0 && !a.site.notices.any({ x => !x.issuer.is_empty() })
+    }
+}
+
+test "the role goes only to a server that has every session" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let one = in_json(by_shared(mut p, mut a), "sid")
+        assert moves(mut b, mut a, machine)? > 1 && b.leads() && !a.leads() && b.site.links.keys() == [one]
+        assert b.site.copies.whole_at == a.dit.now
+        // Somebody who only says so is no server.
+        let who = b.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("Administrator")) ?? 0
+        assert (try b.give_sessions(dir.Viewer.new(b.dit.token_for(who), who), b.sessions_request())).is_err()
+        assert (try a.give_sessions(machine, b.sessions_request())).is_err() && (try b.give_sessions(machine, [1, 2])).is_err()
+    }
+}
+
+test "a copy that breaks off half way does not cost the one from before" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        passes_on(mut b, mut a)?
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200" && !by_shared(mut p, mut a).is_empty()
+        let .Some(l) = a.site.links.get_cloned(a.site.links.keys()[0]) else { assert false; return }
+        for i in 0u64..MOST_RECORDS + 500 {
+            let _ = a.site.links.insert("s$i", l.clone())
+            a.to_save("s$i")
+        }
+        assert copies(mut b, mut a, machine)? == 2 && shared_links(b) == MOST_RECORDS + 501
+        assert copies(mut b, mut a, machine)? == 1
+        // The first one starts again and forgets its numbers, and half of them are over.
+        a.site.copies = Copies.new()
+        for i in 0u64..200 { a.drop_record("s$i") }
+        for k in a.site.links.keys() { a.note_change(k) }
+        let part = a.give_sessions(machine, b.sessions_request())?
+        assert !(b.take_sessions(part) ?? true) && shared_links(b) == MOST_RECORDS + 501
+        let _ = copies(mut b, mut a, machine)?
+        assert shared_links(b) == MOST_RECORDS + 301 && shared_links(a) == MOST_RECORDS + 301
+        // Whoever has missed more than is remembered gets everything.
+        for i in 200u64..300 { a.drop_record("s$i") }
+        a.site.copies.floor = a.site.copies.last
+        let _ = a.drop_record("s300")
+        let _ = copies(mut b, mut a, machine)?
+        assert shared_links(b) == MOST_RECORDS + 200
+    }
+}
+
+/// What the second server needs to ask the first one's successor, as the first one.
+priv fn as_first(b: Core) -> dir.Viewer {
+    let id = b.dit.lookup_one(dir.A_SAM_ACCOUNT_NAME, dir.text_bytes("DC1$")) ?? 0
+    dir.Viewer.new(b.dit.token_for(id), id)
+}
+
+test "a sign-out from the last second before the loss is made up for, although the session was known" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let session = in_json(by_shared(mut p, mut a), "sid")
+        let _ = copies(mut b, mut a, machine)?
+        a.dit.now += 2
+        assert p.send(mut a, "/account/leave", "{}").0 == "200" && a.site.notices.len() == 1
+        b.dit.now = a.dit.now + 5
+        b.seize_role(dir.Viewer.system(), .Web)?
+        b.tend_address()
+        assert shared_links(b) == 1
+        a.dit.now = b.dit.now + 60
+        passes_on(mut a, mut b)?
+        a.tend_address()
+        let _ = copies(mut a, mut b, as_first(b))?
+        assert shared_links(b) == 0 && b.site.notices.len() == 1
+        let n = news(mut b)
+        assert n.len() == 1 && in_json(n[0], "sid") == session && in_json(n[0], "iss") == SHARED
+        // It is over now, also for the one that brought it.
+        let _ = copies(mut a, mut b, as_first(b))?
+        assert a.site.notices.is_empty() && shared_links(a) == 0 && b.site.notices.is_empty()
+    }
+}
+
+test "a server that was in charge and only cut off passes on what it began, without being started again" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        // To the second server and back, as on a quiet day. Each has a copy from the other.
+        assert moves(mut b, mut a, machine)? > 0
+        b.tend_address()
+        passes_on(mut a, mut b)?
+        let _ = copies(mut a, mut b, as_first(b))?
+        assert moves(mut a, mut b, as_first(b))? > 0
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        b.tend_address()
+        let _ = copies(mut b, mut a, machine)?
+        // Cut off now, the first one signs somebody in.
+        a.dit.now += 10
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let session = in_json(by_shared(mut p, mut a), "sid")
+        b.dit.now = a.dit.now
+        b.seize_role(dir.Viewer.system(), .Web)?
+        b.tend_address()
+        assert shared_links(b) == 0
+        passes_on(mut a, mut b)?
+        a.tend_address()
+        assert !a.leads() && b.leads()
+        let _ = copies(mut a, mut b, as_first(b))?
+        assert b.site.links.get_cloned(session).is_some()
+    }
+}
+
+test "what is over does not begin again when a server with an old copy comes back" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200" && !by_shared(mut p, mut a).is_empty()
+        let _ = copies(mut b, mut a, machine)?
+        // The second server is off. Somebody signs out, the application hears of it, and the first server starts again.
+        assert p.send(mut a, "/account/leave", "{}").0 == "200" && news(mut a).len() == 1
+        a.site.copies = Copies.new()
+        let _ = copies(mut b, mut a, machine)?
+        assert shared_links(a) == 0 && a.site.notices.is_empty() && shared_links(b) == 0 && !a.logged("took over")
+    }
+}
+
+test "sessions from when the address belonged to one server go along, and older versions do not take them for theirs" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        // The first server was reached at that address all the time, by its own settings.
+        a.config.passkey_origins = [SHARED]
+        let p = at_shared()
+        a.dit.begin()
+        let entry = a.dit.resolve(SHARED_AT)?
+        a.dit.modify(dir.Viewer.system(), entry, [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [b"https://"] }], dir.How {})?
+        let _ = a.dit.commit()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let session = in_json(by_shared(mut p, mut a), "sid")
+        assert a.site.links.get_cloned(session) is .Some(l) && l.at.is_empty()
+        a.to_save(session)
+        assert a.link_writes(10).any({ w => w.1.key[0] == SESSION_KEY && w.1.value.is_some() })
+        change(mut a, SHARED_AT, "serviceBindingInformation", [dir.text_bytes(SHARED)])?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        assert a.site.links.get_cloned(session) is .Some(m) && m.at == SHARED
+        // Saved at another place, and gone from the first.
+        let w = a.link_writes(10)
+        assert w.any({ x => x.1.key[0] == SHARED_KEY && x.1.value.is_some() }) && w.any({ x => x.1.key[0] == SESSION_KEY && x.1.value.is_none() }) && !w.any({ x => x.1.key[0] == SESSION_KEY && x.1.value.is_some() })
+        // Something that forwards writes the server's own name. It is the same address all the same.
+        assert app_asks(mut a, "GET", SITE, "/openid/keys", "").0 == "200"
+        passes_on(mut b, mut a)?
+        let _ = copies(mut b, mut a, machine)?
+        assert b.site.links.get_cloned(session).is_some()
+        assert moves(mut b, mut a, machine)? > 0
+        assert app_asks(mut a, "GET", SITE, "/openid/keys", "").0 == "503"
+    }
+}
+
+test "DNS records of others are not touched, and not every name can be the address" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, _, _) = two_at_one_address()?
+        a.setup_dns()?
+        a.config.addresses = [[192, 0, 2, 1]]
+        let .Some(z) = a.zone_for("id.corp.example.test") else { assert false; return }
+        a.dit.begin()
+        a.put_record(z.0.id, z.1, dns.T_CNAME, .Name("proxy.corp.example.test"), 300)?
+        let _ = a.dit.commit()
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        let left = a.records_at(z.0.id, z.1)
+        assert left.len() == 1 && left[0].kind == dns.T_CNAME && a.logged("other records in DNS than addresses")
+        for bad in ["https://corp.example.test:10443", "https://dc1.corp.example.test", "https://dc2.corp.example.test:8443", "https://id.example.org", "https://ID.corp.example.test"] {
+            change(mut a, SHARED_AT, "serviceBindingInformation", [dir.text_bytes(bad)])?
+            assert a.shared_address().is_empty() && a.lead_status().contains("the address cannot be used, because")
+        }
+    }
+}
+
+test "a server that takes over without a copy says so, and one that hears of a session before the account waits" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        a.dit.begin()
+        let _ = a.dit.add(dir.Viewer.system(), "CN=Zoe,CN=Users,DC=corp,DC=example,DC=test", [dir.put("objectClass", "user"), dir.put("sAMAccountName", "zoe"),
+            dir.put_bytes("unicodePwd", crypt.utf16le("\"$PW\"")), dir.put("userAccountControl", "512")], dir.How { is_private: true })?
+        let _ = a.dit.commit()
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN.replace("ann", "zoe")).0 == "200"
+        let session = in_json(by_shared(mut p, mut a), "sid")
+        assert !session.is_empty() && moves(mut b, mut a, machine)? > 0
+        b.dit.now = a.dit.now
+        assert b.site.links.contains(session)
+        b.review_links()
+        assert b.site.links.contains(session) && news(mut b).is_empty()
+        passes_on(mut b, mut a)?
+        b.dit.now += 60
+        b.review_links()
+        assert b.site.links.get_cloned(session) is .Some(m) && m.account != 0 && news(mut b).is_empty()
+
+        let (c, d, _) = two_at_one_address()?
+        c.seize_role(dir.Viewer.system(), .Web)?
+        c.tend_address()
+        assert !c.logged("KNOWS NO SESSIONS")
+        passes_on(mut d, mut c)?
+        d.seize_role(dir.Viewer.system(), .Web)?
+        d.tend_address()
+        assert d.logged("IT KNOWS NO SESSIONS")
     }
 }

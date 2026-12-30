@@ -39,6 +39,8 @@ pub struct Config {
     pub synced_passkeys: bool = true
     /// Web applications can sign people in here with OpenID Connect. This needs the account site.
     pub openid: bool = false
+    /// The names in this server's certificate.
+    pub tls_names: Vec<str> = []
     /// Active Directory Web Services are on offer.
     pub web_services: bool = true
 }

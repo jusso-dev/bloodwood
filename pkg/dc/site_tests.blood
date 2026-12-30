@@ -29,10 +29,10 @@ priv fn site_lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Faul
 }
 
 /// A browser: what it keeps, and the page that it shows.
-pub struct Browser { cookie: str = "", origin: str = SITE }
+pub struct Browser { cookie: str = "", origin: str = SITE, host: str = "" }
 
 pub fn Browser.send(mut b: Browser, mut c: Core, path: str, body: str) -> (str, str) needs { Store, PublicKeys, std.sys.Random } {
-    let headers: Vec<(str, str)> = [("host", "dc1.corp.example.test:10443"), ("origin", b.origin.clone()), ("content-type", "application/json")]
+    let headers: Vec<(str, str)> = [("host", if b.host.is_empty() { "dc1.corp.example.test:10443" } else { b.host.clone() }), ("origin", b.origin.clone()), ("content-type", "application/json")]
     if !b.cookie.is_empty() { headers.push(("cookie", "other=1; __Host-bloodwood=${b.cookie}")) }
     let text = dir.bytes_text(c.answer_site(http.Request { method: "POST", path: path.clone(), headers, body: dir.text_bytes(body) }))
     let cut = text.find("\r\n\r\n") ?? 0

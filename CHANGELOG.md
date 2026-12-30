@@ -3,6 +3,21 @@
 What is new, what was wrong, and **what you have to do** when you put a newer version in place. There are no releases yet, so
 the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) says how, and to make a backup first.
 
+## After commit `48b266a` of 30 December 2026
+
+**Web applications survive the loss of a server.**
+
+- A domain can have [one address for all its web applications](docs/guide/sign-in-address.md), which belongs to no single server:
+  `bloodwood app address https://id.corp.example.test`. One server at a time looks after it.
+- When that server is lost, `bloodwood roles take web --seize` on another one takes over, and so does `roles take all --seize`. The applications need no change. Whoever is signed in stays
+  signed in, sign-outs that were still to be delivered are delivered, and whoever is disabled during the outage is out.
+- `bloodwood roles take web` moves the address on purpose, and passes on every session first.
+- A server that comes back by mistake answers nobody at the address before it has heard from another one, and then gives way.
+- `bloodwood app address` on any server says who is in charge, and whether this server could take over.
+- `bloodwood new-certificate NAME` replaces a server's own certificate, for example to add the name of the address. New servers name `id` in their domain by themselves.
+
+**On upgrade:** nothing changes until you set an address. Upgrade every server before you do. Applications that were set up with a server's own address go on as before.
+
 ## After commit `1385fe2` of 30 December 2026
 
 **Who is signed in where.** Somebody who had only the guide spent a trial week with the console and three web applications. This is what came of it.

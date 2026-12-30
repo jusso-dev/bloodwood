@@ -34,6 +34,9 @@ Has somebody left? See [Somebody leaves](accounts.md#somebody-leaves).
 
 The address, port and certificate are those of the account site.
 
+**With more than one server, or if you may have one some day:** first give your applications [an address that belongs to no single
+server](sign-in-address.md). Otherwise each application depends on the server that you set it up with, and stops when that is lost.
+
 ## Add an application
 
 You need the address that the application takes people back at. Its own documentation calls that the **redirect URI** or
@@ -296,7 +299,7 @@ browser, for seven days. The server cannot know when an application has ended on
 | A backup or a snapshot is put back | Whoever was signed in when it was made. The server does not know who came after that, and says so when it notices. End those sessions in the applications, or wait until they end |
 | `openid` is set to `false` for a while | Nobody meanwhile. The server looks at the sessions again when it is `true` |
 | The application is removed by mistake, and [restored](accounts.md#the-recycle-bin) | Everybody, up to seven days after their sign-in |
-| **The server is gone for good**, and there are others | **Nobody.** Each server has its own address and key, and applications take no notice of another one. The others do not know these sessions either. End the sessions in the applications. If you have a backup of the lost server and have **not** [removed it](servers.md#a-server-that-is-gone-for-good) from the domain yet, you can put that back instead. See [Several servers](servers.md#a-server-that-is-gone-for-good) |
+| **The server is gone for good**, and there are others | With a [shared address](sign-in-address.md): everybody but those who signed in within the last second or two, once another server has taken over. **Without one: nobody.** Then the others do not know these sessions, and applications take no notice of them. End the sessions in the applications |
 
 ### Sign out from the application
 
@@ -339,8 +342,7 @@ the server itself.
 - An application needs a server part. A page that does everything in the browser cannot use this, because browsers
   only let the account site's own page read the answers.
 - With several `passkey_addresses` the first one is the issuer, and the only one that applications can use.
-- An application talks to one server. Each has its own address, key, codes and sign-ins, so if that server is down,
-  nobody can sign in to the application.
+- An application that is set up with a server's own address depends on that server. Use [an address for all servers](sign-in-address.md) instead.
 - No refresh tokens, so an application that needs a new access token sends the person's browser again. During the
   ten minutes at the account site that happens without a question.
 - **The server remembers a session for seven days** after the last sign-in from that browser. An application that keeps people
