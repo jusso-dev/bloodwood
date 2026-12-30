@@ -1866,6 +1866,12 @@ test "a sign-out that an application refuses is not forgotten while its address 
         // The address is corrected while that is on its way. What comes back is about the old one, and both are told at the new one at once.
         change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), b"sign-out=https://wiki.example.test/out"])?
         c.errands_done("wiki", late.url, late.sessions, [.No { why: "it answers with 400" }, .No { why: "it answers with 400" }])
+        let .Some(away) = c.next_errands([], 3) else { assert false; return }
+        assert away.url == "https://wiki.example.test/out" && away.sessions.len() == 2
+        // Nobody is there yet. That is no reason to go there every second.
+        c.errands_done("wiki", away.url, away.sessions, [.Later { why: "it is away" }, .Later { why: "it is away" }])
+        assert c.next_errands([], 3).is_none()
+        c.dit.now += 900
         let .Some(y) = c.next_errands([], 1) else { assert false; return }
         assert y.url == "https://wiki.example.test/out"
         c.errands_done("wiki", y.url, y.sessions, [.Yes])

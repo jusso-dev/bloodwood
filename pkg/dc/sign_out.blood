@@ -404,7 +404,8 @@ pub fn Core.errands_done(mut c: Core, app: str, url: str, sessions: Vec<str>, he
                 c.to_save(n.session)
             }
             .No { why } => {
-                c.log("the application '$app' did not take the news of a sign-out: $why")
+                // Once for each address, and not at every try.
+                if n.refused != url { c.log("the application '$app' did not take the news of a sign-out: $why") }
                 if c.site.takes.get_cloned(taker(n)) == .Some(url.clone()) {
                     // It takes others there, so it only does not know this session any more.
                     told = true
@@ -418,7 +419,8 @@ pub fn Core.errands_done(mut c: Core, app: str, url: str, sessions: Vec<str>, he
             .Unsent => left.push(Notice { busy: false, ..n.clone() })
             .Later { why } => {
                 trouble = why.clone()
-                left.push(Notice { busy: false, tries: n.tries + 1, next: c.dit.now + PAUSES[std.num.min(n.tries, PAUSES.len() - 1)], ..n.clone() })
+                // Whether this address is right is open again, so the pauses count here as for any other.
+                left.push(Notice { busy: false, refused: "", tries: n.tries + 1, next: c.dit.now + PAUSES[std.num.min(n.tries, PAUSES.len() - 1)], ..n.clone() })
             }
         }
     }

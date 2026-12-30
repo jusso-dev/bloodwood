@@ -485,7 +485,7 @@ pub fn Console.stop_old_secret(mut c: Console) {
     if old.is_empty() { return }
     c.question(Confirm {
         title: "Stop the old ${if old.len() == 1 { "secret" } else { "secrets" }} of ${shown(app_title(e))}?", lines: [match c.secret_used(e.name()) {
-            .Some(u) => if u.old { "The application still used an old one at ${time_text(u.at)}. If you stop it now, NOBODY CAN SIGN IN to it until it has the newest one." } else { "The application used the newest one at ${time_text(u.at)}, and no old one in the last day. If it runs in several places, all of them need the newest one." }
+            .Some(u) => if u.old { "The application still used an old one at ${time_text(u.at)}. If you stop it now, NOBODY CAN SIGN IN to it until it has the newest one." } else { "The application used the newest one at ${time_text(u.at)}, and since it has that, no old one in the last day. If it runs in several places, all of them need the newest one." }
             .None => "Nobody has signed in to it since ${shown(c.provider.host)} was started, so that server does not know which one the application uses. If it still has an old one, nobody can sign in to it from then on."
         }],
         verb: if old.len() == 1 { "Stop it" } else { "Stop them" }, steps: [step("stop the old secret", e.dn, [some(.Delete, MARKS, old)])], done_text: if old.len() == 1 { "The old secret does not work any more" } else { "The old secrets do not work any more" },

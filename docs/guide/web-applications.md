@@ -373,7 +373,7 @@ such a link:
 - Tokens are signed with a key made for this alone, `openid.key` in the server's home. Whoever has it can
   pretend to be anybody to every application, so guard it like the rest of that folder. To replace it, stop the
   server, delete the file and start again. An application that remembers keys for a while refuses sign-ins until it asks
-  for them again. With a shared address and a second server, avoid that: move the address to the other server, replace the key, start the applications again, and move the address back.
+  for them again. With a shared address and a second server, avoid that: move the address to the other server, replace the key, start the applications again, and move the address back. ([Nextcloud](app-nextcloud.md#when-another-server-takes-over) needs an hour, or a command.)
 - Behind the shared address, applications also learn the public keys of the servers that could take over, [before they are used](sign-in-address.md#why-it-works-like-this).
 - A request to sign out only ends sessions of the browser that it comes from, whatever it says. The browser goes on to a
   registered address, or stays.
