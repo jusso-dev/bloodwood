@@ -71,7 +71,7 @@ pub struct Membership {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy, LinkPolicy, NewApp, NewSecret, ShowSecret, AppGroup }
+pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy, LinkPolicy, NewApp, NewSecret, ShowSecret, AppGroup, Address }
 
 /// A form at the side of the window. One of these is open at a time.
 pub struct Sheet {
@@ -161,6 +161,10 @@ pub struct Confirm {
     pub counted: u64 = 0
     pub inside: u64 = 0
     pub show: str = ""
+    /// It came with an answer of the server, and not at once after a click. So it can appear under somebody's finger.
+    pub unasked: bool = false
+    /// It is about the server that looks after the shared address, as it was then.
+    pub about_leader: bool = false
 }
 
 pub struct Notice {
@@ -232,6 +236,12 @@ pub struct Console {
     /// The server as applications see it, what it knows of their sessions, and the names of groups by identifier.
     pub provider: Provider = .{}
     pub app_news: Vec<AppNews> = []
+    /// The names of all servers, and the entry of the one that answers.
+    pub hosts: Vec<(str, str)> = []
+    /// How many questions there have been, and when the last one came.
+    pub questions: u64 = 0
+    priv asked_at: u64 = 0
+    priv server_dsa: str = ""
     /// Who is signed in to the open application, or where the open person is.
     pub sessions: Sessions = .{}
     priv sessions_gen: u64 = 0
@@ -537,6 +547,8 @@ pub fn Console.question(mut c: Console, move q: Confirm) {
     c.new_count()
     c.confirm = move q
     c.has_confirm = true
+    c.questions += 1
+    c.asked_at = c.now_ms
 }
 
 pub fn Console.close_question(mut c: Console) {

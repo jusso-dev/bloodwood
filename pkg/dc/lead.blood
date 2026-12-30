@@ -10,29 +10,6 @@
 /// has to be copied that could sign for another server, and what a lost one signs counts no more.
 namespace dc
 
-/// The host and port in an address of the form that browsers write: `https://`, small letters, no path, and the port
-/// only when it is not the usual one.
-pub fn site_place(address: str) -> Option<(str, u64)> {
-    let place = address.strip_prefix("https://") ?? ""
-    let colon = place.find(":") ?? place.len()
-    let host: str = place[..colon].clone()
-    let port: str = if colon < place.len() { place[colon + 1..].clone() } else { "443" }
-    let n = dir.parse_u64(port) ?? 0
-    if host.is_empty() || host != dir.fold(host) || n < 1 || n > 65535 || port != "$n" || (colon < place.len() && n == 443) { return .None }
-    for b in std.bytes.of_str(host) { if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.') { return .None } }
-    .Some((host, n))
-}
-
-/// Why nobody could use an address, given the domain of the passkeys and the names of the servers. Empty when it is good.
-pub fn address_problem(address: str, own: str, domain: str, servers: Vec<str>) -> str {
-    let .Some(at) = site_place(address) else { return "it does not look like https://id.$domain or https://id.$domain:10443, in small letters and without a path" }
-    if at.0 == dir.fold(domain) { return "it is the name of the domain itself, which belongs to all servers" }
-    if servers.any({ h => dir.fold(h) == at.0 }) { return "it is the name of one server, and would be lost with it" }
-    // Browsers would let nobody use a passkey there.
-    if at.0 != own && !at.0.ends_with(".$own") { return "browsers do not let it use the passkeys of $own" }
-    ""
-}
-
 /// The address, or nothing when there is none that could be used here.
 pub fn Core.shared_address(c: Core) -> str {
     let .Some(id) = c.dit.role_object(.Web) else { return "" }
@@ -46,7 +23,7 @@ priv fn Core.address_trouble(c: Core, address: str) -> str {
     let own = if c.config.passkey_domain.is_empty() { c.dit.dns_domain() } else { c.config.passkey_domain.clone() }
     let hosts = c.other_servers().0
     hosts.push(c.host_name())
-    address_problem(address, own, c.dit.dns_domain(), hosts)
+    openid.address_problem(address, own, c.dit.dns_domain(), hosts)
 }
 
 /// Whether this server looks after the address now.
@@ -80,7 +57,7 @@ priv fn Core.lead_state(c: Core) -> str { if c.leads() { "here" } else if c.dit.
 pub fn Core.lead_problems(c: Core) -> Vec<str> {
     let out: Vec<str> = []
     if !c.config.openid || !c.config.passkeys { out.push("passkeys and openid are not both true in its bloodwood.conf") }
-    if site_place(c.shared_address()) is .Some(at) { 
+    if openid.site_place(c.shared_address()) is .Some(at) {
         let dot = at.0.find(".") ?? 0
         if !c.config.tls_names.any({ n => n == at.0 || (dot > 0 && n.starts_with("*.") && n[1..] == at.0[dot..]) }) { out.push("its certificate does not name ${at.0}") }
     }
@@ -90,14 +67,15 @@ pub fn Core.lead_problems(c: Core) -> Vec<str> {
 /// Lines about the address, for an administrator. They have as many fields as the others in the same answer, and begin with
 /// what is no client ID.
 fn Core.lead_status(c: Core) -> str {
-    let .Some(id) = c.dit.role_object(.Web) else { return "" }
+    // This line is always there. It says that this server knows such addresses.
+    let n = c.shared_counts()
+    let out: str = "#\t${n.0}\t${n.1}\t${one_field(c.config.passkey_domain)}\n"
+    let .Some(id) = c.dit.role_object(.Web) else { return out }
     let said: str = if c.dit.get(id) is .Some(o) { std.text.join(c.texts(o, "serviceBindingInformation"), " ") } else { "" }
-    let out: str = "@\t${one_field(said)}\t${c.leader()}\t${c.lead_state()}\n"
+    out.push("@\t${one_field(said)}\t${c.leader()}\t${c.lead_state()}\n")
     let trouble = c.address_trouble(said)
     if !trouble.is_empty() { out.push("!\tthe address cannot be used, because ${one_field(trouble)}\t\t\n") }
     for p in c.lead_problems() { out.push("!\t$p\t\t\n") }
-    let n = c.shared_counts()
-    out.push("#\t${n.0}\t${n.1}\t\n")
     if c.lead_state() == "there" && c.config.openid { out.push("%\t${c.site.copies.whole_at}\t\t\n") }
     out
 }
@@ -117,7 +95,7 @@ pub fn Core.tend_address(mut c: Core) needs { Store, std.sys.Random } {
         } else { c.log("this server does not look after ${c.site.led} any more") }
         c.site.led = mine.clone()
     }
-    let .Some(at) = site_place(mine) else { return }
+    let .Some(at) = openid.site_place(mine) else { return }
     let .Some(z) = c.zone_for(at.0) else { return }
     let had: Vec<[u8; 4]> = []
     let foreign = false

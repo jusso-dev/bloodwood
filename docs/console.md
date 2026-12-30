@@ -163,7 +163,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Any attribute | **Attribute Editor** tab | Attributes page, **Edit** beside it. For one with no value, type its name in the filter | Binary ones are shown and not edited |
 | Another domain controller | **Change Domain Controller** | Sign out, and sign in to that server | |
 | Sign in as the user of this computer | Always | [With a Kerberos ticket](#with-a-kerberos-ticket) from a file | Not by itself: the ticket has to be in a file |
-| Move roles, also that of the [shared address](guide/sign-in-address.md) of web applications | Right-click the domain, **Operations Masters** | Not here: [`bloodwood roles`](guide/servers.md) | The functional level is fixed at 2016 |
+| Move roles, also that of the [shared address](guide/sign-in-address.md) of web applications | Right-click the domain, **Operations Masters** | The one of the shared address: **Web applications**, **Shared address…**. The others not here: [`bloodwood roles`](guide/servers.md) | The functional level is fixed at 2016 |
 | Group Policy links | Group Policy Management | [**Group Policy** page](guide/group-policy.md#links-in-the-console) of the domain or a unit | Links only: no making or editing of policies, no sites, no filters |
 | Password policies, the domain's and fine-grained | Administrative Center, and the Default Domain Policy | [**Password policies**](guide/passwords.md#in-the-console), at the foot of the tree | |
 | Web applications | AD FS Management, **Application Groups** | [**Web applications**](guide/web-applications.md#add-an-application), at the foot of the tree | OpenID Connect only |
@@ -285,7 +285,7 @@ The end-to-end run also tries a certificate from another authority, a wrong serv
 connection, an answer that never arrives, a name with a hidden character and an account with few
 rights. On an Apple M-series machine, a folder of 10,000 objects loaded and drew in under a second.
 
-The pictures are made by `console.shots.main` (except for the two with people signed in to web applications, which come from a trial with real ones), which runs the console against that lab and saves what
+The pictures are made by `console.shots.main` (except for those with people signed in to web applications or with two servers, which come from a trial with real ones), which runs the console against that lab and saves what
 it drew, without opening a window.
 
 ## Known limits

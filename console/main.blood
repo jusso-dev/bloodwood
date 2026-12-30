@@ -74,12 +74,12 @@ pub fn text_engine() -> ui.OutlineText { ui.OutlineText { advance: 7.0 } }
 /// Apply a message, and move the keyboard where the message asks.
 pub fn handle(mut c: admin.Console, move msg: admin.Msg, move cmds: ui.Cmds<admin.Msg>) -> ui.Cmds<admin.Msg> {
     let search = msg == .FocusSearch
-    let asked = c.has_confirm
+    let asked = c.questions
     let form = c.has_sheet
     c.apply(move msg)
     if search { cmds.focus(search_box()) }
     // A question starts on the answer that changes nothing, so that Enter alone destroys nothing.
-    if c.has_confirm && !asked { cmds.focus(cancel_button()) }
+    if c.has_confirm && c.questions != asked { cmds.focus(cancel_button()) }
     // A form starts where the typing starts.
     if c.has_sheet && !form {
         if first_box(c) is .Some(id) { cmds.focus(id) }
@@ -107,7 +107,7 @@ pub fn first_box(c: admin.Console) -> Option<ui.Id> {
         .ApplyPolicy | .LinkPolicy => .Some(form.child("find").child("in"))
         .NewPolicy | .NewApp => .Some(form.child("name").child("box").child("in"))
         .AppGroup => .Some(form.child("find").child("in"))
-        .NewSecret | .ShowSecret => .None
+        .NewSecret | .ShowSecret | .Address => .None
     }
 }
 

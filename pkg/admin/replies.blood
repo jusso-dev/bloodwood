@@ -39,6 +39,7 @@ priv fn Console.take(mut c: Console, d: Done) {
         .AppGroups { gen } => if gen == c.apps_gen { c.app_groups_came(d) }
         .Provider { gen } => if gen == c.provider_gen { c.provider_came(d) }
         .Sessions { gen } => if gen == c.sessions_gen { c.sessions_came(d) }
+        .Hosts => if d.complete && d.code == 0 { c.hosts = d.entries.map({ e => (std.text.lower(e.text("dNSHostName")), e.dn.clone()) }).filter({ h => !h.0.is_empty() }) }
         .Tree { gen } => if gen == c.tree_gen { c.grew(d) }
         .Listing { gen } => if gen == c.list_gen { c.listed(d) }
         .Found { gen } => if gen == c.found_gen { c.searched(d) }
@@ -61,7 +62,7 @@ priv fn Console.signed_in(mut c: Console, d: Done) {
     }
     c.link.search(.RootDse, Search {
         base: "", scope: BASE, filter: everything(),
-        attrs: ["defaultNamingContext", "configurationNamingContext", "msDS-PrincipalName", "supportedControl", "tokenGroups"],
+        attrs: ["defaultNamingContext", "configurationNamingContext", "msDS-PrincipalName", "supportedControl", "tokenGroups", "dsServiceName"],
     })
 }
 
@@ -111,6 +112,9 @@ priv fn Console.arrived(mut c: Console, d: Done) {
     c.domain_dn = domain.clone()
     c.domain_dns = dns_of(domain)
     c.config_dn = e.text("configurationNamingContext")
+    // A question from before may be about another server.
+    c.close_question()
+    c.server_dsa = e.text("dsServiceName")
     c.asserts = e.texts("supportedControl").contains(ASSERTION)
     c.my_sids = read_sids(e, "tokenGroups")
     c.phase = .Ready
@@ -336,6 +340,7 @@ priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
             c.job.failures.push(refusal(what, code, d.text))
             c.job.refused.push(c.job.at)
             c.job.last_code = code
+            c.job.last_text = d.text.clone()
         }
         c.job.at += 1
         if code != 0 && c.job.chained {
@@ -378,6 +383,8 @@ priv fn Console.wind_up(mut c: Console) {
     let job = std.mem.replace(mut c.job, Job {})
     c.has_job = false
     let failed = job.failures.len()
+    // The server that has the address cannot be asked for it. That is for a person to decide.
+    if failed == 1 && job.steps[0].what == TAKE_ADDRESS && is_lost_role(job.last_text) { return c.offer_seizure() }
     // Comparisons change nothing, so they do not count as something done.
     let (worked, changes) = job.changes(job.steps.len())
     let message: str = if failed == 0 { job.done_text.clone() }
@@ -398,7 +405,7 @@ priv fn Console.wind_up(mut c: Console) {
             // A new name that is taken: the other names are changed, and the form is there for another one.
             let taken = c.sheet.kind == .Rename && job.refused.len() > 0 && job.steps[if job.refused.len() > 0 { job.refused[0] } else { 0 }].op is .ModifyDn { .. }
             // The folder may be there now, but what the form is for is not.
-            let missing = c.sheet.kind == .NewApp && bad
+            let missing = (c.sheet.kind == .NewApp || c.sheet.kind == .Address) && bad
             if bad && (worked == 0 || taken || missing) {
                 c.sheet.problem = message.clone()
                 form_stays = true

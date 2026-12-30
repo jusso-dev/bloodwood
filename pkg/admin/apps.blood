@@ -26,6 +26,20 @@ pub struct Provider {
     pub host: str = ""
     /// It does not know the question, so neither does it know what is switched off, nor old secrets.
     pub old: bool = false
+    /// The address that applications share, which server looks after it, and what this server says about that: `here`, `unsure`,
+    /// `there` or `nobody`. Empty when there is no such address.
+    pub shared: str = ""
+    pub leader: str = ""
+    pub state: str = ""
+    /// This server knows such addresses.
+    pub can_share: bool = false
+    /// Why this server could not look after it.
+    pub problems: Vec<str> = []
+    /// Sessions and waiting sign-outs that belong to the address, the domain of the passkeys, and how old this server's copy is.
+    pub open: str = "0"
+    pub waiting: str = "0"
+    pub passkey_domain: str = ""
+    pub copied_at: i64 = 0
 }
 
 /// What that server knows about one application.
@@ -177,19 +191,38 @@ priv fn Console.draw_apps(mut c: Console, fresh: bool = false) {
 
 pub fn Console.provider_came(mut c: Console, d: Done) {
     c.app_news.clear()
-    c.provider = Provider {}
+    let next = Provider {}
     // Either this account is no administrator's, or the server is from before this.
     if d.code != 0 {
-        c.provider.old = d.code != dir.INSUFFICIENT_ACCESS
+        next.old = d.code != dir.INSUFFICIENT_ACCESS
+        c.address_changed(next)
+        c.provider = next
         return c.draw_apps()
     }
     for l in dir.bytes_text(d.token).split("\n") {
         let f = l.split("\t")
         if f.len() != 4 { continue }
-        if f[0] == "=" { c.provider = Provider { known: true, issuer: f[1].clone(), on: f[2] == "on", host: f[3].clone() } }
-        else { c.app_news.push(AppNews { name: f[0].clone(), sessions: f[1].clone(), waiting: f[2].clone(), why: f[3].clone() }) }
+        if f[0] == "=" {
+            next.known = true
+            next.issuer = f[1].clone()
+            next.on = f[2] == "on"
+            next.host = f[3].clone()
+        } else if f[0] == "@" {
+            next.shared = f[1].clone()
+            next.leader = f[2].clone()
+            next.state = f[3].clone()
+        } else if f[0] == "!" { next.problems.push(f[1].clone()) }
+        else if f[0] == "%" { next.copied_at = std.num.parse_i64(f[1]) catch { _ => 0 } }
+        else if f[0] == "#" {
+            next.can_share = true
+            next.open = f[1].clone()
+            next.waiting = f[2].clone()
+            next.passkey_domain = f[3].clone()
+        } else { c.app_news.push(AppNews { name: f[0].clone(), sessions: f[1].clone(), waiting: f[2].clone(), why: f[3].clone() }) }
     }
-    if !c.provider.known { c.provider.old = true }
+    if !next.known { next.old = true }
+    c.address_changed(next)
+    c.provider = next
     c.draw_apps()
 }
 
@@ -490,7 +523,7 @@ pub fn Console.show_given(mut c: Console, g: Given) {
 
 pub const NOT_COPIED: str = "You have not copied it. Press Done again if you have it all the same. Nobody can show it again."
 /// The button that made the secret stands where Done is now. A second press of it means that one.
-priv const TOO_SOON_MS: u64 = 900
+pub const TOO_SOON_MS: u64 = 900
 
 /// Put the secret away, if the person is done with it.
 pub fn Console.secret_done(mut c: Console) {

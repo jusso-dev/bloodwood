@@ -255,6 +255,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             }
             .NewApp => new_app_form(mut v, s, l)
             .NewSecret => new_secret_form(mut v, c, s, l)
+            .Address => address_form(mut v, c, s, l)
             .ShowSecret => given_secret(mut v, c, s, l)
             .AppGroup => {
                 who_line(mut v, s, l)
@@ -280,8 +281,10 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             gap(mut v, "far")
             // Nothing can be taken back any more.
-            if s.kind != .ShowSecret { button(mut v, "cancel", if s.kind == .CheckAccess { "Close" } else { "Cancel" }, .Soft, l, .Cancel) }
-            if s.kind != .PickPerson && s.kind != .CheckAccess {
+            if s.kind != .ShowSecret { button(mut v, "cancel", if s.kind == .CheckAccess || s.kind == .Address { "Close" } else { "Cancel" }, .Soft, l, .Cancel) }
+            // The address is there already, and changing it is nothing to do by accident on a bad day.
+            let same = s.kind == .Address && !c.provider.shared.is_empty() && s.address.trim() == c.provider.shared
+            if s.kind != .PickPerson && s.kind != .CheckAccess && !same {
                 let verb: str = match s.kind {
                     .NewUser => "Create user"
                     .NewGroup => "Create group"
@@ -299,6 +302,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                     .CheckAccess => ""
                     .NewApp => "Add"
                     .NewSecret => "Make a new secret"
+                    .Address => if c.provider.shared.is_empty() { "Use this address" } else { "Change the address" }
                     .ShowSecret => "Done"
                     .AppGroup => "Only this group"
                 }

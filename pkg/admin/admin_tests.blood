@@ -51,6 +51,8 @@ priv struct Desk {
     console: Console
     session: dc.Session
     clock: u64 = 0
+    /// What becomes of a role that another server holds. That server is asked by the program, which is not here.
+    fault: Option<dir.Fault> = .None
 }
 
 /// Let time pass, long enough for a search that waits for typing to stop.
@@ -67,6 +69,7 @@ priv fn pump(mut d: Desk, mut core: dc.Core) needs { dc.Store, dc.Files, std.sys
         let out: Vec<u8> = []
         let _ = d.session.feed(mut core, sent, mut out)
         while d.session.paused { let _ = d.session.feed(mut core, [], mut out) }
+        if d.session.wish.is_some() { let _ = d.session.role_settled(mut core, d.fault.clone(), mut out) }
         d.console.receive(out)
     }
 }
@@ -2900,4 +2903,193 @@ test "a page says how many sessions it leaves out" {
     // The answer had no room for eight of the ten that are open.
     s.more = 8
     assert s.not_shown(true, 8, "10") == 8 && s.not_shown(false, 8, "10") == 2
+}
+
+test "the shared address is set, watched and taken over, and never without asking whether the other server is lost" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        core.config.passkeys = true
+        core.config.openid = true
+        core.config.passkey_domain = "corp.example.test"
+        core.config.passkey_origins = ["https://dc1.corp.example.test:10443"]
+        core.config.tls_names = ["dc1.corp.example.test", "id.corp.example.test", "sso.corp.example.test"]
+        let entry = "CN=Sign-in address,$APPS_AT"
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .ShowApps)
+        assert d.console.provider.can_share && d.console.address_words() == "Each depends on one server"
+        does(mut d, mut core, .ShowAddress)
+        assert d.console.sheet.address == "https://id.corp.example.test:10443" && !d.console.typed_form() && d.console.hosts.len() == 1 && d.console.hosts[0].0 == "dc1.corp.example.test"
+        for bad in ["https://dc1.corp.example.test:10443", "https://corp.example.test", "https://id.example.org", "http://id.corp.example.test", "id"] {
+            does(mut d, mut core, .Type { which: .Back, text: bad.clone() })
+            does(mut d, mut core, .Submit)
+            assert d.console.has_sheet && d.console.sheet.problem.starts_with("This cannot be the address") && (try core.dit.resolve(entry)).is_err()
+        }
+        assert d.console.typed_form()
+        does(mut d, mut core, .Type { which: .Back, text: "https://id.corp.example.test:10443" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert core.leads() && core.shared_address() == "https://id.corp.example.test:10443"
+        assert d.console.address_words() == "Signed in through dc1" && d.console.provider.issuer == "https://id.corp.example.test:10443"
+
+        // Another address, unless somebody has been quicker.
+        does(mut d, mut core, .ShowAddress)
+        does(mut d, mut core, .Submit)
+        assert d.console.sheet.problem == "That is the address now."
+        does(mut d, mut core, .Type { which: .Back, text: "https://sso.corp.example.test:10443" })
+        does(mut d, mut core, .Submit)
+        expect_quiet(d)
+        assert core.shared_address() == "https://sso.corp.example.test:10443"
+
+        // A second server has it, and this console is signed in to the first.
+        core.dit.begin()
+        let made = core.dit.add_controller("dc2", sec.Guid { b: [9; 16] }, "another-machine-secret")?
+        core.dit.give_role(.Web, core.dit.by_guid(made.0) ?? 0)?
+        let _ = core.dit.commit()
+        does(mut d, mut core, .ShowAddress)
+        assert d.console.provider.state == "there" && d.console.provider.leader == "dc2.corp.example.test" && d.console.copy_words().contains("no copy yet") && d.console.hosts.len() == 2
+        does(mut d, mut core, .TakeAddress)
+        assert d.console.confirm.title == "Have dc1.corp.example.test look after the address?" && d.console.confirm.lines[0].contains("passes on everything first")
+        // It is there and refuses. Then there is nothing to take by force.
+        d.fault = .Some(dc.role_kept("dc2.corp.example.test refused: busy"))
+        does(mut d, mut core, .Yes)
+        assert !d.console.has_confirm && d.console.notice is .Some(n) && n.bad && !core.dit.has_role(.Web)
+        // It does not answer.
+        d.fault = .Some(dc.role_lost("Cannot connect to dc2.corp.example.test, which holds the WebSignIn role"))
+        does(mut d, mut core, .ShowAddress)
+        does(mut d, mut core, .TakeAddress)
+        does(mut d, mut core, .Yes)
+        assert d.console.has_confirm && d.console.confirm.title == "Is dc2.corp.example.test lost?" && d.console.confirm.lines[1].contains("switched off and stays off") && !core.dit.has_role(.Web)
+        does(mut d, mut core, .No)
+        assert !core.dit.has_role(.Web)
+        does(mut d, mut core, .TakeAddress)
+        does(mut d, mut core, .Yes)
+        // The second press of a double click is not an answer to what has just appeared.
+        does(mut d, mut core, .Yes)
+        assert d.console.has_confirm && !core.dit.has_role(.Web)
+        later(mut d, mut core)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert core.leads() && d.console.provider.state == "here"
+
+        // After a start it is not sure. That is asked in other words.
+        core.dit.settling = true
+        core.dit.confirmed = []
+        does(mut d, mut core, .ShowAddress)
+        assert d.console.provider.state == "unsure" && d.console.address_words() == "dc1 IS NOT SURE YET"
+        does(mut d, mut core, .TakeAddress)
+        does(mut d, mut core, .Yes)
+        assert d.console.has_confirm && d.console.confirm.title == "Take the address over?" && d.console.confirm.lines[0].contains("has not heard from another server")
+        later(mut d, mut core)
+        does(mut d, mut core, .Yes)
+        assert core.leads()
+        core.dit.settling = false
+
+        // The open page finds out what happens elsewhere, but not for ever.
+        does(mut d, mut core, .ShowAddress)
+        core.config.tls_names = ["dc1.corp.example.test"]
+        for _ in 0u64..6 { later(mut d, mut core) }
+        assert d.console.provider.problems.len() == 1 && d.console.provider.problems[0].contains("does not name sso")
+        for _ in 0u64..130 { later(mut d, mut core) }
+        let asked = d.console.gen
+        for _ in 0u64..20 { later(mut d, mut core) }
+        assert d.console.gen == asked
+
+        // Given up, but not while somebody is signed in by it.
+        d.console.provider.open = "2"
+        does(mut d, mut core, .DropAddress)
+        assert !d.console.has_confirm && d.console.notice is .Some(m) && m.text.contains("2 sessions")
+        does(mut d, mut core, .ShowAddress)
+        does(mut d, mut core, .DropAddress)
+        does(mut d, mut core, .Yes)
+        assert core.shared_address().is_empty() && d.console.provider.shared.is_empty()
+    }
+}
+
+/// Another server has taken the address over, and this one has heard of it.
+priv fn is_led_by(mut core: dc.Core, entry: u64, dsa: u64) fails { dir.Fault } {
+    core.dit.begin()
+    let o = core.dit.edit(entry)?
+    core.dit.set_one(mut o, dir.A_FSMO_ROLE_OWNER, dir.id_bytes(dsa))
+    core.dit.put(move o)
+    let _ = core.dit.commit()
+}
+
+test "nobody takes the address from a server that works, whatever happens meanwhile" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        core.config.passkeys = true
+        core.config.openid = true
+        core.config.passkey_domain = "corp.example.test"
+        core.config.passkey_origins = ["https://dc1.corp.example.test:10443"]
+        core.config.tls_names = ["id.corp.example.test", "sso.corp.example.test"]
+        let entry = "CN=Sign-in address,$APPS_AT"
+        core.dit.begin()
+        let two = core.dit.by_guid(core.dit.add_controller("dc2", sec.Guid { b: [9; 16] }, "another-machine-secret")?.0) ?? 0
+        let three = core.dit.by_guid(core.dit.add_controller("dc3", sec.Guid { b: [8; 16] }, "a-third-machine-secret")?.0) ?? 0
+        let _ = core.dit.commit()
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .ShowApps)
+        does(mut d, mut core, .ShowAddress)
+        // While the page is open, a colleague sets the address at the second server.
+        core.dit.begin()
+        if (try core.dit.resolve(APPS_AT)).is_err() { let _ = core.dit.add(dir.Viewer.system(), APPS_AT, [dir.put("objectClass", "container")], dir.How {})? }
+        let id = core.dit.add(dir.Viewer.system(), entry, [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", dir.WEB_KIND), dir.put("serviceBindingInformation", "https://id.corp.example.test:10443")], dir.How {})?
+        let _ = core.dit.commit()
+        is_led_by(mut core, id, two)?
+        assert core.dit.role_owner(.Web) == .Some(two)
+        does(mut d, mut core, .Submit)
+        assert core.dit.role_owner(.Web) == .Some(two) && d.console.has_sheet && !d.console.sheet.problem.is_empty()
+
+        // The page finds out. What nobody typed follows a change, and what somebody typed stays.
+        for _ in 0u64..6 { later(mut d, mut core) }
+        assert d.console.provider.state == "there" && !d.console.typed_form()
+        core.dit.begin()
+        core.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [b"https://sso.corp.example.test:10443"] }], dir.How {})?
+        let _ = core.dit.commit()
+        for _ in 0u64..6 { later(mut d, mut core) }
+        assert d.console.sheet.address == "https://sso.corp.example.test:10443" && !d.console.typed_form()
+
+        // It is not known here whether there are sessions, so the address is not given up from here.
+        does(mut d, mut core, .DropAddress)
+        assert !d.console.has_confirm && d.console.notice is .Some(n) && n.text.contains("Do this at dc2.corp.example.test")
+
+        // The second server does not answer, and while the question is open a third one takes over.
+        d.fault = .Some(dc.role_lost("Cannot connect to dc2.corp.example.test"))
+        does(mut d, mut core, .TakeAddress)
+        does(mut d, mut core, .Yes)
+        assert d.console.confirm.title == "Is dc2.corp.example.test lost?" && d.console.confirm.unasked && d.console.confirm.steps[0].controls.len() == 1
+        is_led_by(mut core, id, three)?
+        // Quicker than the page can find out: the server refuses, because it is not the second one any more.
+        d.console.now_ms += 1000
+        d.clock += 1000
+        let kept = d.console.confirm.steps[0].clone()
+        does(mut d, mut core, .Yes)
+        assert core.dit.role_owner(.Web) == .Some(three) && d.console.notice is .Some(m) && m.bad && kept.controls.len() == 1
+        // And when the page does find out, the question goes away.
+        does(mut d, mut core, .ShowAddress)
+        does(mut d, mut core, .TakeAddress)
+        does(mut d, mut core, .Yes)
+        assert d.console.confirm.title == "Is dc3.corp.example.test lost?"
+        is_led_by(mut core, id, two)?
+        for _ in 0u64..6 { later(mut d, mut core) }
+        assert !d.console.has_confirm && d.console.notice is .Some(q) && q.text.contains("something has changed about who looks after")
+
+        // An answer that comes while somebody is asked something else does not take that question's place.
+        does(mut d, mut core, .TakeAddress)
+        d.console.apply(.Yes)
+        d.console.question(Confirm { title: "Delete Ann?", verb: "Delete" })
+        pump(mut d, mut core)
+        assert d.console.confirm.title == "Delete Ann?" && d.console.notice is .Some(r) && r.text.contains("does not answer")
+        d.console.close_question()
+
+        // Nor does a question outlive the connection that it was about.
+        does(mut d, mut core, .TakeAddress)
+        assert d.console.has_confirm
+        d.console.disconnected("The server stopped answering.")
+        fill(mut d, "morgan@corp.example.test", PW)
+        d.console.provider.open = "3"
+        d.console.provider.copied_at = 0
+        assert d.console.copy_words().contains("from before it was started again")
+        assert core.dit.role_owner(.Web) == .Some(two)
+    }
 }

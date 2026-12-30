@@ -422,6 +422,8 @@ pub fn Console.agree(mut c: Console) {
     let chained = c.has_confirm && c.confirm.chained
     if c.has_confirm {
         if c.confirm.counting || c.confirm.refused { return }
+        // A second press of the button before it, which stood in the same place.
+        if c.confirm.unasked && c.now_ms < c.asked_at + TOO_SOON_MS { return }
         // The question stays until it can be acted on.
         if c.has_job {
             c.complain("Still working on the last change. Try again in a moment.")
@@ -477,7 +479,7 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
             ""
         }
         // These are checked where they are put together.
-        .NewApp | .NewSecret | .AppGroup | .ShowSecret => ""
+        .NewApp | .NewSecret | .AppGroup | .ShowSecret | .Address => ""
     }
 }
 
@@ -606,6 +608,16 @@ pub fn Console.submit(mut c: Console) {
                         ok = false
                     }
                 }
+                .Address => match c.address_steps() {
+                    .Ok(list) => {
+                        steps = list.clone()
+                        done = "Web applications can use ${shown(c.sheet.address.trim())} now"
+                    }
+                    .Err(why) => {
+                        c.sheet.problem = why.clone()
+                        ok = false
+                    }
+                }
                 .NewSecret => match c.new_secret_step() {
                     .Ok(step) => {
                         steps.push(step.clone())
@@ -704,6 +716,7 @@ pub fn Console.typed_form(c: Console) -> bool {
         .Reset => c.secret_len(.New) > 0 || c.secret_len(.Again) > 0
         .Rename => c.sheet.targets.len() > 0 && (c.sheet.name != typed(rdn_value(c.sheet.targets[0].dn)) || !new_names(c.sheet).is_empty())
         .EditAttribute => kept(c.sheet.values) != c.sheet.held
+        .Address => c.sheet.address.trim() != (if c.provider.shared.is_empty() { c.likely_address() } else { c.provider.shared.clone() })
         _ => holds_typing(c.sheet)
     }
 }

@@ -545,7 +545,7 @@ test "notices for an application that is away wait, but not for ever, and hold u
         let .Some(y) = c.next_errands(["wiki"], 3) else { assert false; return }
         assert y.app == "tool" && y.url == "https://tool.example.test/out" && y.tokens.len() == 1
         c.errands_done("tool", y.sessions, [.Yes])
-        assert c.app_status() == "=\t$SITE\ton\tdc1.corp.example.test\nwiki\t0\t5\t\n"
+        assert c.app_status() == "=\t$SITE\ton\tdc1.corp.example.test\n#\t0\t0\tcorp.example.test\nwiki\t0\t5\t\n"
         // The first was told, the second refused for good, and about the third nothing came back.
         c.errands_done("wiki", e.sessions, [.Yes, .No { why: "it answers with 400" }])
         assert c.site.notices.len() == 3 && c.logged("did not take the news") && c.logged("nothing came back") && c.app_status().contains("\nwiki\t0\t3\tnothing")
@@ -972,7 +972,7 @@ test "one server at a time answers for the shared address" {
         a.tend_address()
         assert a.leads() && a.logged("this server looks after $SHARED now") && a.dit.role_owner(.Web) == .Some(a.dit.heads.dsa)
         passes_on(mut b, mut a)?
-        assert !b.leads() && b.lead_status() == "@\t$SHARED\tdc1.corp.example.test\tthere\n#\t0\t0\t\n%\t0\t\t\n"
+        assert !b.leads() && b.lead_status() == "#\t0\t0\tcorp.example.test\n@\t$SHARED\tdc1.corp.example.test\tthere\n%\t0\t\t\n"
         // The one in charge signs people in, and names the address that they came to.
         assert in_json(app_asks(mut a, "GET", SHARED, "/.well-known/openid-configuration", "").1, "issuer") == SHARED
         let p = at_shared()
@@ -1085,8 +1085,8 @@ test "the name of the shared address leads to the server in charge, unless someb
 }
 
 test "an address for everybody is written the way that browsers write it" {
-    assert site_place("https://id.corp.example.test") == .Some(("id.corp.example.test", 443)) && site_place("https://id.corp.example.test:8443") == .Some(("id.corp.example.test", 8443))
-    for bad in ["", "id.corp.example.test", "http://id.corp.example.test", "https://", "https://:8443", "https://id.corp.example.test/", "https://ID.corp.example.test", "https://id.corp.example.test:443", "https://id.corp.example.test:0443", "https://id.corp.example.test:", "https://id.corp.example.test:70000", "https://a b", "https://[::1]"] { assert site_place(bad).is_none() }
+    assert openid.site_place("https://id.corp.example.test") == .Some(("id.corp.example.test", 443)) && openid.site_place("https://id.corp.example.test:8443") == .Some(("id.corp.example.test", 8443))
+    for bad in ["", "id.corp.example.test", "http://id.corp.example.test", "https://", "https://:8443", "https://id.corp.example.test/", "https://ID.corp.example.test", "https://id.corp.example.test:443", "https://id.corp.example.test:0443", "https://id.corp.example.test:", "https://id.corp.example.test:70000", "https://a b", "https://[::1]"] { assert openid.site_place(bad).is_none() }
 }
 
 /// One server asks the one in charge for its sessions until it has them all. Returns how many answers that took.

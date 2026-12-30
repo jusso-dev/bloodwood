@@ -34,7 +34,7 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 | NEW-020 | Token introspection | Tells a service whether a token still counts. | [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) | not started |  |
 | NEW-039 | Back-channel logout | Tells applications when somebody signs out, or when an account is switched off. | [OpenID Connect Back-Channel Logout 1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html) | client-tested | Apache `mod_auth_openidc`. The server that people signed in at does it, or the one in charge of the shared address (NEW-041). See [the guide](../guide/web-applications.md#signing-out) |
 | NEW-040 | Sign-out from an application | Lets an application sign a person out everywhere, and asks them when it is not clear who wants that. | [OpenID Connect RP-Initiated Logout 1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0.html) | client-tested | The same |
-| NEW-041 | One address for web applications | Lets another server take over the sign-in of web applications when the first one is lost, by an administrator's command. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), section 10.1.1 for the change of keys | client-tested | Apache `mod_auth_openidc`. See [the guide](../guide/sign-in-address.md). Not in the console yet |
+| NEW-041 | One address for web applications | Lets another server take over the sign-in of web applications when the first one is lost, by an administrator's command. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), section 10.1.1 for the change of keys | client-tested | Apache `mod_auth_openidc`. See [the guide](../guide/sign-in-address.md). |
 
 ## Other systems and workloads
 

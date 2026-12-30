@@ -50,12 +50,12 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
         .Search => if c.found_capped() { "The first ${admin.SEARCH_LIMIT} matches in ${c.domain_dns}. Type more to narrow them." } else { "Everywhere in ${c.domain_dns}" }
         .Bin => if c.recycle_bin { "Deleted objects can be restored with their groups." } else { "The recycle bin is off: restored objects come back without their groups or most details." }
         .Policies => if c.policies_seen || c.pols.loading { "What is set on a person wins, then the lowest order." } else { "Your account may only see the domain's own." }
-        .Apps => if c.provider.known && !c.provider.on { "Signing in to them is switched off at ${admin.shown(c.provider.host)}." } else { "People sign in to them with their account here." }
+        .Apps => if c.provider.known && !c.provider.on { "Signing in to them is switched off at ${admin.shown(c.provider.host)}." } else { c.address_words() }
     }
     v.row("head", ui.Box { h: .Fixed { pt: 66.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         // With little room the rarer buttons go; their keys still work.
         let roomy = width >= 580.0
-        let room = std.num.max(width - (if c.place == .Folder { if roomy { 460.0 } else { 260.0 } } else if c.place == .Bin || c.place == .Policies || c.place == .Apps { 280.0 } else { 160.0 }), 160.0)
+        let room = std.num.max(width - (if c.place == .Folder { if roomy { 460.0 } else { 260.0 } } else if c.place == .Apps { if c.provider.can_share { 420.0 } else { 280.0 } } else if c.place == .Bin || c.place == .Policies { 280.0 } else { 160.0 }), 160.0)
         v.col("titles", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
             let t = fit(mut v, title, room, 18.0)
             strong(mut v, "title", t, l.text, 18.0)
@@ -78,6 +78,7 @@ priv fn heading(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look, width: f32
             }
             .Apps => {
                 button(mut v, "back", "Back to folders", .Soft, l, .ShowFolder)
+                if c.provider.can_share { button(mut v, "address", "Shared address…", .Soft, l, .ShowAddress) }
                 if c.may_add_app { button(mut v, "newapp", "Add application", .Main, l, .NewApp) }
             }
             .Bin => {

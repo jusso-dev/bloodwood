@@ -7,7 +7,10 @@ one is lost, you tell another to take over, and the applications go on without a
 **For whom:** every domain with web applications and more than one server. With one server only it does no harm, and saves you from changing
 every application later.
 
-**Who may:** Domain Admins and Enterprise Admins set the address and move it. The commands run on the server that is to look after it.
+**Who may:** Domain Admins and Enterprise Admins set the address and move it.
+
+**Where:** always at the server that is to look after it. In the [console](../console.md) that is the one that you are signed in to: press **Web applications** at
+the foot of the tree, then **Shared address…**. The commands run on that server itself.
 
 | | Without it | With it |
 |---|---|---|
@@ -39,7 +42,13 @@ You need two servers of [one domain](servers.md#add-a-server). Do all of this **
    This also makes a new `tls/ca.pem`. Everybody who had the old one needs the new one.
    If your certificates come from an authority of your own, ask it for ones that name both the server and the address.
 
-3. **Set the address**, on the server that is to look after it now. Use the port that people and applications reach, and the same one at both servers:
+3. **Set the address**, on the server that is to look after it now. Use the port that people and applications reach, and the same one at both servers.
+
+   **In the console:** press **Shared address…**. It proposes one. Press **Use this address**.
+
+   ![The page for the shared address before there is one, with a proposal](../assets/console/set-shared-address.png)
+
+   **On the command line:**
 
    ```sh
    bloodwood app address https://id.corp.example.test:$((10443 + ${DOCS_OFFSET:-0}))
@@ -48,8 +57,12 @@ You need two servers of [one domain](servers.md#add-a-server). Do all of this **
 
    It can be any name below the domain, but not the domain itself and not the name of a server. It answers `is looked after by this server` and `can look after it`.
 
-4. **Ask the other server** whether it could take over. Run `bloodwood app address` there too. It has to say `This server, dc2…, can look after it`.
-   If it says `CANNOT LOOK AFTER IT`, it says why. Put that right today.
+4. **Ask the other server** whether it could take over. Sign in to it with the console and press **Shared address…**. It has to offer **Have dc2… look after
+   it…**. If it says **cannot take over**, it says why. Put that right today.
+
+   ![The same page at the second server: who looks after the address, how old the copy of the sessions is, and the button to take over](../assets/console/shared-address.png)
+
+   On the command line `bloodwood app address` says `This server, dc2…, can look after it`, or `CANNOT LOOK AFTER IT` and why.
 
 5. **Set up each application** with the new address as its issuer, and give it what it needs to trust **both** servers:
 
@@ -72,7 +85,16 @@ Applications that still have a server's own address go on as before. Both work s
 
 ## The server is lost
 
-On a server that is left:
+**First make sure that the lost one is really off, and stays off.** Then, at a server that is left:
+
+**In the console:** sign in to that server. Type its name and its own `ca.pem` in the console's first window. Press **Web applications**, **Shared address…**, and
+**Have dc2… look after it…**. The console asks the lost server first. When that does not answer, it asks you:
+
+![The question whether the server that looks after the address is lost, before another takes over](../assets/console/take-address.png)
+
+Press **Take over**. The page then says that `dc2` looks after it.
+
+**On the command line:**
 
 <!-- not run here: tests/lifecycle does these steps -->
 ```sh skip
@@ -124,7 +146,8 @@ If you have [removed it from the domain](servers.md#a-server-that-is-gone-for-go
 
 ## Move it on purpose
 
-Before you upgrade or repair the server in charge, move the address to the other one. **Run this on the server that is to have it:**
+Before you upgrade or repair the server in charge, move the address to the other one. **Do this at the server that is to have it:** in the console press
+**Shared address…** and **Have dc2… look after it…**, or run
 
 ```sh skip
 bloodwood roles take web
@@ -137,10 +160,10 @@ applications notice nothing. Run the same command on the first server to move it
 
 | You want to | Do this |
 |---|---|
-| Undo a takeover, because the first server was fine after all | Start the first server, wait until `bloodwood app address` on it says `looked after by dc2`, and run `bloodwood roles take web` on it |
-| Another address | `bloodwood app address https://sso.corp.example.test`. Then every application needs the new one, and every certificate has to name it |
-| No shared address any more | Set the applications up with a server's own address **first**, and wait until people have signed in anew. Then `bloodwood app address none`. While applications still have sessions by the address, it refuses, because nobody could end them afterwards. `--anyway` does it all the same |
-| Know who is in charge | `bloodwood app address`, `bloodwood roles` or `bloodwood server list`, on any server |
+| Undo a takeover, because the first server was fine after all | Start the first server, wait until **Shared address…** or `bloodwood app address` there says that `dc2` looks after it, and [move it](#move-it-on-purpose) back. The console's page looks by itself for two minutes, and after that when you press ⌘R |
+| Another address | Type it in **Shared address…** and press **Change the address**, or `bloodwood app address https://sso.corp.example.test`. Then every application needs the new one, and every certificate has to name it |
+| No shared address any more | Set the applications up with a server's own address **first**, and wait until people have signed in anew. Then **Give the address up…**, or `bloodwood app address none`. Do this at the server in charge. While applications still have sessions by the address, it refuses, because nobody could end them afterwards. `--anyway` does it all the same |
+| Know who is in charge | The line under **Web applications** in the console (unless `openid` is off at the server that you are signed in to), `bloodwood app address`, `bloodwood roles` or `bloodwood server list`, on any server |
 
 ## Why it works like this
 
@@ -173,7 +196,7 @@ applications notice nothing. Run the same command on the first server to move it
 | `roles take web` says that it cannot connect to the server in charge | That one is off. If it stays off, add `--seize` |
 | `roles take web` says that the sessions keep changing | Very many people are signing in at this moment. Try again |
 | `roles take web --seize` is refused, although the other one is lost | Something still answers at its address. Switch that off first |
-| `CANNOT LOOK AFTER IT: its certificate does not name …` | [Step 2](#prepare-it-on-a-quiet-day). Start the server again afterwards |
+| `CANNOT LOOK AFTER IT: its certificate does not name …`, or **cannot take over: its certificate …** | [Step 2](#prepare-it-on-a-quiet-day). Start the server again afterwards |
 | `CANNOT LOOK AFTER IT: passkeys and openid are not both true` | [Step 1](#prepare-it-on-a-quiet-day), and start it again |
 | After a takeover one application says that the certificate or the authority is not trusted | It only has the first server's `ca.pem`. Give it the second one's too |
 | After a takeover one application says that a signature or a key is wrong | It has kept the first server's key. Most fetch the new one by themselves. Otherwise start the application again |

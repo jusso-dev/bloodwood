@@ -76,6 +76,10 @@ pub enum Msg {
     NewApp
     SwitchApp
     NewSecret
+    /// The address that web applications share: look at it or set it, have this server look after it, and give it up.
+    ShowAddress
+    TakeAddress
+    DropAddress
     StopOldSecret
     AppGroup
     AppEverybody

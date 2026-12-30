@@ -14,6 +14,7 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - `bloodwood roles take web` moves the address on purpose, and passes on every session first.
 - A server that comes back by mistake answers nobody at the address before it has heard from another one, and then gives way.
 - `bloodwood app address` on any server says who is in charge, and whether this server could take over.
+- In the console, **Web applications** says who looks after the address. **Shared address…** sets it, moves it to the server that you are signed in to, and takes it over from a lost one after asking whether that is really off.
 - `bloodwood new-certificate NAME` replaces a server's own certificate, for example to add the name of the address. New servers name `id` in their domain by themselves.
 
 **On upgrade:** nothing changes until you set an address. Upgrade every server before you do. Applications that were set up with a server's own address go on as before.

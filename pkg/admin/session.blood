@@ -310,6 +310,7 @@ pub fn Console.refresh(mut c: Console) {
     }
     if c.place == .Bin { c.load_bin() }
     if c.place == .Apps { c.load_apps() }
+    if c.has_sheet && c.sheet.kind == .Address { c.sheet.shown_at = c.now_ms }
     c.load_policies()
     let again: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }
     if again is .Some(dn) { c.load_object(dn) }
@@ -328,6 +329,7 @@ pub fn Console.tick(mut c: Console, now_ms: u64) {
     if c.phase != .Ready { return }
     if c.search_due != 0 && now_ms >= c.search_due { c.run_search() }
     if c.picker_due != 0 && now_ms >= c.picker_due { c.run_picker() }
+    c.watch_address()
     if c.sessions_left > 0 && now_ms >= c.sessions_due { c.ask_sessions_again() }
 }
 

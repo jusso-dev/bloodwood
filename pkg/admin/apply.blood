@@ -5,7 +5,7 @@ namespace admin
 priv fn leaves(m: Msg) -> bool {
     match m {
         .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .ShowApps | .OpenPolicy(_) | .SignOut | .CloseWindow => true
-        .AddToGroup | .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .NewApp | .SwitchApp | .NewSecret | .StopOldSecret | .AppGroup | .AppEverybody | .Unlink { .. } | .MoveLink { .. } | .EnforceLink { .. } | .SwitchLink { .. } | .BlockAbove(_) => true
+        .AddToGroup | .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .NewApp | .SwitchApp | .NewSecret | .ShowAddress | .TakeAddress | .DropAddress | .StopOldSecret | .AppGroup | .AppEverybody | .Unlink { .. } | .MoveLink { .. } | .EnforceLink { .. } | .SwitchLink { .. } | .BlockAbove(_) => true
         _ => false
     }
 }
@@ -74,6 +74,9 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .NewApp => c.new_app()
         .SwitchApp => c.switch_app()
         .NewSecret => c.ask_secret()
+        .ShowAddress => c.show_address()
+        .TakeAddress => c.ask_take_address()
+        .DropAddress => c.ask_drop_address()
         .StopOldSecret => c.stop_old_secret()
         .AppGroup => c.ask_app_group()
         .AppEverybody => c.app_for_everybody()
@@ -230,6 +233,9 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .AddToGroup => .AddToGroup
         .SwitchApp => .SwitchApp
         .NewSecret => .NewSecret
+        .ShowAddress => .ShowAddress
+        .TakeAddress => .TakeAddress
+        .DropAddress => .DropAddress
         .StopOldSecret => .StopOldSecret
         .AppGroup => .AppGroup
         .AppEverybody => .AppEverybody

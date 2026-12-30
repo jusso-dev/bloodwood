@@ -1,0 +1,154 @@
+/// The address that web applications share, so that they do not depend on one server, and which server looks after it.
+///
+/// Everything here is about the server that this console is signed in to: that is the one that can take the address over.
+namespace admin
+
+pub const ADDRESS_KIND: str = "bloodwood-openid-address"
+priv const ADDRESS_NAME: str = "Sign-in address"
+/// What the step that asks for the role is called, to know it again when it fails.
+pub const TAKE_ADDRESS: str = "have this server look after the address"
+/// How often the open page asks how things are, and for how long.
+priv const WATCH_MS: u64 = 5000
+priv const WATCHES_MS: u64 = 120000
+
+priv fn Console.address_dn(c: Console) -> str { "CN=$ADDRESS_NAME,$APP_FOLDER,${c.config_dn}" }
+
+/// An address to start from: `id` in this domain, at the port where this server answers.
+fn Console.likely_address(c: Console) -> str {
+    let port: str = if openid.site_place(c.provider.issuer) is .Some(at) { if at.1 == 443 { "" } else { ":${at.1}" } } else { "" }
+    "https://id.${std.text.lower(c.domain_dns)}$port"
+}
+
+pub fn Console.show_address(mut c: Console) {
+    if !c.provider.known || !c.provider.can_share { return c.complain("This server is older than the console and knows no such address. Upgrade it first.") }
+    c.close_object()
+    let s = Sheet.new(.Address, "The address that applications share")
+    s.address = if c.provider.shared.is_empty() { c.likely_address() } else { c.provider.shared.clone() }
+    s.shown_at = c.now_ms
+    c.show_sheet(move s)
+    c.link.search(.Hosts, Search { base: "CN=Sites,${c.config_dn}", scope: SUBTREE, filter: .Equal { attr: "objectClass", value: dir.text_bytes("server") }, attrs: ["objectClass", "name", "dNSHostName"] })
+    c.sessions_due = c.now_ms + WATCH_MS
+    c.ask_provider()
+}
+
+/// While the page is open, see how a change gets through.
+pub fn Console.watch_address(mut c: Console) {
+    if !c.has_sheet || c.sheet.kind != .Address || c.now_ms < c.sessions_due || c.now_ms > c.sheet.shown_at + WATCHES_MS { return }
+    c.sessions_due = c.now_ms + WATCH_MS
+    c.ask_provider()
+}
+
+/// Whether the page has stopped looking, so that what it says may be old.
+pub fn Console.stopped_watching(c: Console) -> bool { c.now_ms > c.sheet.shown_at + WATCHES_MS }
+
+/// The server has said something new about the address. What is open and was about the old state goes along, or goes away.
+fn Console.address_changed(mut c: Console, next: Provider) {
+    let was = c.provider.clone()
+    if c.has_confirm && c.confirm.about_leader && (was.leader != next.leader || was.state != next.state || was.shared != next.shared) {
+        c.close_question()
+        c.complain("Meanwhile something has changed about who looks after the address. Look at the page again.")
+    }
+    if !c.has_sheet || c.sheet.kind != .Address || c.sheet.busy { return }
+    if !next.can_share {
+        c.drop_sheet()
+        c.complain("This server cannot say anything about a shared address: it is older than the console, or your account is no administrator's.")
+        return
+    }
+    // What nobody has typed in follows.
+    if !c.typed_form() { c.sheet.address = if next.shared.is_empty() { c.likely_address() } else { next.shared.clone() } }
+}
+
+/// The steps that set the address, or lead it to another.
+pub fn Console.address_steps(c: Console) -> Result<Vec<Step>, str> {
+    let next = c.sheet.address.trim().clone()
+    let p = c.provider
+    if next == p.shared { return .Err("That is the address now.") }
+    let domain = std.text.lower(c.domain_dns)
+    let hosts = c.hosts.map({ h => h.0.clone() })
+    for h in [p.host.clone(), p.leader.clone()] { hosts.push(h.clone()) }
+    let why = openid.address_problem(next, if p.passkey_domain.is_empty() { domain } else { p.passkey_domain }, domain, hosts)
+    if !why.is_empty() { return .Err("This cannot be the address, because $why.") }
+    let value = dir.text_bytes(next)
+    if !p.shared.is_empty() {
+        return .Ok([Step { what: "change the address", op: .Modify { dn: c.address_dn(), mods: [dir.Mod { kind: .Delete, attr: BACK.clone(), values: [dir.text_bytes(p.shared)] }, dir.Mod { kind: .Add, attr: BACK.clone(), values: [value] }] } }])
+    }
+    .Ok([
+        Step { what: "make the folder for applications", op: .Add { dn: "$APP_FOLDER,${c.config_dn}", attrs: [dir.put("objectClass", "container")] }, fine: dir.ALREADY_EXISTS },
+        Step { what: "set the address", op: .Add { dn: c.address_dn(), attrs: [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", ADDRESS_KIND), dir.put_bytes(BACK, value)] } },
+        // Nobody has it yet, so there is nobody to ask. If somebody else was quicker, theirs stays as it is.
+        Step { what: "have this server look after it", op: c.own_role(), needs: .Some(1) },
+    ])
+}
+
+/// Write this server down as the one in charge.
+priv fn Console.own_role(c: Console) -> ldap.Op { .Modify { dn: c.address_dn(), mods: [dir.Mod { kind: .Replace, attr: "fSMORoleOwner", values: [dir.text_bytes(c.server_dsa)] }] } }
+
+/// What this server knows about who is signed in, in words.
+pub fn Console.copy_words(c: Console) -> str {
+    if c.provider.copied_at == 0 && c.provider.open == "0" && c.provider.waiting == "0" { "This server has no copy yet of who is signed in where." }
+    else if c.provider.copied_at == 0 { "This server has a copy of who is signed in where, from before it was started again. Nobody can say how old it is." }
+    else { "This server knows who was signed in where at ${time_text(c.provider.copied_at)}." }
+}
+
+pub fn Console.ask_take_address(mut c: Console) {
+    let p = c.provider.clone()
+    if p.shared.is_empty() || p.state == "here" { return }
+    if !p.problems.is_empty() { return c.complain("${shown(p.host)} cannot look after it: ${shown(p.problems[0])}.") }
+    let lines: Vec<str> = if p.leader.is_empty() || p.state == "unsure" { ["Then people can sign in to web applications at ${shown(p.shared)} again."] } else { ["${shown(p.leader)} passes on everything first, and then stops. Whoever is signed in to an application notices nothing.", "If it does not answer, nothing happens yet, and you are asked whether it is lost."] }
+    c.question(Confirm {
+        title: "Have ${shown(p.host)} look after the address?", lines, verb: "Move it here",
+        steps: [Step { what: TAKE_ADDRESS.clone(), op: .Modify { dn: "", mods: [dir.Mod { kind: .Add, attr: "becomeWebSignIn", values: [b"1"] }] } }],
+        done_text: "${shown(p.host)} looks after ${shown(p.shared)} now", about_leader: true,
+    })
+}
+
+/// Whether a refusal says that the holder of a role could not be asked, or that this server is not sure of its own.
+pub fn is_lost_role(text: str) -> bool { text.starts_with("000020AF") || text.starts_with("000021A2") }
+
+/// The server in charge does not answer. Whether it is lost only a person can find out.
+pub fn Console.offer_seizure(mut c: Console) {
+    let p = c.provider.clone()
+    // Somebody is being asked something else by now.
+    if c.has_confirm { return c.complain("${shown(p.leader)} does not answer. Nothing has changed. Open the shared address again to take it over.") }
+    // It is only true while the same server is written down.
+    let controls: Vec<ldap.Control> = []
+    if c.asserts { for h in c.hosts { if h.0 == std.text.lower(p.leader) { controls.push(ldap.Control { oid: ASSERTION.clone(), critical: true, value: ldap.encode_filter_value(.Equal { attr: "fSMORoleOwner", value: dir.text_bytes("CN=NTDS Settings,${h.1}") }) }) } } }
+    if c.has_sheet && c.sheet.kind == .Address { c.sheet.shown_at = c.now_ms }
+    let lines: Vec<str> = []
+    if p.state == "unsure" {
+        lines.push("${shown(p.host)} looked after the address before it was started again. It has not heard from another server since, and one of them may have taken over.")
+        lines.push("Go on only if you are sure that no other server looks after it.")
+    } else if p.leader.is_empty() { lines.push("No server looks after the address at the moment.") }
+    else {
+        lines.push("${shown(p.leader)} looks after the address and does not answer.")
+        lines.push("Go on only if it is switched off and stays off. If it still runs somewhere, both would answer, and somebody whose account you disable could stay signed in through it.")
+        lines.push(c.copy_words())
+    }
+    c.question(Confirm {
+        title: if p.state != "unsure" && !p.leader.is_empty() { "Is ${shown(p.leader)} lost?" } else { "Take the address over?" }, lines, verb: "Take over",
+        steps: [Step { what: "take the address over", op: c.own_role(), controls }], done_text: "${shown(p.host)} looks after ${shown(p.shared)} now", unasked: true, about_leader: true,
+    })
+}
+
+pub fn Console.ask_drop_address(mut c: Console) {
+    let p = c.provider.clone()
+    if p.shared.is_empty() { return }
+    if p.state != "here" && p.copied_at == 0 { return c.complain("This server does not know whether applications have sessions by this address. Do this at ${if p.leader.is_empty() { "the server that looks after it" } else { shown(p.leader) }}.") }
+    if p.open != "0" || p.waiting != "0" { return c.complain("Applications have ${shown(p.open)} sessions by this address, and ${shown(p.waiting)} sign-outs wait to be told. Set the applications up with another address first, and wait until people have signed in anew.") }
+    c.question(Confirm {
+        title: "Give up ${shown(p.shared)}?", lines: ["Nobody can sign in any more to applications that are set up with it, until they have the address of a server."], verb: "Give it up",
+        steps: [Step { what: "give up the address", op: .Delete { dn: c.address_dn() } }], done_text: "Web applications share no address any more",
+    })
+}
+
+/// A few words about the address, for the list of applications. There is room for some 27 letters.
+pub fn Console.address_words(c: Console) -> str {
+    let p = c.provider
+    if !p.can_share { return "People sign in with their account here." }
+    if p.shared.is_empty() { return "Each depends on one server" }
+    match p.state {
+        "here" | "there" => "Signed in through ${shown(p.leader.split(".")[0])}"
+        "unsure" => "${shown(p.host.split(".")[0])} IS NOT SURE YET"
+        _ => "NO SERVER SIGNS PEOPLE IN"
+    }
+}

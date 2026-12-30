@@ -265,7 +265,7 @@ priv fn new_certificate(home: str, a: Args) needs { std.sys.Fs, std.sys.Random, 
     let also: Vec<str> = []
     for i in 1u64..a.words.len() {
         let n = dir.fold(a.words[i])
-        if dc.site_place("https://$n") is .Some(x) && x.0 == n { also.push(n) } else { fail failure("'${a.words[i]}' is no host name, such as id.corp.example.test") }
+        if openid.site_place("https://$n") is .Some(x) && x.0 == n { also.push(n) } else { fail failure("'${a.words[i]}' is no host name, such as id.corp.example.test") }
     }
     for n in certificate_names(home) { if !also.contains(n) { also.push(n.clone()) } }
     let now = std.sys.Clock.wall()

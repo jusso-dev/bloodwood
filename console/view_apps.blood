@@ -180,3 +180,37 @@ pub fn given_secret(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet,
     needs_card(mut v, c, s.account, l)
     if s.keep_old { prose(mut v, "old", "The old secret still works. Stop it on the application's page once the new one is in use.", l.muted, INNER) }
 }
+
+/// The address that applications share, who looks after it, and what this server could do about that.
+pub fn address_form(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet, l: Look) {
+    let p = c.provider
+    let host = admin.shown(p.host)
+    prose(mut v, "about", "Set applications up with this address, and not with the name of a server. When the server that looks after it is lost, another takes over, and the applications need no change.", l.muted, INNER)
+    if p.shared.is_empty() {
+        entry_box(mut v, "back", "The address", s.address, "https://id.${c.domain_dns}", l, back_typed)
+        prose(mut v, "first", "$host looks after it then. For another server to take over one day, that one needs passkeys and openid switched on, and a certificate that names the address. Sign in to it with this console and open this page: it says whether anything is missing.", l.muted, INNER)
+        return
+    }
+    let card = box_of(mut v, l)
+    v.col("card", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 10.0), style: card }) { mut v =>
+        copy_line(mut v, "shared", "Issuer, provider or discovery address", "address", p.shared, l)
+        prose(mut v, "trust", "Applications also have to trust the certificates of every server that may take over.", l.muted, INNER - 26.0)
+    }
+    v.col("who", ui.Box { gap: 6.0 }) { mut v =>
+        strong(mut v, "h", "Who looks after it", l.text, 13.0)
+        match p.state {
+            "here" => prose(mut v, "state", "$host does. That is the server you are signed in to.", l.text, INNER)
+            "there" => prose(mut v, "state", "${admin.shown(p.leader)} does.", l.text, INNER)
+            "unsure" => prose(mut v, "state", "$host did before it was started again. It answers nobody at the address until it has heard from another server, because that one may have taken over.", l.bad, INNER)
+            _ => prose(mut v, "state", "No server does. Nobody can sign in to web applications at this address.", l.bad, INNER)
+        }
+        if p.state == "there" { prose(mut v, "copy", c.copy_words(), if p.copied_at == 0 { l.warn } else { l.muted }, INNER) }
+        for i in 0u64..p.problems.len() { v.col_ix(i, ui.Box {}) { mut v => prose(mut v, "p", "${if p.state == "here" { "Nobody can sign in there yet" } else { "$host cannot take over" }}: ${admin.shown(p.problems[i])}.", l.bad, INNER) } }
+        if p.state != "here" && p.problems.is_empty() { button(mut v, "take", "Have $host look after it…", .Main, l, .TakeAddress) }
+        if c.stopped_watching() { prose(mut v, "old", "This page has stopped looking for changes. Press ⌘R to look again.", l.warn, INNER) }
+        if p.state == "here" { prose(mut v, "other", "To move it, sign in to the other server with this console, and open this page there.", l.muted, INNER) }
+    }
+    rule(mut v, "r", l)
+    entry_box(mut v, "back", "To change the address, type another. Every application needs it then", s.address, "https://id.${c.domain_dns}", l, back_typed)
+    button(mut v, "drop", "Give the address up…", .Quiet, l, .DropAddress)
+}

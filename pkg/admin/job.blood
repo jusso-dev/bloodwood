@@ -42,6 +42,8 @@ pub struct Job {
     /// How many of those were not tried, because what they need did not work.
     pub left_out: u64 = 0
     pub last_code: u32 = 0
+    /// The server's own words with it.
+    priv last_text: str = ""
     pub after: After = .Reload
     /// The object to show afterwards.
     pub show: str = ""

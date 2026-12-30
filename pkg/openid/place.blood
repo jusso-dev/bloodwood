@@ -1,0 +1,25 @@
+/// Addresses that a server and its web applications can agree on.
+namespace openid
+
+/// The host and port in an address of the form that browsers write: `https://`, small letters, no path, and the port
+/// only when it is not the usual one.
+pub fn site_place(address: str) -> Option<(str, u64)> {
+    let place = address.strip_prefix("https://") ?? ""
+    let colon = place.find(":") ?? place.len()
+    let host: str = place[..colon].clone()
+    let port: str = if colon < place.len() { place[colon + 1..].clone() } else { "443" }
+    let n = std.num.parse_u64(port) catch { _ => 0 }
+    if host.is_empty() || host != std.text.lower(host) || n < 1 || n > 65535 || port != "$n" || (colon < place.len() && n == 443) { return .None }
+    for b in std.bytes.of_str(host) { if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.') { return .None } }
+    .Some((host, n))
+}
+
+/// Why nobody could use an address, given the domain of the passkeys and the names of the servers. Empty when it is good.
+pub fn address_problem(address: str, own: str, domain: str, servers: Vec<str>) -> str {
+    let .Some(at) = site_place(address) else { return "it does not look like https://id.$domain or https://id.$domain:10443, in small letters and without a path" }
+    if at.0 == std.text.lower(domain) { return "it is the name of the domain itself, which belongs to all servers" }
+    if servers.any({ h => std.text.lower(h) == at.0 }) { return "it is the name of one server, and would be lost with it" }
+    // Browsers would let nobody use a passkey there.
+    if at.0 != own && !at.0.ends_with(".$own") { return "browsers do not let it use the passkeys of $own" }
+    ""
+}

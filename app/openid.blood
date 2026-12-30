@@ -100,9 +100,11 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
     if a.words.get_cloned(2) is .Some(next) {
         if next == "none" {
             if !there { fail failure("Web applications share no address") }
-            for l in dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines() {
-                let f = l.split("\t")
-                if f.len() == 4 && f[0] == "#" && (f[1] != "0" || f[2] != "0") && a.option("anyway").is_none() { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. Without the address nobody ends these sessions or tells the applications any more. Set the applications up with another address first, and wait until people have signed in anew. To do it all the same, add --anyway") }
+            let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
+            let elsewhere = lines.any({ f => f[0] == "@" && f[3] != "here" })
+            if elsewhere && !lines.any({ f => f[0] == "%" && f[1] != "0" }) && a.option("anyway").is_none() { fail failure("This server does not know whether applications have sessions by the address. Run this on the server that looks after it, or add --anyway") }
+            for f in lines {
+                if f[0] == "#" && (f[1] != "0" || f[2] != "0") && a.option("anyway").is_none() { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. Without the address nobody ends these sessions or tells the applications any more. Set the applications up with another address first, and wait until people have signed in anew. To do it all the same, add --anyway") }
             }
             c.call(.Delete { dn: entry }, [])?
             say("There is no shared address any more. Applications that were set up with it cannot sign anybody in until they have the address of a server")
@@ -110,7 +112,7 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
         }
         let s = read_settings(std.sys.Fs.read_text("$home/bloodwood.conf") catch { _ => fail failure("Cannot read $home/bloodwood.conf") })?
         let domain = dir.fold(dir.dn_to_dns(p.base))
-        let why = dc.address_problem(next, std.text.lower(if s.passkey_domain.is_empty() { domain } else { s.passkey_domain }), domain, c.known_servers(p)?.map({ x => x.host.clone() }))
+        let why = openid.address_problem(next, std.text.lower(if s.passkey_domain.is_empty() { domain } else { s.passkey_domain }), domain, c.known_servers(p)?.map({ x => x.host.clone() }))
         if !why.is_empty() { fail failure("'$next' cannot be the address, because $why") }
         if there {
             c.modify(entry, [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [dir.text_bytes(next)] }])?
