@@ -107,7 +107,7 @@ pub fn first_box(c: admin.Console) -> Option<ui.Id> {
         .ApplyPolicy | .LinkPolicy => .Some(form.child("find").child("in"))
         .NewPolicy | .NewApp => .Some(form.child("name").child("box").child("in"))
         .AppGroup => .Some(form.child("find").child("in"))
-        .NewSecret | .ShowSecret | .Address => .None
+        .NewSecret | .ShowSecret | .Address | .Servers => .None
     }
 }
 

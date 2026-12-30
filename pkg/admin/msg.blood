@@ -35,6 +35,8 @@ pub enum Msg {
     ShowPolicies
     OpenPolicy(str)
     ShowApps
+    /// How the other servers are doing.
+    ShowServers
     Search
     ClearSearch
     SortBy(Column)

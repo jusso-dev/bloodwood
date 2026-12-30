@@ -63,7 +63,7 @@ first server within `replicate_seconds` (15).
 
 | What | How fast |
 |---|---|
-| Password changes, lockouts, disabled accounts | At once |
+| Password changes, lockouts, disabled accounts | At once. Over a [slow line](#servers-that-are-far-apart) within seconds, and over a cut one when it is back |
 | Everything else in the directory | Every `replicate_seconds` |
 | Group Policy files (SYSVOL) | From the PDC emulator to the others, at the same pace |
 
@@ -71,6 +71,54 @@ When two people change the same attribute on two servers before those have spoke
 everywhere: the one that was changed more times, and if that is equal, the later one. Two objects
 with one name are both kept, and one gets `CNF:` in its name. An object whose folder was deleted
 meanwhile goes to `CN=LostAndFound`.
+
+## How far behind a server is
+
+**In the console:** press **Servers**, at the foot of the tree. For every other server it says when this one last heard from it, and whether it has what was changed here.
+
+![The servers page: dc1, which the console is signed in to, and dc2, which has been out of touch for some minutes, with what that means](../assets/console/servers.png)
+
+The console looks once a minute, also when the page is closed. When a server is out of touch, the foot of the tree says **OUT OF TOUCH** with its name, and before you disable somebody the question says where that does not
+count yet. This is for administrators of the domain. Others are told that they may not see it.
+
+**On the command line,** `bloodwood repl` and `bloodwood server list`:
+
+```text
+pulls from  dc2.corp.example.test  192.0.2.2:636  cannot connect, last heard from at 20261230113410.0Z
+gives to  dc2.corp.example.test  asked at 20261230113412.0Z  lacked 34 of the updates here
+now  20261230114420.0Z  asks every 15 s  started at 20261230070012.0Z
+```
+
+| Line | What it says |
+|---|---|
+| `pulls from` | Whether the changes of that server arrive here. `in step at` is the time when that last worked. When it does not work, the reason stands there, and when it last did |
+| `gives to` | When that server last asked for the changes from here, and how many it had not confirmed yet. A few are normal while people work. Many, with an old time, mean that they do not arrive |
+| `now` | The time at this server, how often it asks, and since when it runs. What was before that it does not know |
+
+A server is **out of touch** when it has not been heard from, or has not asked, for three times `replicate_seconds` and a minute more. Each server only knows its own side. When `dc1` hears from `dc2` and not the other way round, look at
+both.
+
+## Servers that are far apart
+
+Two servers can stand in different towns. **People sign in at the server beside them, so a slow line does not slow that down.** What it slows is how soon one side hears of the other:
+
+| Line | An ordinary change | A new password, somebody who is disabled | A server joins |
+|---|---|---|---|
+| 300 ms there and back, 2 % of the packets lost, 2 Mbit/s | 1 to 4 s | under 4 s | 40 s |
+| 700 ms, 5 % lost, 0.5 Mbit/s | 4 to 9 s | 4 to 13 s | 2 ½ minutes |
+
+These were measured with 300 to 400 objects ([how](../evidence.md)). A new password that has not arrived yet still works on the other side when the line is up: that server then asks the one with the `pdc` role.
+
+**When the line is cut,** both sides go on alone, and people sign in on both. Until it is back:
+
+- **Whoever is disabled on one side can still sign in on the other**, and an old password goes on there. If it cannot wait, call somebody on the other side, and have them disable the account there as well. Both may do it.
+- Accounts can be made on both sides. A server has numbers for 500 new accounts in stock, and more only come from the server with the `rid` role.
+- Changes to Group Policy files wait, and the roles stay where they are. **Do not take a role by force because of a cut line.** The other server still runs, and then both would act in it. See [Operations master roles](#operations-master-roles).
+
+A server notices within a minute that it does not hear from the other. **When the line is back,** they find each other by themselves within `replicate_seconds` and some seconds more, and both hold the same soon after, also where both sides
+changed the same person ([which change wins](#what-travels-and-when)). Nothing has to be started.
+
+Look at the clocks on both sides, because the later of two changes wins by the clock.
 
 ## Operations master roles
 
@@ -279,7 +327,9 @@ heard from one, because they may have been seized meanwhile. `roles take … --s
 |---|---|
 | `join` says that the certificate is not trusted | Copy `tls/ca.pem` again from the server you name |
 | `join` refuses the name | `--server` needs the full name, as in the certificate |
-| `repl` does not say `in step` | It gives the reason. Both have to reach each other's LDAPS port |
+| `repl` does not say `in step`, or the console says **OUT OF TOUCH** | It gives the reason, see [above](#how-far-behind-a-server-is). Both have to reach each other's LDAPS port |
+| `join` says `has sent nothing for a minute` | The line was broken while the directory was copied. The first server knows the new one already, so remove that there, `bloodwood server remove dc2`, and then run the same `join` again. Joining may take minutes over a slow line, as long as something arrives |
+| `join` says `There is already a server called …` | An earlier try broke off: remove it as above. Or there really is one, then take another name |
 | The others connect to the wrong address | Set `replication_address`, if something forwards the port |
 | `repl` says that it waits for something | [A snapshot or backup was put back](#a-snapshot-was-put-back) |
 | `repl` says that a server was away for too long | [Remove it and join a new one](#a-server-that-was-away) |

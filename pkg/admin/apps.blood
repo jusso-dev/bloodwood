@@ -11,6 +11,8 @@ pub const APP_FOLDER: str = "CN=OpenID Connect,CN=Services"
 pub const BACK: str = "serviceBindingInformation"
 pub const MARKS: str = "keywords"
 /// Asks a server for its address for applications, and for what it knows about their sessions.
+/// The operation that says how replication goes, for an administrator.
+pub const OP_STATUS: str = "2.25.226789364328980999206227386426424181753.4"
 pub const OP_APPS: str = "2.25.226789364328980999206227386426424181753.11"
 
 /// Two of the marks are fields of the form. This is what the form calls them.

@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ldap-utils libsasl2-modules-gssapi-mit krb5-user dnsutils openssl
+            ldap-utils libsasl2-modules-gssapi-mit krb5-user dnsutils openssl iproute2
       - run: blood pkg fetch
       - run: blood check
       - run: blood test
@@ -46,6 +46,8 @@ jobs:
         run: |
           tests/lifecycle/old.sh
           tests/lifecycle/run.py
+      - name: Two servers with a slow, lossy and then a cut line between them
+        run: sudo --preserve-env=PATH tests/distance/run.py --day 20 --cut 45 --probes 3
       - name: The steps in the documentation work
         run: tests/docs/run.py
       - name: Roadmap statuses are valid

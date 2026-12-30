@@ -179,6 +179,7 @@ priv fn join(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs,
     let my_ca = std.sys.Fs.read("$home/tls/ca.pem") catch { _ => fail failure("Cannot read $home/tls/ca.pem") }
     let ask = dc.JoinRequest { host: dir.fold(host), invocation: id, password: machine, address: s.reach() ?? "127.0.0.1:${s.ldaps_port}", ca_pem: my_ca }
     let user = "${a.option("user") ?? "administrator"}@$domain"
+    say("Fetching the directory from ${partner.host}. Over a slow line this can take minutes")
     let answer = ask_partner(partner, user, password, .Extended { oid: dc.OP_JOIN, value: ask.encode() })?
     let core = try {
         let reply = dc.JoinReply.decode(answer)?

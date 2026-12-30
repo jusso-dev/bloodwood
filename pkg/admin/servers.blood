@@ -1,0 +1,153 @@
+/// How the other servers of the domain are doing: whether this one hears from them, and whether they have what was changed here.
+namespace admin
+
+/// Another server, as the one that this console is signed in to sees it. Times are that server's, and 0 is never.
+pub struct Neighbour {
+    pub host: str = ""
+    /// When its changes last arrived there, and what is the matter if they do not.
+    pub heard: i64 = 0
+    pub trouble: str = ""
+    /// When it last asked for changes, and how many it had not confirmed since.
+    pub asked: i64 = 0
+    pub lacks: u64 = 0
+}
+
+pub struct Servers {
+    pub known: bool = false
+    /// The account may not ask.
+    pub closed: bool = false
+    pub host: str = ""
+    pub now: i64 = 0
+    pub every: i64 = 0
+    pub started: i64 = 0
+    pub others: Vec<Neighbour> = []
+    /// What each server does for the domain: its host name in lower case, and the names of its roles.
+    pub roles: Vec<(str, str)> = []
+}
+
+/// How often to look, with the page open and without.
+priv const LOOK_MS: u64 = 5000
+priv const GLANCE_MS: u64 = 60000
+
+/// The seconds after which silence means something. A server asks every few seconds or minutes, as its settings say.
+pub fn Servers.patience(s: Servers) -> i64 { 3 * s.every + 60 }
+
+/// What came before the start does not count, so the wait begins there.
+pub fn Servers.unheard(s: Servers, n: Neighbour) -> bool { s.now - std.num.max(n.heard, s.started) > s.patience() }
+
+pub fn Servers.silent(s: Servers, n: Neighbour) -> bool { s.now - std.num.max(n.asked, s.started) > s.patience() }
+
+/// The servers that are out of touch in one direction or both.
+pub fn Servers.away(s: Servers) -> Vec<Neighbour> { s.others.filter({ n => s.unheard(n) || s.silent(n) }) }
+
+pub fn Servers.role_words(s: Servers, host: str) -> str {
+    let out: Vec<str> = []
+    for r in s.roles { if r.0 == std.text.lower(host) { out.push(r.1.clone()) } }
+    if out.is_empty() { "No special jobs" } else { std.text.join(out, ", ") }
+}
+
+/// A length of time in words.
+pub fn for_how_long(seconds: i64) -> str {
+    let s = std.num.max(seconds, 0)
+    if s < 120 { "$s seconds" } else if s < 7200 { "${s / 60} minutes" } else if s < 172800 { "${s / 3600} hours" } else { "${s / 86400} days" }
+}
+
+priv fn short(host: str) -> str { shown(host.split(".")[0]) }
+
+/// For the foot of the tree.
+pub fn Console.servers_label(c: Console) -> str {
+    let away = c.servers.away()
+    if away.is_empty() { "Servers" } else if away.len() == 1 { "Servers: ${shown_up_to(away[0].host.split(".")[0], 12)} OUT OF TOUCH" } else { "Servers: ${away.len()} OUT OF TOUCH" }
+}
+
+/// What it means for somebody who is disabled now, or nothing.
+pub fn Console.elsewhere_warning(c: Console) -> str {
+    let away = c.servers.others.filter({ n => c.servers.silent(n) })
+    if away.is_empty() { return "" }
+    let names = std.text.join(away.map({ n => short(n.host) }), ", ")
+    "$names ${if away.len() == 1 { "has" } else { "have" }} not asked for changes for ${if away.any({ n => n.asked == 0 }) { "a while" } else { for_how_long(c.servers.now - away[0].asked) }}. Whoever you disable can still sign in there until ${if away.len() == 1 { "it hears" } else { "they hear" }} of this."
+}
+
+pub fn Console.show_servers(mut c: Console) {
+    if c.servers.closed { return c.complain("Your account may not see how the servers are doing. That takes an administrator of the domain.") }
+    c.close_object()
+    let s = Sheet.new(.Servers, "Servers")
+    s.shown_at = c.now_ms
+    c.show_sheet(move s)
+    c.ask_servers()
+    c.servers.roles.clear()
+    for base in [c.domain_dn.clone(), c.config_dn.clone(), "CN=Schema,${c.config_dn}"] {
+        c.link.search(.Roles { gen: c.servers_gen }, Search { base: base.clone(), scope: SUBTREE, filter: .Present("fSMORoleOwner"), attrs: ["objectClass", "fSMORoleOwner"] })
+    }
+}
+
+pub fn Console.ask_servers(mut c: Console) {
+    if c.servers.closed { return }
+    c.gen += 1
+    c.servers_gen = c.gen
+    c.servers_due = c.now_ms + (if c.has_sheet && c.sheet.kind == .Servers { LOOK_MS } else { GLANCE_MS })
+    c.link.send(.Status { gen: c.gen }, .Extended { oid: OP_STATUS.clone(), value: [] }, [])
+}
+
+pub fn Console.watch_servers(mut c: Console) { if c.now_ms >= c.servers_due { c.ask_servers() } }
+
+/// The lines that `bloodwood repl` shows as well.
+pub fn Console.servers_came(mut c: Console, d: Done) {
+    if d.code != 0 {
+        // An older server, or an account that may not ask.
+        c.servers = Servers { closed: true }
+        if c.has_sheet && c.sheet.kind == .Servers { c.drop_sheet() }
+        return
+    }
+    let next = Servers { known: true, roles: c.servers.roles.clone() }
+    let pulls: Vec<(str, str)> = []
+    for l in dir.bytes_text(d.token).split("\n") {
+        let f = l.split("  ")
+        if f[0] == "this server" && f.len() > 1 { next.host = f[1].clone() }
+        if f[0] == "now" && f.len() > 2 {
+            next.now = time_in(f[1])
+            next.every = std.num.parse_i64(f[2].replace("asks every ", "").replace(" s", "")) catch { _ => 0 }
+            if f.len() > 3 { next.started = time_in(f[3]) }
+        }
+        if f[0] == "pulls from" && f.len() > 3 { pulls.push((std.text.lower(f[1]), std.text.join(f[3..].to_vec(), "  "))) }
+        if f[0] == "gives to" && f.len() > 2 {
+            let n = Neighbour { host: f[1].clone(), asked: time_in(f[2]) }
+            if f.len() > 3 { n.lacks = (std.num.parse_i64(f[3].split(" ").get_cloned(1) ?? "0") catch { _ => 0 }).to_u64() }
+            next.others.push(n)
+        }
+    }
+    for i in 0u64..next.others.len() {
+        next.others[i].trouble = "not contacted yet"
+        for p in pulls { if p.0 == std.text.lower(next.others[i].host) {
+            next.others[i].heard = time_in(p.1)
+            next.others[i].trouble = if p.1.starts_with("in step") { "" } else { (p.1.split(", last heard from at ")[0]).clone() }
+        } }
+    }
+    // A server from before this says nothing about the time, so nothing can be said about it here.
+    if next.now == 0 { next.others.clear() }
+    c.servers = next
+}
+
+/// The time in words such as `in step at 20261230113420.0Z`, or 0.
+priv fn time_in(text: str) -> i64 {
+    for w in text.split(" ") { if w.ends_with(".0Z") { if dir.parse_time(dir.text_bytes(w)) is .Some(t) { return t } } }
+    0
+}
+
+pub fn Console.roles_came(mut c: Console, d: Done) {
+    for e in d.entries {
+        let owner = std.text.lower(e.text("fSMORoleOwner")).split(",")
+        if owner.len() < 3 || !owner[1].starts_with("cn=") { continue }
+        let what: str = if same_dn(e.dn, c.domain_dn) { "PDC emulator" } else { match std.text.lower(rdn_value(e.dn)) {
+            "schema" => "schema"
+            "partitions" => "domain naming"
+            "rid manager$" => "numbers for new accounts"
+            "infrastructure" => "infrastructure"
+            "sign-in address" => "web sign-in"
+            _ => continue
+        } }
+        let host = owner[1][3..].clone()
+        for h in [c.servers.host.clone()] { if std.text.lower(h.split(".")[0]) == host { c.servers.roles.push((std.text.lower(h), what.clone())) } }
+        for n in c.servers.others { if std.text.lower(n.host.split(".")[0]) == host { c.servers.roles.push((std.text.lower(n.host), what.clone())) } }
+    }
+}

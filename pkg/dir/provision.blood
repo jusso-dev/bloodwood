@@ -450,7 +450,7 @@ pub fn Dit.add_controller(mut d: Dit, host: str, invocation: sec.Guid, password:
     let .Some(mine) = d.get(d.heads.dsa) else { fail no_object("") }
     let .Some(me) = d.get(mine.parent) else { fail no_object("") }
     let servers = d.dn(me.parent)
-    if d.child_named(me.parent, host).is_some() { fail fault(ALREADY_EXISTS, 0x2071, "There is already a server called '$host'") }
+    if d.child_named(me.parent, host).is_some() { fail fault(ALREADY_EXISTS, 0x2071, "There is already a server called '$host'. If an earlier join under this name broke off, remove what it left: bloodwood server remove NAME") }
     let server = "CN=${escape_rdn(std.text.upper(host))},$servers"
     let _ = m.object(mut d, server, "server", [put("dNSHostName", "${fold(host)}.$dns")])?
     let contexts: Vec<str> = [d.dn(d.heads.domain), d.dn(d.heads.config), d.dn(d.heads.schema)]

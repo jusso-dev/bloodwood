@@ -4,7 +4,7 @@ namespace admin
 /// Messages that would take the open object off the screen, and with it what was typed.
 priv fn leaves(m: Msg) -> bool {
     match m {
-        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .ShowApps | .OpenPolicy(_) | .SignOut | .CloseWindow => true
+        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .ShowApps | .ShowServers | .OpenPolicy(_) | .SignOut | .CloseWindow => true
         .AddToGroup | .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .NewApp | .SwitchApp | .AppPkce | .NewSecret | .ShowAddress | .TakeAddress | .DropAddress | .StopOldSecret | .AppGroup | .AppEverybody | .Unlink { .. } | .MoveLink { .. } | .EnforceLink { .. } | .SwitchLink { .. } | .BlockAbove(_) => true
         _ => false
     }
@@ -71,6 +71,7 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .OpenPolicy(dn) => c.open_policy(dn)
         .NewPolicy => c.new_policy()
         .ShowApps => c.show_apps()
+        .ShowServers => c.show_servers()
         .NewApp => c.new_app()
         .SwitchApp => c.switch_app()
         .NewSecret => c.ask_secret()
@@ -230,6 +231,7 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .OpenPolicy(dn) => .OpenPolicy(dn.clone())
         .NewPolicy => .NewPolicy
         .ShowApps => .ShowApps
+        .ShowServers => .ShowServers
         .NewApp => .NewApp
         .AddToGroup => .AddToGroup
         .SwitchApp => .SwitchApp

@@ -85,6 +85,8 @@ pub struct Pull {
     /// Since the start: whether a connection was tried, and whether its changes arrived.
     tried: bool = false
     heard: bool = false
+    /// When its changes last arrived.
+    heard_at: i64 = 0
     /// Whether its SYSVOL files were compared with those here, and what it last said when it gave none.
     compared: bool = false
     files_said: str = ""
@@ -245,6 +247,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
         core.config.tls_names = certificate_names(home)
     }
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
+    core.started = std.sys.Clock.wall().ns / 1_000_000_000
     let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), max_conns: MAX_CONNS, max_asks: 256,
         pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), secret: secret.clone(), interval: s.replicate_seconds, relays: s.kdc_proxy, program: program.clone(), openid_key: if s.openid { openid_secret(home)? } else { [] } }
     if (try l.open(mut poller, s, local_path)) is .Err(why) {

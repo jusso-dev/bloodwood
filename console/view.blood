@@ -248,6 +248,7 @@ priv fn side_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             chip(mut v, "policies", "Password policies", c.place == .Policies, l, .ShowPolicies)
             chip(mut v, "apps", "Web applications", c.place == .Apps, l, .ShowApps)
             chip(mut v, "bin", "Recycle bin", c.place == .Bin, l, .ShowBin)
+            chip(mut v, "servers", c.servers_label(), c.has_sheet && c.sheet.kind == .Servers, l, .ShowServers)
             tick(mut v, "advanced", "Show system folders", c.advanced, l, .ToggleAdvanced)
             button(mut v, "help", "Keyboard shortcuts   ⌘/", .Quiet, l, .Help)
         }

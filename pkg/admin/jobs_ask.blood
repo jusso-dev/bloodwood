@@ -166,6 +166,8 @@ pub fn Console.switch_accounts(mut c: Console, enable: bool) {
     lines.push("Disabled accounts cannot sign in.")
     let people = rows.filter({ r => r.kind == .User }).len()
     if c.provider.on && people > 0 { lines.push("Web applications are told that ${if people == 1 { "this person is" } else { "these people are" }} signed out, if they have an address for that.${if c.sessions.about.is_empty() { "" } else { " The end of the Account page shows which have not heard of it." }}") }
+    let elsewhere = c.elsewhere_warning()
+    if !elsewhere.is_empty() { lines.push(elsewhere) }
     c.question(Confirm { title, lines, verb: "Disable", steps, done_text: "Disabled ${several(rows, "accounts")}" })
 }
 
@@ -479,7 +481,7 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
             ""
         }
         // These are checked where they are put together.
-        .NewApp | .NewSecret | .AppGroup | .ShowSecret | .Address => ""
+        .NewApp | .NewSecret | .AppGroup | .ShowSecret | .Address | .Servers => ""
     }
 }
 
@@ -608,6 +610,7 @@ pub fn Console.submit(mut c: Console) {
                         ok = false
                     }
                 }
+                .Servers => return c.drop_sheet()
                 .Address => match c.address_steps() {
                     .Ok(list) => {
                         steps = list.clone()

@@ -71,7 +71,7 @@ pub struct Membership {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy, LinkPolicy, NewApp, NewSecret, ShowSecret, AppGroup, Address }
+pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy, LinkPolicy, NewApp, NewSecret, ShowSecret, AppGroup, Address, Servers }
 
 /// A form at the side of the window. One of these is open at a time.
 pub struct Sheet {
@@ -235,6 +235,10 @@ pub struct Console {
     pub apps: Listing
     /// The server as applications see it, what it knows of their sessions, and the names of groups by identifier.
     pub provider: Provider = .{}
+    /// How the other servers are doing, and when to look next.
+    pub servers: Servers = .{}
+    pub servers_gen: u64 = 0
+    pub servers_due: u64 = 0
     pub app_news: Vec<AppNews> = []
     /// The names of all servers, and the entry of the one that answers.
     pub hosts: Vec<str> = []

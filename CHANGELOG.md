@@ -3,6 +3,19 @@
 What is new, what was wrong, and **what you have to do** when you put a newer version in place. There are no releases yet, so
 the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) says how, and to make a backup first.
 
+## After commit `e780a97` of 30 December 2026
+
+**Servers that are far apart.** Two servers were run with a slow, lossy and then a cut line between them, with people at work on both sides. This is what came of it.
+
+- **[Servers](docs/guide/servers.md#how-far-behind-a-server-is) in the console** says when this server last heard from each other one, and whether that one has what was changed here. The foot of the tree says when a server is out of touch. Before you disable somebody, the question says where
+  that does not count yet.
+- `bloodwood repl` says the same, with the lines `gives to` and `now`. When a server cannot be reached, it says since when.
+- **A server can join over a slow line.** Before, `join` gave up after 30 seconds, whatever had arrived. Now it goes on for as long as something comes.
+- **A cut line is noticed within a minute.** Before, a server said `in step` for up to five minutes after the line was cut, and did not try again in that time.
+- The guide says [what to expect](docs/guide/servers.md#servers-that-are-far-apart) of servers in different places, and what to do while the line is cut.
+
+**On upgrade:** nothing to do. A server that has not been upgraded does not say how it is doing, and the console tells you so.
+
 ## After commit `5cdf093` of 30 December 2026
 
 **Grafana, Gitea and Nextcloud sign people in with Bloodwood.** Each has a page in the guide with every step, what works, and what to do by hand when somebody leaves:

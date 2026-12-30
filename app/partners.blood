@@ -158,8 +158,11 @@ pub struct Errand {
 /// Seconds for fetching a role, after which the client hears that it failed.
 priv const ERRAND_NS: u64 = 20_000_000_000
 /// How long a partner that has signed this server in may stay silent. It may have to hash a large
-/// SYSVOL before it can say anything.
+/// SYSVOL before it can say anything about files.
 priv const WORK_NS: u64 = 300_000_000_000
+/// The same for everything else, which it answers at once. When the line is cut, nothing says so, and no other pull begins before
+/// this one is given up.
+priv const REPLY_NS: u64 = 30_000_000_000
 priv const MAX_ROUNDS: u64 = 64
 
 /// Start connecting to partner number `i`. Returns the slot, or nothing when that fails at once.
@@ -209,7 +212,7 @@ priv fn Loop.no_contact(mut l: Loop, i: u64, slot: u64, age: u64, role: dir.Role
 pub fn Loop.tend_partners(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = std.sys.Clock.now()
     for i in 0..l.conns.len() {
-        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { c.kind is .Partner && now - c.last_ns > (if c.nudge || c.step is .Connecting | .SigningIn { SHAKE_NS } else { WORK_NS }) } } else { false }
+        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { c.kind is .Partner && now - c.last_ns > (if c.nudge || c.step is .Connecting | .SigningIn { SHAKE_NS } else if c.step is .Copying { WORK_NS } else { REPLY_NS }) } } else { false }
         if !late { continue }
         if std.mem.replace(mut l.conns[i], .None) is .Some(c) {
             l.pull_ended(c)
@@ -266,7 +269,8 @@ pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys
             l.pulls[i].missed()
         }
     }
-    l.core.pulls = l.pulls.filter({ p => !p.retired }).map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}" })
+    l.core.pulls = l.pulls.filter({ p => !p.retired }).map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}${if p.last.starts_with("in step") || p.heard_at == 0 { "" } else { ", last heard from at ${dir.format_time(p.heard_at)}" }}" })
+    l.core.every = l.interval
 }
 
 /// The TCP connection is up: start TLS.
@@ -390,6 +394,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                     .Ok(count) => {
                         l.pulls[c.partner].tried = true
                         l.pulls[c.partner].heard = true
+                        l.pulls[c.partner].heard_at = l.core.dit.now
                         l.pulls[c.partner].last = "in step at ${dir.format_time(l.core.dit.now)}"
                         if count > 0 { l.core.log("replicated $count objects from $host") }
                         // The block that this connection asked for came with the changes.
@@ -590,6 +595,10 @@ pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
     if c.step is .Connecting { l.pulls[c.partner].last = "cannot connect" }
 }
 
+/// How long the other server may be silent while a server joins. The whole directory may take much longer than that over a slow line,
+/// which is no matter while something comes.
+priv const SILENCE_NS: u64 = 60_000_000_000
+
 /// One request over TLS, for joining. This runs before there is a server, so it may wait.
 pub fn ask_partner(p: dc.Partner, user: str, password: str, op: ldap.Op) -> Vec<u8>
     needs { std.sys.Net, std.sys.Random, std.sys.Clock }
@@ -600,10 +609,10 @@ pub fn ask_partner(p: dc.Partner, user: str, password: str, op: ldap.Op) -> Vec<
     let r = std.sys.Random.bytes(32) catch { _ => fail failure("The system has no random bytes") }
     let seed: [u8; 32] = [0; 32]
     for i in 0u64..32 { seed[i] = r[i] }
-    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 })) catch { _ => fail failure("Cannot connect to ${p.address}") }
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 15, nsec: 0 })) catch { _ => fail failure("Cannot connect to ${p.address}") }
     std.sys.Net.set_nonblocking(fd, true) catch { _ => {} }
     let hs = tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall())
-    let deadline = std.sys.Clock.now() + 30_000_000_000
+    let deadline = std.sys.Clock.now() + SILENCE_NS
     let stream = loop {
         let next = hs.advance() catch { _ => fail failure("TLS with ${p.host} failed. Is the certificate the right one?") }
         match move next {
@@ -624,16 +633,22 @@ pub fn ask_partner(p: dc.Partner, user: str, password: str, op: ldap.Op) -> Vec<
     let plain: std.bytes.Bytes = std.bytes.Bytes.new()
     let taken: u64 = 0
     let answer: Result<Vec<u8>, Failure> = .Err(failure("${p.host} closed the connection"))
+    let quiet = std.sys.Clock.now()
     loop {
         if sent < out.len() {
             let w = stream.write(out.view_of()[sent..])
             let (next, flow) = move w
             stream = next
-            if flow is .Moved { n } { sent += n }
+            if flow is .Moved { n } {
+                sent += n
+                quiet = std.sys.Clock.now()
+            }
         }
+        let had = plain.len()
         let got = stream.read(mut plain)
         let (next, flow) = move got
         stream = next
+        if plain.len() > had { quiet = std.sys.Clock.now() }
         let len = ldap.message_len(plain.view_of()[taken..]) catch { _ => .None }
         if len is .Some(n) {
             if plain.len() - taken >= n {
@@ -653,8 +668,8 @@ pub fn ask_partner(p: dc.Partner, user: str, password: str, op: ldap.Op) -> Vec<
             }
         }
         if flow is .Ended | .Failed { .. } { break }
-        if std.sys.Clock.now() > deadline {
-            answer = .Err(failure("${p.host} did not answer"))
+        if std.sys.Clock.now() - quiet > SILENCE_NS {
+            answer = .Err(failure(if plain.len() == 0 { "${p.host} did not answer" } else { "${p.host} has sent nothing for a minute, after ${plain.len() / 1024} KB. The line may be broken. Before you try again, remove what this try has left behind, at ${p.host}: bloodwood server remove NAME" }))
             break
         }
         if flow is .Blocked { std.sys.Clock.sleep(std.time.millis(2)) }

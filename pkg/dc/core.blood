@@ -93,6 +93,12 @@ pub struct Core {
     pub site: Site
     /// One line about each partner, kept by the server program.
     pub pulls: Vec<str> = []
+    /// How often this server pulls, in seconds.
+    pub every: i64 = 0
+    /// When this server was started. Before some time has passed since, silence of the others means nothing.
+    pub started: i64 = 0
+    /// When each of the others last asked for changes, and up to which update of this server it had them all then.
+    priv asked: Map<str, (i64, u64)> = Map.new()
 }
 
 pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), channels: Map.new(), members: Map.new(), events: [], site: Site.new() } }
