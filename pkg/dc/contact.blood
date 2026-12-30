@@ -61,7 +61,8 @@ pub fn Core.other_servers(c: Core) -> (Vec<str>, Vec<Partner>) {
 pub fn Core.tend_signing_key(mut c: Core, point: Vec<u8>) needs { Store, std.sys.Random } {
     let .Some(e) = c.key_entry(c.dit.heads.dsa) else { return }
     let want: Vec<str> = if point.is_empty() { [] } else { ["$SIGNS${url64(point)}"] }
-    if c.every > 0 { want.push("$EVERY${c.every}") }
+    // A server that is alone has nobody to tell.
+    if c.every > 0 && !c.other_servers().0.is_empty() { want.push("$EVERY${c.every}") }
     if e.1.len() == want.len() && want.all({ w => e.1.contains(w) }) { return }
     c.dit.begin()
     let ok = (try c.dit.modify(dir.Viewer.system(), e.0, [dir.Mod { kind: .Replace, attr: "keywords", values: want.map({ w => dir.text_bytes(w) }) }], dir.How {})).is_ok()
