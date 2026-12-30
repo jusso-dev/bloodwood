@@ -132,7 +132,8 @@ that it hears when somebody has signed out or left.
 ## Signing out
 
 An application keeps a session of its own after a sign-in, often for hours. Tell Bloodwood where the application wants to
-hear that a session is over, and it says so within seconds:
+hear that a session is over, and it says so within seconds, or half a minute with tens of
+thousands of sessions:
 
 ```sh
 bloodwood app set wiki --sign-out 'https://wiki.example.test/oauth2/callback?logout=backchannel' --after-sign-out https://wiki.example.test/bye
@@ -144,7 +145,7 @@ The application's documentation calls the first address the **back-channel logou
 
 | What happens | What applications hear |
 |---|---|
-| Somebody presses **Sign out** at the account site, or an application sends them there to sign out | Every application that they signed in to since they opened that browser, and in the last day. Other browsers and devices go on |
+| Somebody presses **Sign out** at the account site, or an application sends them there to sign out | Every application that they signed in to since they opened that browser, and in the last seven days. Other browsers and devices go on |
 | Somebody else signs in with the same browser | The same, for the one before |
 | An administrator switches the account off, deletes it, or has it change its password at the next sign-in. Or it expires, its hours for signing in end, or its password changes | Every application the person signed in to at this server, from any browser. This includes a password that people change themselves. A lockout ends nothing |
 | The passkey that somebody signed in with is removed | The sessions that it began |
@@ -157,8 +158,39 @@ authority that the server's computer trusts. When applications have an authority
 `tls/applications.pem` in the server's home, as PEM. Then only the authorities in that file count for this. The server reads it
 each time, so it need not start again.
 
-The server's output has a line for each: `was told that a session is over`, or why not. It tries again for about a minute and
-a half. After that it says `was NOT told`, and the application's session goes on until the application ends it.
+The server's output has a line for each: `was told that a session is over`, or why not. When an application cannot be reached, or answers
+anything but `200`, `204` or `400`, the server tries again after 5 seconds, 15 seconds, one minute, five minutes, and then every quarter of an hour **for seven
+days**. A new address in `--sign-out` counts from the next try. After seven days it says `was NOT told`, and the application's session
+goes on until the application ends it.
+
+### Who is signed in, and what is waiting
+
+```sh
+bloodwood app list
+```
+
+Under each application the list says how many sessions it has from this server, and what has not reached it:
+
+```text
+wiki  Team Wiki
+    sessions from this server  12
+    HAS NOT HEARD of 2 sign-out(s) yet: wiki.example.test port 443 does not answer
+    back to  https://wiki.example.test/oauth2/callback
+    hears of sign-outs at  https://wiki.example.test/oauth2/callback?logout=backchannel
+```
+
+Any administrator may see it. A session counts from the sign-in, or from the last time that the person came back from the same
+browser, for seven days. The server cannot know when an application has ended one by itself.
+
+### When the server stops, or is gone
+
+| What happens | Who is still signed out in time |
+|---|---|
+| The server stops, is killed, or its computer restarts | Everybody. It keeps the sessions and the waiting sign-outs in `db/`, and goes on after the start. An account that was switched off at another server meanwhile is noticed then |
+| The server is upgraded from commit `46b87a5` of 30 December 2026, or an older one | Whoever signs in to an application after the upgrade. The older version forgot sessions when it stopped |
+| A backup or a snapshot is put back | Whoever was signed in when it was made. The server does not know who came after that, and says so when it notices. End those sessions in the applications, or wait until they end |
+| The application is removed by mistake, and [restored](accounts.md#the-recycle-bin) | Everybody, up to seven days after their sign-in |
+| **The server is gone for good**, and there are others | **Nobody.** Each server has its own address and key, and applications take no notice of another one. The others do not know these sessions either. End the sessions in the applications. If you have a backup of the lost server and have **not** [removed it](servers.md#a-server-that-is-gone-for-good) from the domain yet, you can put that back instead. See [Several servers](servers.md#a-server-that-is-gone-for-good) |
 
 ### Sign out from the application
 
@@ -205,10 +237,11 @@ the server itself.
   nobody can sign in to the application.
 - No refresh tokens, so an application that needs a new access token sends the person's browser again. During the
   ten minutes at the account site that happens without a question.
-- **The server forgets who is signed in to which application when it stops**, and after a day. Sessions from before
-  then do not end when somebody signs out or an account is switched off. So let applications end theirs after some hours as well.
-- One account can have 50 such sessions at a server. With one more the oldest ends.
-- An application only hears from the server that people signed in at.
+- **The server remembers a session for seven days** after the last sign-in from that browser. An application that keeps people
+  signed in for longer is not told after that. So let applications end theirs within a week.
+- One account can have 200 such sessions at a server. With one more the oldest ends. A server holds 50,000. When there is no
+  room for another one it says so, and that one does not end by itself.
+- An application only hears from the server that people signed in at, [and from no other](#when-the-server-stops-or-is-gone).
 - Applications that only know front-channel logout, with frames in the browser, hear nothing. Browsers block most of that by now.
 - For somebody in hundreds of groups the application's link for signing out may get too long. The account site's own button works.
 - No tokens for calling other services, and no RS256.
@@ -233,6 +266,12 @@ the server itself.
 | `… is for another name` | The application's certificate has to have the name in `--sign-out` |
 | `… do not agree on TLS` | The application's web server has to offer TLS 1.3 |
 | `cannot be told of a sign-out yet: the name … is not known here` or `does not answer` | The server's computer cannot find or reach the application. Try `curl` with the address from there |
+| `bloodwood app list` says `HAS NOT HEARD of …` | The line says why. The server goes on trying for seven days. Do not wait for it with somebody who must not get in: end their session in the application |
+| `NOTHING CAN BE SAVED about who is signed in to web applications` | The disk is full. Sign-ins go on. Make room before the server stops. Otherwise it forgets the newest sessions, and that people signed out meanwhile |
+| `… could not be read and are forgotten` when the server starts | Some records of sessions were damaged. Those people sign in again as usual, but their sessions from before do not end by themselves |
+| `cannot be told of a sign-out yet: … answers with 404` or another number | Something answers, but not the application's own page for this. Compare the address in `--sign-out` with its documentation. While an application is being replaced this is normal, and it hears of it afterwards |
+| `THE SESSIONS OF WEB APPLICATIONS CANNOT BE READ` when the server starts | The disk may be failing. Look at it, and end the sessions of people who left in the applications |
+| `cannot be told … before some of the 5000 notices that wait for it are gone` | The application has not heard of sign-outs for a long time. Put its address right. Then this one goes as well |
 | `did not take the news of a sign-out: … answers with 400` | The application does not accept it. Its clock and its issuer have to be right, and it has to accept ES256. An application that has started again since the sign-in may not know the session any more |
 | `… is not registered for the address that it wants you to go to after signing out` | Register it with `bloodwood app set wiki --after-sign-out`, letter for letter |
 | The server does not start: `openid = true needs passkeys = true` | Turn both on |
@@ -242,6 +281,10 @@ the server itself.
 Nothing, until you turn it on. The server then makes `openid.key`, and the first `bloodwood app add` makes the
 container for applications. The schema does not change. Turning the setting off keeps the applications.
 
-Applications from before sign-outs were passed on work as they did. Give them their addresses with `bloodwood app set`.
+Applications from before 30 December 2026 work as they did. Give them their addresses for signing out with `bloodwood app set`.
+
+After commit `46b87a5` the server remembers sessions when it stops, see
+[above](#when-the-server-stops-or-is-gone). Nothing has to be done for it. An older version that is started with the same folder
+leaves the records alone.
 
 **Roadmap:** [modern additions](../roadmap/modern.md), NEW-010 to NEW-020, NEW-039 and NEW-040.

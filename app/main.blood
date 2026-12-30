@@ -253,6 +253,8 @@ priv fn run(home: str)
     let db = open_db(home)?
     let loaded = try load(mut db, move key)
     let meta = db.get(dir.META_KEY) ?? .None
+    let sessions = saved_sessions(mut db)
+    let unread = sessions.is_none()
     let shared = std.sync.Shared.new_mutex<Disk>(Disk { path: "$home/db", db: .Some(db), meta: meta ?? [] })
     let outcome: Result<(), Failure> = match loaded {
         .Err(f) => .Err(f.clone())
@@ -276,6 +278,13 @@ priv fn run(home: str)
             keep_place(home, here)
             core.renewed = false
             provide { DiskStore(shared) } { if (try core.start_life()).is_err() { core.log("this start could not be noted. Is the disk full?") } }
+            if unread { core.log("THE SESSIONS OF WEB APPLICATIONS CANNOT BE READ. Applications will not hear when those from before this start have to end") }
+            let found = sessions.clone() ?? []
+            if found.len() > 0 {
+                let (open, waiting, bad) = core.load_links(found)
+                core.log("web applications have $open sessions from before the start, and $waiting sign-outs wait to be passed on${if bad > 0 { ". $bad could not be read and are forgotten" } else { "" }}")
+            }
+            if copied && s.openid { core.log(UNKNOWN_SESSIONS) }
             // The holder of the PDC emulator role has every file there is, by definition.
             if core.dit.has_role(.Pdc) { mark_files_whole(home) }
             core.dit.files_whole = std.sys.Fs.exists("$home/$WHOLE") ?? false

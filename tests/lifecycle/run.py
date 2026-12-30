@@ -3,7 +3,7 @@
 
     tests/lifecycle/old.sh                 build the older version first
     tests/lifecycle/run.py [PART...]       PART: one two back snapshot long machine lost killed full
-                                           away three holder older policies
+                                           away three holder older policies applications
 
 Needs build/bloodwood, OpenLDAP's tools and MIT Kerberos. LIFECYCLE_OFFSET moves the ports.
 """
@@ -19,8 +19,11 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from lab import ADMIN_PW, BASE, CONFIG, NEW, OLD, ROOT, Failed, Lab, Server, differences, may_reset, sid_bytes, soon
+from webapp import Browser, WebApp
 
 OLD_PROGRAM = OLD / "bloodwood"
+# The first version in which applications hear of sign-outs. It forgot sessions when it stopped.
+FORGETFUL = OLD.parent / "old-applications" / "bloodwood"
 ANN = "New-Gum-Leaf-99"
 DESK = "Green-Lamp-Oak-51"
 SALES = f"OU=Sales,{BASE}"
@@ -847,7 +850,109 @@ def policies(lab):
     lab.check("and nobody fills the log", [len(x.said().splitlines()) for x in (a, b, c)] == lines, a.said()[-900:] + b.said()[-900:])
 
 
-PARTS = {f.__name__: f for f in (one, two, back, snapshot, long, machine, lost, killed, full, away, three, holder, older, policies)}
+def applications(lab):
+    """Web applications hear that a session is over, whatever happens to the server in between."""
+    a = Server(lab, "dc1", lab.offset, program=FORGETFUL)
+    a.init()
+    a.settle(passkeys="true", openid="true")
+    lab.must("the version of 30 December 2026 starts", a.start(), a.said())
+    for who in ("ann", "bea", "cleo", "dora", "eve"):
+        a.do("user", "add", who, given=ANN)
+    wiki = WebApp(lab, lab.offset + 9443)
+    wiki.add_to(a)
+    wiki.open()
+    try:
+        sessions(lab, a, wiki)
+    finally:
+        wiki.close()
+
+
+def sessions(lab, a, wiki):
+    def comes(who, s=a):
+        b = Browser(s)
+        lab.must(f"{who} signs in", b.sign_in(who, ANN), s.said())
+        sid = b.visit(wiki)
+        lab.must(f"and goes to the application", bool(sid), s.said())
+        return b, sid
+
+    hears = lambda sid, seconds=30: soon(lambda: sid in wiki.heard, seconds)
+    before = comes("ann")[1]
+    # The upgrade. What the older version knew was in its memory only.
+    a.stop()
+    a.program = NEW
+    lab.must("this version starts with the same home", a.start(), a.said())
+    a.do("user", "disable", "ann")
+    lab.check("a session from before the upgrade is not known, as the guide says", "sessions from this server" not in a.do("app", "list") and not hears(before, 3), a.do("app", "list"))
+    a.do("user", "enable", "ann")
+    # Stopped in good order, and an account is switched off right after the start.
+    ann, one_sid = comes("ann")
+    _, elsewhere = comes("ann")
+    _, bea = comes("bea")
+    a.stop()
+    lab.must("it starts again", a.start(), a.said())
+    lab.check("it says what it still knows", "web applications have 3 sessions from before the start" in a.said(), a.said())
+    lab.check("the list shows it", "sessions from this server  3" in a.do("app", "list"), a.do("app", "list"))
+    lab.check("somebody signs out in the browser that was open all the time", ann.sign_out() and hears(one_sid), a.said())
+    lab.check("which says nothing about the other browser", elsewhere not in wiki.heard and bea not in wiki.heard)
+    a.do("user", "disable", "ann")
+    lab.check("an account that is switched off after the restart is out of the application", hears(elsewhere), a.said())
+    # Killed the moment after somebody has signed in.
+    _, cleo = comes("cleo")
+    a.kill()
+    lab.must("it starts after it was killed", a.start(), a.said())
+    a.do("user", "delete", "cleo")
+    lab.check("the session from the last moment before that is known", hears(cleo), a.said())
+    # The application is away when it matters, and the server stops before it is back.
+    wiki.close()
+    a.do("user", "disable", "bea")
+    lab.check("an application that is away is waited for", soon(lambda: "HAS NOT HEARD of 1 sign-out(s) yet: localhost port" in a.do("app", "list")), a.do("app", "list") + a.said())
+    a.stop()
+    lab.must("it starts again", a.start(), a.said())
+    lab.check("the news is still there", "1 sign-outs wait" in a.said(), a.said())
+    wiki.answer = 404
+    wiki.open()
+    lab.check("one that is being replaced, so that something else answers, is asked again", soon(lambda: "answers with 404" in a.said(), 60) and bea not in wiki.heard, a.said())
+    wiki.answer = 503
+    lab.check("and so is one that is not ready yet", soon(lambda: "answers with 503" in a.said(), 90) and bea not in wiki.heard, a.said())
+    wiki.answer = 200
+    lab.check("and hears it when it is", hears(bea, 330), a.said())
+    lab.check("then nothing is left", soon(lambda: "NOT HEARD" not in a.do("app", "list")), a.do("app", "list"))
+    # A backup, put back. Whoever came after it was made is not known.
+    _, dora = comes("dora")
+    a.stop()
+    copy(a.home, lab.dir / "kept")
+    lab.must("it starts again", a.start(), a.said())
+    _, late = comes("eve")
+    put_back(lab, a, lab.dir / "kept")
+    lab.must("the backup starts", a.start(), a.said())
+    lab.check("and says what it cannot know", "after this copy was made is not known here" in a.said(), a.said())
+    a.do("user", "disable", "dora")
+    a.do("user", "disable", "eve")
+    lab.check("who was signed in when it was made is out", hears(dora), a.said())
+    lab.check("who came later is not, as the guide says", late not in wiki.heard)
+    a.do("user", "enable", "eve")
+    # A second server. It has its own key and address, so it cannot speak for the first.
+    # Below the first, because its ports would reach those that Linux hands out.
+    b = Server(lab, "dc2", lab.offset - 250)
+    lab.must("a second server joins", *b.join(a))
+    b.settle(passkeys="true", openid="true")
+    lab.must("and starts", b.start(), b.said())
+    lab.must("it has the application", soon(lambda: "wiki" in b.do("app", "list")), b.said())
+    _, eve = comes("eve")
+    lab.check("each server lists its own sessions only", "sessions from this server  1" in a.do("app", "list") and "sessions from this server" not in b.do("app", "list"), a.do("app", "list") + b.do("app", "list"))
+    a.stop()
+    b.do("user", "disable", "eve")
+    lab.check("while the first is away nobody tells the application", soon(lambda: "(userAccountControl)" in b.said()) and not hears(eve, 4) and "telling the application" not in b.said(), b.said())
+    lab.must("the first comes back", a.start(), a.said())
+    lab.check("and tells it as soon as it hears of the change", hears(eve, 60), a.said())
+    # The way back: the older version leaves the records alone.
+    b.stop()
+    a.stop()
+    a.program = FORGETFUL
+    lab.check("the version of 30 December 2026 starts with a home that this one has used", a.start() and "wiki" in a.do("app", "list"), a.said())
+
+
+PARTS = {f.__name__: f for f in (one, two, back, snapshot, long, machine, lost, killed, full, away, three, holder, older, policies, applications)}
 
 
 def run(job):
@@ -873,7 +978,7 @@ def run(job):
 
 def main():
     names = sys.argv[1:] or list(PARTS)
-    if not NEW.exists() or not OLD_PROGRAM.exists():
+    if not NEW.exists() or not OLD_PROGRAM.exists() or not FORGETFUL.exists():
         sys.exit("Build both first: blood build bloodwood.main -o build/bloodwood && tests/lifecycle/old.sh")
     bad = 0
     with ThreadPoolExecutor(int(os.environ.get("JOBS", "3"))) as pool:

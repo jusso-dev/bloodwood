@@ -390,6 +390,7 @@ priv fn news(mut c: Core) -> Vec<str> needs { TokenKey, std.sys.Random } {
             assert dir.bytes_text(from_url64(t.split(".")[0])).contains("\"typ\":\"logout+jwt\"")
             out.push(claims_of(t))
         }
+        c.errands_done(e.app, e.sessions, e.sessions.map({ _ => Heard.Yes }))
     }
     out
 }
@@ -432,7 +433,7 @@ test "nobody can hide a session behind many others" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
         let c = hearing_lab()?
         let first: str = ""
-        for i in 0u64..MOST_EACH + 1 {
+        for i in 0u64..LINKS_EACH + 1 {
             let b = Browser {}
             assert b.send(mut c, "/account/password", ANN).0 == "200"
             let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
@@ -440,7 +441,7 @@ test "nobody can hide a session behind many others" {
             c.dit.now += 1
         }
         let n = news(mut c)
-        assert n.len() == 1 && in_json(n[0], "sid") == first && c.site.links.len() == MOST_EACH
+        assert n.len() == 1 && in_json(n[0], "sid") == first && c.site.links.len() == LINKS_EACH
     }
 }
 
@@ -473,7 +474,8 @@ test "applications hear when an account may not go on" {
             c.review_links()
             let n = news(mut c)
             if what is "nothing" | "application" | "a day" { assert n.is_empty() } else { assert n.len() == 1 && in_json(n[0], "sid") == session }
-            assert c.site.links.len() == (if what == "nothing" { 1u64 } else { 0u64 })
+            // One that is gone may come back from the recycle bin, so its sessions wait.
+            assert c.site.links.len() == (if what is "nothing" | "application" { 1u64 } else { 0u64 })
         }
     }
 }
@@ -528,31 +530,200 @@ test "notices for an application that is away wait, but not for ever, and hold u
         // One program is at work for it already.
         assert c.next_errands(["wiki"], 3).is_none() && c.site.notices.len() == 5
         let .Some(e) = c.next_errands([], 3) else { assert false; return }
-        assert e.tokens.len() == 3 && c.site.notices.len() == 2
-        // It could not be handed over. Nothing is lost, and nothing waits longer for it.
-        c.put_back(e)
-        assert c.site.notices.len() == 5
-        // Another application gets its turn meanwhile, and what is left of the first waits behind it.
+        assert e.tokens.len() == 3 && c.site.notices.len() == 5
+        // Another application gets its turn meanwhile.
         change(mut c, "CN=tool,$APPS", "keywords", [b"public", dir.text_bytes("sign-out=https://tool.example.test/out")])?
         let t = Browser {}
         assert t.send(mut c, "/account/password", SIGN_IN).0 == "200"
         assert token_request(mut c, trade_form(from_url(go_on(mut t, mut c, query("tool", "")).1, "code"), "&client_id=tool"), "").0 == "200"
         assert t.send(mut c, "/account/leave", "{}").0 == "200"
-        let .Some(x) = c.next_errands([], 3) else { assert false; return }
-        assert x.app == "wiki" && x.tokens.len() == 3
-        let .Some(y) = c.next_errands([], 3) else { assert false; return }
+        let .Some(y) = c.next_errands(["wiki"], 3) else { assert false; return }
         assert y.app == "tool" && y.url == "https://tool.example.test/out" && y.tokens.len() == 1
-        // A better address counts at once for what is waiting, and without one nobody is told.
+        c.errands_done("tool", y.sessions, [.Yes])
+        assert c.app_status() == "wiki\t0\t5\t\n"
+        // The first was told, the second refused for good, and about the third nothing came back.
+        c.errands_done("wiki", e.sessions, [.Yes, .No { why: "it answers with 400" }])
+        assert c.site.notices.len() == 3 && c.logged("did not take the news") && c.logged("nothing came back") && c.app_status().starts_with("wiki\t0\t3\tnothing")
+        // The two that nobody has tried go next. The third has to wait a little.
+        let .Some(x) = c.next_errands([], 3) else { assert false; return }
+        assert x.tokens.len() == 2 && !x.sessions.contains(e.sessions[2])
+        c.errands_done("wiki", x.sessions, [.Later { why: "it is away" }, .Later { why: "it is away" }])
+        assert c.next_errands([], 3).is_none()
+        // The waits get longer, and the same line is not said again.
+        let lines = c.events.len()
+        for pause in PAUSES {
+            c.dit.now += pause
+            let .Some(z) = c.next_errands([], 3) else { assert false; return }
+            assert z.tokens.len() == 3
+            c.errands_done("wiki", z.sessions, z.sessions.map({ _ => Heard.Later { why: "it is away" } }))
+        }
+        assert c.events.len() == lines
+        // Somebody sets the clock back. That is no reason to wait for longer.
+        let z = c.dit.now
+        c.dit.now -= 86400
+        assert c.next_errands([], 1).is_some()
+        c.errands_done("wiki", c.site.notices.map({ n => n.session.clone() }), [])
+        c.dit.now = z
+        // A better address counts at once for what is waiting.
         change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=https://new.example.test/out")])?
-        let .Some(z) = c.next_errands([], 1) else { assert false; return }
-        assert z.url == "https://new.example.test/out" && c.site.notices.len() == 1
-        c.dit.now += NOTICE_WAIT
-        assert c.next_errands([], 3).is_none() && c.site.notices.is_empty() && c.logged("waited for ten minutes")
+        c.dit.now += 900
+        let .Some(w) = c.next_errands([], 1) else { assert false; return }
+        assert w.url == "https://new.example.test/out"
+        c.errands_done("wiki", w.sessions, [.Yes])
+        c.dit.now += LINK_LIFE
+        // Not while nobody knows whether the clock is right.
+        c.clock_steady = false
+        c.review_links()
+        assert c.site.notices.len() == 2
+        c.clock_steady = true
+        c.review_links()
+        assert c.next_errands([], 3).is_none() && c.site.notices.is_empty() && c.logged("NOT told of sign-outs for seven days")
         // An application without an address hears nothing, and one with a bad address neither.
         change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=http://wiki.example.test/x")])?
         let b = Browser {}
         assert b.send(mut c, "/account/password", SIGN_IN).0 == "200"
         assert !in_json(claims_of(to_wiki(mut b, mut c)), "sid").is_empty()
         assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.notices.is_empty() && c.site.links.is_empty()
+    }
+}
+
+/// A disk that keeps what it is given, and gives it back.
+layer Kept1(disk: view std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>): Store {
+    fn save(writes: Vec<dir.Write>) {
+        for w in writes {
+            if w.key.is_empty() || w.key[0] != SESSION_KEY { continue }
+            let name = dir.bytes_text(w.key)
+            std.sync.Shared.with_mutex(disk, { mut d => if w.value is .Some(v) { let _ = d.insert(name.clone(), v.clone()) } else { let _ = d.remove(name) } })
+        }
+    }
+}
+
+/// Stop the server, and start it again with what the disk has.
+priv fn restart(mut c: Core, disk: view std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>) -> (u64, u64, u64) {
+    c.site = Site.new()
+    let list: Vec<(Vec<u8>, Vec<u8>)> = []
+    std.sync.Shared.with_mutex(disk, { mut d => d.for_each { k, v => list.push((dir.text_bytes(k), v.clone())) } })
+    c.load_links(list)
+}
+
+priv fn stops_and_starts(what: str, disk: view std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>) needs { Store, TokenKey, PublicKeys, std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+    let c = hearing_lab()?
+    let b = Browser {}
+    assert b.send(mut c, "/account/password", ANN).0 == "200"
+    let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
+    // It is on the disk by the time that the application has its token.
+    assert restart(mut c, disk) == (1, 0, 0)
+    match what {
+        "disabled while it was stopped" => change(mut c, ANN_DN, "userAccountControl", [b"514"])?
+        "deleted while it was stopped" => {
+            c.dit.begin()
+            c.dit.delete(dir.Viewer.system(), c.dit.resolve(ANN_DN)?, dir.How {})?
+            let _ = c.dit.commit()
+            assert restart(mut c, disk) == (1, 0, 0)
+        }
+        // The visit is over with the restart, but the browser still has its cookie.
+        "signed out in the browser" => assert bye(mut b, mut c, "client_id=wiki", true).0 == "200"
+        "group" => change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=$HEARS"), dir.text_bytes("group=S-1-5-32-544")])?
+        _ => {}
+    }
+    c.review_links()
+    c.keep_links()
+    if what == "nothing" {
+        // It is still the same session when the person comes again.
+        assert news(mut c).is_empty() && b.send(mut c, "/account/password", ANN).0 == "200" && in_json(claims_of(to_wiki(mut b, mut c)), "sid") == session
+        assert restart(mut c, disk) == (1, 0, 0)
+    } else {
+        // Stopped before anybody was told, and once more while somebody was.
+        assert restart(mut c, disk) == (0, 1, 0)
+        assert c.next_errands([], 3).is_some() && restart(mut c, disk) == (0, 1, 0)
+        let n = news(mut c)
+        assert n.len() == 1 && in_json(n[0], "sid") == session && !in_json(n[0], "sub").is_empty()
+        c.keep_links()
+        assert restart(mut c, disk) == (0, 0, 0)
+    }
+}
+
+priv fn waits_for_room(disk: view std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>) needs { Store, TokenKey, PublicKeys, std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+    let c = hearing_lab()?
+    let b = Browser {}
+    assert b.send(mut c, "/account/password", ANN).0 == "200"
+    let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
+    let id = if c.app("wiki") is .Some(a) { a.id.clone() } else { "" }
+    for i in 0u64..MOST_NOTICES { c.site.notices.push(Notice { app: "wiki", app_id: id.clone(), person: "x", session: "other$i", at: c.dit.now }) }
+    assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.links.len() == 1 && c.app_status().starts_with("wiki\t0\t5001\t") && c.logged("before some of the 5000")
+    // The same browser does not get the session that has ended.
+    assert b.send(mut c, "/account/password", ANN).0 == "200" && in_json(claims_of(to_wiki(mut b, mut c)), "sid") != session
+    assert restart(mut c, disk) == (2, 0, 0)
+    c.review_links()
+    let n = news(mut c)
+    assert n.len() == 1 && in_json(n[0], "sid") == session
+}
+
+test "a restart forgets no session, and no sign-out that an application has not confirmed" {
+    for what in ["disabled while it was stopped", "deleted while it was stopped", "signed out in the browser", "group", "nothing"] {
+        let none: Map<str, Vec<u8>> = Map.new()
+        let disk = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(none)
+        let r: Option<()> = provide { CountedRandom, std.sys.SystemFs, Kept1(disk), NoFiles, Ed25519Only, MarkKey } { try stops_and_starts(what, disk) }
+        std.sync.Shared.release_mutex_with(move disk) { move d => { let _ = move d } }
+        assert r.is_some()
+    }
+}
+
+test "a sign-out for which there is no room yet is not lost" {
+    let none: Map<str, Vec<u8>> = Map.new()
+    let disk = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(none)
+    let r: Option<()> = provide { CountedRandom, std.sys.SystemFs, Kept1(disk), NoFiles, Ed25519Only, MarkKey } { try waits_for_room(disk) }
+    std.sync.Shared.release_mutex_with(move disk) { move d => { let _ = move d } }
+    assert r.is_some()
+}
+
+test "what cannot be read or saved about sessions stops nobody" {
+    provide { CountedRandom, std.sys.SystemFs, NoFiles, Ed25519Only, MarkKey } {
+        let c = provide { NoStore } { hearing_lab()? }
+        assert c.load_links([(b"wbroken", b"{\"app\":"), (b"wempty", []), (b"w", b"x"), ([0x77, 0xff], b"x"), (b"wpast", b"{\"app\":\"wiki\",\"app_id\":\"\",\"person\":\"\",\"visit\":\"\",\"password\":\"\",\"key\":\"\",\"since\":-9223372036854775808,\"ended\":0,\"over\":\"\"}"), (b"wnobody", b"{\"app\":\"wiki\",\"app_id\":\"\",\"person\":\"no guid\",\"visit\":\"\",\"password\":\"\",\"key\":\"?\",\"since\":1800000000,\"ended\":0,\"over\":\"\"}")]) == (1, 0, 5)
+        // Each goes by the name that it really has.
+        assert c.link_writes(10).len() == 5 && c.link_writes(10).any({ w => w.1.key == [0x77u8, 0xff] })
+        c.review_links()
+        provide { FullStore } {
+            let b = Browser {}
+            assert b.send(mut c, "/account/password", ANN).0 == "200"
+            assert !to_wiki(mut b, mut c).is_empty() && c.logged("A restart now would forget it")
+            let lines = c.events.len()
+            c.keep_links()
+            assert c.events.len() == lines && !c.site.unsaved.is_empty()
+        }
+        provide { NoStore } { c.keep_links() }
+        assert c.site.unsaved.is_empty()
+    }
+}
+
+test "an application that was removed by mistake finds its sessions again" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        c.dit.begin()
+        c.dit.enable_feature("CN=Partitions,CN=Configuration,DC=corp,DC=example,DC=test:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")?
+        let _ = c.dit.commit()
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let one = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
+        let o = Browser {}
+        assert o.send(mut c, "/account/password", ANN).0 == "200"
+        let two = in_json(claims_of(to_wiki(mut o, mut c)), "sid")
+        let id = c.dit.resolve("CN=wiki,$APPS")?
+        c.dit.begin()
+        c.dit.delete(dir.Viewer.system(), id, dir.How {})?
+        let _ = c.dit.commit()
+        c.review_links()
+        // Somebody signs out while it is away.
+        assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.next_errands([], 3).is_none() && c.site.links.len() == 1 && c.site.notices.len() == 1
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, dir.Mod { kind: .Replace, attr: "distinguishedName", values: [dir.text_bytes("CN=wiki,$APPS")] }], dir.How { show_deleted: true })?
+        let _ = c.dit.commit()
+        c.dit.now += 60
+        let n = news(mut c)
+        assert n.len() == 1 && in_json(n[0], "sid") == one
+        assert o.send(mut c, "/account/leave", "{}").0 == "200"
+        let m = news(mut c)
+        assert m.len() == 1 && in_json(m[0], "sid") == two
     }
 }

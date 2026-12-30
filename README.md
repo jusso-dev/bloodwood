@@ -102,6 +102,7 @@ issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.
 ## What has been tested, and what has not
 
 [docs/evidence.md](docs/evidence.md) lists it on one page, with the results.
+[CHANGELOG.md](CHANGELOG.md) says what changed, and what to do about it on an upgrade.
 
 ## Tested with real Windows
 

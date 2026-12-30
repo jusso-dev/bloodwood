@@ -69,9 +69,17 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
     if verb == "list" {
         // Without the folder there are no applications yet.
         let rows = c.find("CN=Services,${p.config}", 2, kind, ["cn", "displayName", "serviceBindingInformation", "keywords"], [])?
+        // A server from before this does not know the question.
+        let none: Vec<u8> = []
+        let state = dir.bytes_text(c.ask(dc.OP_APPS, []) catch { Failure { .. } => none }).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
         for r in rows {
             let marks = r.values("keywords").map({ v => dir.bytes_text(v) })
             say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: delete it and add it again)" }}")
+            for f in state {
+                if f[0] != r.text("cn") { continue }
+                if f[1] != "0" { say("    sessions from this server  ${f[1]}") }
+                if f[2] != "0" { say("    HAS NOT HEARD of ${f[2]} sign-out(s) yet${if f[3].is_empty() { "" } else { ": ${safe(f[3])}" }}") }
+            }
             for v in r.values("serviceBindingInformation") { say("    back to  ${safe(dir.bytes_text(v))}") }
             for m in marks { if m.starts_with("sign-out=") { say("    hears of sign-outs at  ${safe(m[9..].clone())}") } else if m.starts_with("after=") { say("    after a sign-out to  ${safe(m[6..].clone())}") } }
             for m in marks {

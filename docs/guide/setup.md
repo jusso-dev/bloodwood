@@ -122,7 +122,7 @@ Clients expect the standard ports: 53, 88, 135, 389, 445, 464, 636, 3268, 3269 a
 | Name | What it is |
 |---|---|
 | `bloodwood.conf` | The settings |
-| `db/` | The directory: accounts, groups, policies, DNS records, schema |
+| `db/` | The directory: accounts, groups, policies, DNS records, schema. Also which sessions web applications have from this server. That part stays here and goes to no other server |
 | `secrets.key` | The key that password keys are encrypted with in `db/`. Without it nobody can sign in |
 | `machine.secret` | This server's own password |
 | `sysvol/` | The files of Group Policy |
@@ -210,6 +210,8 @@ Then:
 3. A computer that joined after the backup, or changed its own password since (Windows does that every 30 days),
    cannot sign in, unless another server knows its newer password. Join it again.
 4. A program that follows changes with DirSync is told once that its cookie is not valid, and starts again.
+5. Whoever signed in to a [web application](web-applications.md#when-the-server-stops-or-is-gone) after the backup was made is not
+   known here. If somebody must not have access any more, end their session in the application.
 
 **A backup that is older than 180 days** (`tombstoneLifetime`) must not go back into a domain with other servers.
 They have forgotten what was deleted meanwhile, so the old copy would still have it. They refuse such a server and

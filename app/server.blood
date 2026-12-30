@@ -165,6 +165,8 @@ pub struct Loop {
     check_rest: i64 = 0
 }
 
+/// After an old copy or snapshot was put back.
+pub const UNKNOWN_SESSIONS: str = "whoever signed in to a web application after this copy was made is not known here. Those sessions go on until the application ends them"
 priv const MAX_CONNS: u64 = 4000
 /// A client with this much still to read has to wait with its next requests.
 priv const ENOUGH: u64 = 1048576
@@ -271,7 +273,10 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
     let events: Vec<std.sys.PollEvent> = []
     let next_chore: i64 = 0
     let marked = false
+    let steady_from: i64 = 0
+    l.core.clock_steady = false
     l.tick = (std.sys.Clock.now() / 1_000_000_000).to_i64()
+    steady_from = l.tick
     l.protect_at = l.tick + 300
     l.collect_at = l.tick + 600
     while !((try std.sys.Signals.try_recv(signals)).ok() is .Some(.Some(_))) {
@@ -285,8 +290,10 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
         let jump = l.core.dit.now - l.tick - ahead
         if jump > 30 || jump < -30 {
             ahead = l.core.dit.now - l.tick
+            steady_from = l.tick
             let _ = try l.core.start_life()
         }
+        l.core.clock_steady = l.tick - steady_from >= 600
         for e in events {
             let raw = e.token.raw
             if raw < T_SIGNAL {
@@ -332,6 +339,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
             l.end_slow_proxies(mut poller)
             l.core.review_links()
             if s.openid { l.tell_apps() }
+            l.core.keep_links()
         }
         if l.tick >= next_chore {
             l.sweep(mut poller)
@@ -351,7 +359,10 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
             l.follow_directory()
         }
         if l.core.dit.changed.len() > 0 { l.tell_watchers(mut poller, server) }
-        if std.mem.replace(mut l.core.renewed, false) { l.start_over() }
+        if std.mem.replace(mut l.core.renewed, false) {
+            l.start_over()
+            if s.openid { l.core.log(UNKNOWN_SESSIONS) }
+        }
         if std.mem.replace(mut l.core.compare_files, false) { l.compare_again() }
         l.settle()
         l.settle_files()

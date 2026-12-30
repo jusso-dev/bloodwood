@@ -61,6 +61,8 @@ pub struct Core {
     pub channels: Map<str, SecureChannel>
     /// Computers that set up their channel with Kerberos, by name.
     pub members: Map<str, Member>
+    /// The server program has seen the clock run evenly for ten minutes, so what looks old is old.
+    pub clock_steady: bool = true
     /// Lines for the event log.
     pub events: Vec<str>
     /// Servers that joined through this one, for the server program to start pulling from.

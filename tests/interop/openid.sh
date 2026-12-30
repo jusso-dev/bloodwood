@@ -67,14 +67,11 @@ check "it says which applications were told, and which it could not trust at fir
 sed 's/^subjectAltName.*/subjectAltName = DNS:other.example.test/' "$work/apps.conf" > "$work/other.conf"
 openssl x509 -req -in "$work/apps.csr" -CA "$work/apps-ca.pem" -CAkey "$work/apps-ca.key" -CAcreateserial -days 5 -extfile "$work/other.conf" -extensions site -out "$work/other.pem" 2> /dev/null
 told_by() { # certificate, words to find, more for the web server
-    # Emptied here and not by the program's own start, or the loop below could read what the last one said.
-    : > "$work/told.log"
     openssl s_server -accept "127.0.0.1:$((OFFSET + 9445))" -cert "$1" -key "$work/apps.key" -quiet $3 > "$work/s_server.log" 2>&1 < /dev/null & local web=$!
     for _ in $(seq 20); do nc -z 127.0.0.1 $((OFFSET + 9445)) 2> /dev/null && break; sleep 0.1; done
     printf 'wiki\nhttps://localhost:%s/x\ntoken\n' $((OFFSET + 9445)) > "$work/notice"
-    $bw tell-application --home "$LAB" < "$work/notice" 2> "$work/told.log" & local teller=$!
-    for _ in $(seq 40); do grep -q "yet:" "$work/told.log" && break; sleep 0.1; done
-    kill $teller $web; wait $teller $web 2> /dev/null
+    $bw tell-application --home "$LAB" < "$work/notice" > "$work/told.log" 2>&1
+    kill $web; wait $web 2> /dev/null
     cat "$work/told.log"; grep -q "$2" "$work/told.log"
 }
 check "a certificate for another name is not taken" told_by "$work/other.pem" "is for another name" ""

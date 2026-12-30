@@ -8,16 +8,19 @@ namespace bloodwood
 /// A program that is telling one application.
 pub struct Teller {
     app: str
+    /// What it carries, and when it began.
+    sessions: Vec<str>
+    since: i64
     child: std.sys.IoChild
 }
 
 /// How many applications to tell at once, and how many notices one program carries.
 priv const MOST_TELLERS: u64 = 16
 priv const MOST_AT_ONCE: u64 = 16
-/// A notice is good for two minutes. After that nobody has to try any more.
-priv const TELL_NS: u64 = 110_000_000_000
-/// Seconds to wait before each new try.
-priv const PAUSES: [i64; 4] = [2, 8, 20, 45]
+/// A notice is good for two minutes. So nobody begins with one after this time, and after two and a half minutes,
+/// which only a name server can take, the program has to go.
+priv const TELL_NS: u64 = 90_000_000_000
+priv const TELLER_S: i64 = 150
 /// How long to wait for a connection, and for an answer.
 priv const CONNECT_S: i64 = 5
 priv const ANSWER_NS: u64 = 10_000_000_000
@@ -36,12 +39,19 @@ pub fn Loop.tell_apps(mut l: Loop) needs { std.sys.Process, std.sys.Random } {
     for i in 0..l.tellers.len() {
         let .Some(t) = std.mem.replace(mut l.tellers[i], .None) else { continue }
         if (try t.child.try_wait()).ok() is .Some(.None) {
-            busy.push(t.app.clone())
-            l.put_teller(i, move t)
+            if l.tick - t.since < TELLER_S {
+                busy.push(t.app.clone())
+                l.put_teller(i, move t)
+                continue
+            }
+            let Teller { child, app, sessions, .. } = move t
+            child.abort()
+            l.core.errands_done(app, sessions, [])
             continue
         }
-        let Teller { child, .. } = move t
-        let _ = try child.close_exit()
+        let Teller { child, app, sessions, .. } = move t
+        let said: str = if (try child.close()).ok() is .Some(o) { o.stdout.clone() } else { "" }
+        l.core.errands_done(app, sessions, read_heard(said))
     }
     if l.tick < l.tell_at { return }
     let key = l.openid_key.clone()
@@ -51,7 +61,6 @@ pub fn Loop.tell_apps(mut l: Loop) needs { std.sys.Process, std.sys.Random } {
         let cmd = std.sys.command(l.program)
         cmd.args = ["tell-application", "--home", l.home.clone()]
         let how = std.sys.SpawnOptions.piped()
-        how.stdout = .Null
         how.stderr = .Inherit
         let child = std.sys.spawn_io(cmd, how) catch { _ => return l.tell_later(e) }
         // Less than a pipe holds, so this does not wait.
@@ -64,14 +73,14 @@ pub fn Loop.tell_apps(mut l: Loop) needs { std.sys.Process, std.sys.Random } {
         let at = l.tellers.len()
         for i in 0..l.tellers.len() { if l.tellers[i].is_none() { at = i; break } }
         if at == l.tellers.len() { l.tellers.push(.None) }
-        l.put_teller(at, Teller { app: e.app.clone(), child })
+        l.put_teller(at, Teller { app: e.app.clone(), sessions: e.sessions.clone(), since: l.tick, child })
     }
 }
 
 /// The system has no room for another program, or this one's file is not there. The notices wait, and so does the
 /// next try, or it would fill the log.
 priv fn Loop.tell_later(mut l: Loop, e: dc.Errands) {
-    l.core.put_back(e)
+    l.core.errands_done(e.app, e.sessions, e.sessions.map({ _ => dc.Heard.Later { why: "this server cannot start another program" } }))
     l.tell_at = l.tick + 10
     l.core.log("cannot start ${l.program}, which tells the application '${e.app}' of ${e.tokens.len()} sign-out(s). Trying again in ten seconds")
 }
@@ -83,7 +92,7 @@ priv fn Loop.put_teller(mut l: Loop, i: u64, move t: Teller) needs { std.sys.Pro
     }
 }
 
-/// The server stops, and these with it.
+/// The server stops, and these with it. What they carried is still on the list, and is told after the next start.
 pub fn close_tellers(move list: Vec<Option<Teller>>) needs { std.sys.Process } {
     for x in move list {
         if move x is .Some(t) {
@@ -95,67 +104,48 @@ pub fn close_tellers(move list: Vec<Option<Teller>>) needs { std.sys.Process } {
 
 /// How one try went.
 priv enum Told {
-    Yes
-    /// The application answered, and trying again would not change its mind.
-    No { why: str }
-    /// It could not take this one now.
-    Later { why: str }
+    Heard { h: dc.Heard }
     /// It could not be reached at all, so the others need not be tried now either.
     Away { why: str }
 }
 
+/// What the program says about each notice, one on a line and in their order.
+priv fn heard_line(h: dc.Heard) -> str {
+    match h {
+        .Yes => "yes"
+        .No { why } => "no ${safe(why)}"
+        .Later { why } => "later ${safe(why)}"
+    }
+}
+
+fn read_heard(said: str) -> Vec<dc.Heard> {
+    let out: Vec<dc.Heard> = []
+    for l in said.split("\n") {
+        if l == "yes" { out.push(.Yes) } else if l.starts_with("no ") { out.push(.No { why: l[3..].clone() }) } else if l.starts_with("later ") { out.push(.Later { why: l[6..].clone() }) } else { break }
+    }
+    out
+}
+
 /// `bloodwood tell-application`: the server starts this. Standard input has the application, its address and
-/// one notice on each line.
+/// one notice on each line. Each is tried once, and what became of it goes to standard output. The server tries again.
 pub fn tell_application(home: str) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failure } {
     let all = std.sys.Stdio.read_all_bytes(65536) catch { _ => fail failure("Cannot read standard input") }
     let lines = (all.to_str() catch { _ => fail failure("Standard input is not text") }).split("\n")
     if lines.len() < 3 || !openid.is_good_sign_out(lines[1]) { fail failure("tell-application is for the server's own use") }
-    let app = safe(lines[0])
     let until = std.sys.Clock.now() + TELL_NS
-    let said: str = ""
-    let left: Vec<str> = []
-    for i in 2u64..lines.len() { if !lines[i].is_empty() { left.push(lines[i].clone()) } }
-    let round: u64 = 0
-    loop {
-        let again: Vec<str> = []
-        let away = false
-        for t in left {
-            if away || std.sys.Clock.now() >= until {
-                again.push(t.clone())
-                continue
-            }
-            let problem: str = ""
-            match tell_once(home, lines[1], t) {
-                .Yes => note("the application '$app' was told that a session is over")
-                .No { why } => note("the application '$app' did not take the news of a sign-out: $why")
-                .Later { why } => {
-                    problem = why.clone()
-                    again.push(t.clone())
-                }
-                .Away { why } => {
-                    problem = why.clone()
-                    away = true
-                    again.push(t.clone())
-                }
-            }
-            if !problem.is_empty() && problem != said {
-                said = problem
-                note("the application '$app' cannot be told of a sign-out yet: $said")
+    let away: str = ""
+    for i in 2u64..lines.len() {
+        if lines[i].is_empty() { continue }
+        if away.is_empty() && std.sys.Clock.now() >= until { away = "it takes too long to answer" }
+        if away.is_empty() {
+            match tell_once(home, lines[1], lines[i]) {
+                .Heard { h } => say(heard_line(h))
+                .Away { why } => away = why.clone()
             }
         }
-        left = again
-        if left.is_empty() { return }
-        if round >= PAUSES.len() || std.sys.Clock.now() + PAUSES[round].to_u64() * 1_000_000_000 >= until {
-            note("the application '$app' was NOT told of ${left.len()} sign-out(s). Sessions there go on until it ends them")
-            return
-        }
-        std.sys.Clock.sleep(std.time.seconds(PAUSES[round]))
-        round += 1
+        if !away.is_empty() { say(heard_line(.Later { why: away.clone() })) }
     }
 }
-
-/// A line in the server's own output, in its form.
-priv fn note(line: str) needs { std.sys.Stdio, std.sys.Clock } { std.sys.Stdio.eprintln("${dir.format_time(std.sys.Clock.wall().ns / 1_000_000_000)} ${safe(line)}") }
 
 /// The authorities that may vouch for applications: those in `tls/applications.pem` if that file is there, and
 /// otherwise the system's.
@@ -228,7 +218,7 @@ priv fn tell_once(home: str, url: str, token: str) -> Told needs { std.sys.Fs, s
     let out = std.bytes.of_str("POST $path HTTP/1.1\r\nHost: $host${if port == 443 { "" } else { ":$port" }}\r\nUser-Agent: Bloodwood\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
     let sent: u64 = 0
     let got: std.bytes.Bytes = std.bytes.Bytes.new()
-    let answer: Told = .Later { why: "$host closed the connection without an answer" }
+    let answer: Told = .Heard { h: .Later { why: "$host closed the connection without an answer" } }
     loop {
         if sent < out.len() {
             let w = stream.write(out.view_of()[sent..])
@@ -239,18 +229,20 @@ priv fn tell_once(home: str, url: str, token: str) -> Told needs { std.sys.Fs, s
         let x = stream.read(mut got)
         let (next, flow) = move x
         stream = next
+        // Only 400 is the application's own no (section 2.8 of the standard). Anything else may come from what stands in
+        // front of it, while it is being replaced for example, or from an address with a mistake in it.
         if http.status_of(got.view_of()) is .Some(status) {
-            answer = if status == 200 || status == 204 { .Yes } else if status >= 500 || status == 429 { .Later { why: "$host answers with $status" } } else { .No { why: "$host answers with $status" } }
+            answer = .Heard { h: if status == 200 || status == 204 { .Yes } else if status == 400 { .No { why: "$host answers with 400" } } else { .Later { why: "$host answers with $status" } } }
             break
         }
         // The first line is all that counts, and it is a short one.
         if got.len() > 4096 {
-            answer = .No { why: "$host does not speak HTTP" }
+            answer = .Heard { h: .Later { why: "$host does not speak HTTP" } }
             break
         }
         if flow is .Ended | .Failed { .. } { break }
         if std.sys.Clock.now() > until {
-            answer = .Later { why: "$host does not answer" }
+            answer = .Heard { h: .Later { why: "$host does not answer" } }
             break
         }
         if flow is .Blocked { std.sys.Clock.sleep(std.time.millis(2)) }

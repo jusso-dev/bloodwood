@@ -199,10 +199,10 @@ priv fn Core.forget_grants(mut c: Core, account: u64) {
     c.site.tokens.retain({ _, g => now < g.until })
     let codes: Vec<(i64, str)> = []
     for k in c.site.codes.keys() { if c.site.codes.get_cloned(k) is .Some(x) { if x.spent.is_empty() && x.grant.account == account { codes.push((x.grant.until, k.clone())) } } }
-    for k in oldest(codes) { let _ = c.site.codes.remove(k) }
+    for k in oldest(codes, MOST_EACH) { let _ = c.site.codes.remove(k) }
     let tokens: Vec<(i64, str)> = []
     for k in c.site.tokens.keys() { if c.site.tokens.get_cloned(k) is .Some(g) { if g.account == account { tokens.push((g.until, k.clone())) } } }
-    for k in oldest(tokens) { let _ = c.site.tokens.remove(k) }
+    for k in oldest(tokens, MOST_EACH) { let _ = c.site.tokens.remove(k) }
     // A spent code is kept as long as its token, to notice when it comes again.
     for k in c.site.codes.keys() {
         let .Some(x) = c.site.codes.get_cloned(k) else { continue }
@@ -212,12 +212,12 @@ priv fn Core.forget_grants(mut c: Core, account: u64) {
 }
 
 /// The ones that are too many.
-priv fn oldest(list: Vec<(i64, str)>) -> Vec<str> {
-    if list.len() < MOST_EACH { return [] }
+fn oldest(list: Vec<(i64, str)>, most: u64) -> Vec<str> {
+    if list.len() < most { return [] }
     let l = list.clone()
     l.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
     let out: Vec<str> = []
-    for i in 0u64..l.len() + 1 - MOST_EACH { out.push(l[i].1.clone()) }
+    for i in 0u64..l.len() + 1 - most { out.push(l[i].1.clone()) }
     out
 }
 
@@ -284,7 +284,10 @@ pub fn Core.answer_openid(mut c: Core, q: http.Request) -> Vec<u8> needs { Store
         }
         "/openid/token" => {
             if q.method != "POST" { return of(405, "{}") }
-            match c.trade(q) {
+            let r = c.trade(q)
+            // A restart after this must not forget the session that the application gets now.
+            c.keep_links()
+            match r {
                 .Ok(text) => {
                     let h = guarded("")
                     h.push(("Pragma", "no-cache"))

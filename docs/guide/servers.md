@@ -100,6 +100,10 @@ role or still answers, and it cannot remove the server that you run it on.
 - It removes what the server had written into DNS itself. Records that somebody made and that lead to it, such as an
   alias, stay. The command lists them, so that you can change them.
 - An address that another server has too, because it is the replacement, stays.
+- **Web applications that signed people in through the lost server** cannot do that any more, and hear of no sign-outs. The
+  servers that are left do not know who is signed in there. Set each application up for another server
+  ([guide](web-applications.md#set-up-the-application)), and end its old sessions in the application itself. This matters most for
+  people who have just left.
 
 **Never start the lost server again.** To replace it, [join a new one](#add-a-server) with an empty folder. It can have
 the same name.
@@ -140,6 +144,8 @@ both see that their histories do not fit, however much was done on the old state
 3. It makes no accounts until the server with the `rid` role has given it new numbers.
 4. If it has the `pdc` role, it compares its [policy files](#policy-files-after-that) with those of the others before
    anybody copies or changes them.
+5. Whoever signed in to a [web application](web-applications.md#when-the-server-stops-or-is-gone) after the snapshot was made is
+   not known here any more, and it says so. End the sessions of people who left in the application itself.
 
 `bloodwood repl` says what it is still waiting for. When the other servers run, all this takes a few seconds. The same
 happens when [a backup is put back](setup.md#put-a-backup-back) while others run.

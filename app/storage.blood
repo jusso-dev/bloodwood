@@ -20,8 +20,8 @@ pub fn Disk.close(move d: Disk) needs { std.sys.Fs } {
     if move db is .Some(k) { k.close_quiet() }
 }
 
-/// Save a batch whose state record is `meta`. Returns whether it is on the disk.
-priv fn Disk.save(mut d: Disk, batch: kv.WriteBatch, meta: Vec<u8>) -> bool needs { std.sys.Fs } {
+/// Save a batch, whose state record is `state` if the directory changes with it. Returns whether it is on the disk.
+priv fn Disk.save(mut d: Disk, batch: kv.WriteBatch, state: Option<Vec<u8>>) -> bool needs { std.sys.Fs } {
     if d.db.is_none() && !d.open() { return false }
     // Not what this server saved last: only a restart can tell what else is there.
     if d.on_disk() != .Some(d.meta.clone()) && d.meta.len() > 0 { return false }
@@ -30,6 +30,11 @@ priv fn Disk.save(mut d: Disk, batch: kv.WriteBatch, meta: Vec<u8>) -> bool need
         if done { d.put(move k) } else { k.close_quiet() }
         done
     } else { false }
+    let .Some(meta) = state else {
+        // Nothing tells whether such a batch arrived after all. Whoever sent it writes the same again.
+        if !ok { let _ = d.open() }
+        return ok
+    }
     if !ok && !(d.open() && d.on_disk() == .Some(meta.clone())) { return false }
     d.meta = meta.clone()
     true
@@ -54,10 +59,10 @@ priv fn Disk.on_disk(mut d: Disk) -> Option<Vec<u8>> needs { std.sys.Fs } {
 pub layer DiskStore(disk: view std.sync.Shared<std.sync.Mutex<Disk>>): dc.Store needs { std.sys.Fs } {
     fn save(writes: Vec<dir.Write>) fails { dc.SaveError } {
         let batch = kv.WriteBatch.with_capacity(4096)
-        let meta: Vec<u8> = []
+        let meta: Option<Vec<u8>> = .None
         for w in writes {
             if w.value is .Some(v) { batch.put(w.key, v) } else { batch.delete(w.key) }
-            if w.key == dir.META_KEY.to_vec() { meta = w.value.clone() ?? [] }
+            if w.key == dir.META_KEY.to_vec() { meta = w.value.clone() }
         }
         let ok = std.sync.Shared.with_mutex(disk, { mut d => d.save(batch, meta) })
         if !ok { fail dc.SaveError { code: 1 } }
@@ -116,6 +121,14 @@ pub fn load(mut db: kv.KvDb, move key: Vec<u8>) -> dir.Dit needs { std.sys.Fs, s
     // Now that the tree is there, find which class each class files its objects under.
     d.rebuild_schema() catch { dir.Fault { text, .. } => fail failure("The stored schema is not valid: $text") }
     d
+}
+
+/// The sessions that web applications had when the server stopped, unless they cannot be read. That is not worth
+/// keeping the server from starting.
+pub fn saved_sessions(mut db: kv.KvDb) -> Option<Vec<(Vec<u8>, Vec<u8>)>> needs { std.sys.Fs } {
+    let out: Vec<(Vec<u8>, Vec<u8>)> = []
+    let _ = db.scan_prefix_each([dc.SESSION_KEY], { key, value => out.push((key.to_vec(), value.to_vec())) }) catch { _ => return .None }
+    .Some(out)
 }
 
 /// Where the server notes which folder is its own.

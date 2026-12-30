@@ -13,7 +13,7 @@ repository, so you can run it yourself.
 
 ## Life of a domain
 
-`tests/lifecycle/run.py`, with real servers, all on one machine. Around 350 checks in 14 parts. The domain has nested groups, access rights, policies
+`tests/lifecycle/run.py`, with real servers, all on one machine. Around 400 checks in 15 parts. The domain has nested groups, access rights, policies
 with files, password policies, DNS records, deleted objects and 110 accounts.
 
 | What happens | What was checked |
@@ -34,6 +34,7 @@ with files, password policies, DNS records, deleted objects and 110 accounts.
 | One of two servers is away while both sides change things | Both hold the same afterwards, also where they changed the same thing |
 | A server was away for longer than deletions are remembered | It is kept out, and gets neither changes nor a role. Both sides say why |
 | The server is killed in the middle of work, twelve times | It starts each time, and every change that it had confirmed is there |
+| The server stops, is killed or is upgraded while people are signed in to a web application, or the application is away | It still tells the application when somebody signs out or an account is switched off. After an upgrade from the version of 30 December 2026, which forgot, and after a backup, it does so for those it can know of. With two servers, an account that is switched off at the second is passed on when the first is back. The application here is a small one made for the test |
 | The disk is full | Changes are refused with a reason, sign-in goes on, and it saves again when there is room. Skipped where a small disk cannot be mounted, which it says |
 
 ## Clients that others wrote
@@ -55,7 +56,7 @@ client did what.
 
 | What | How |
 |---|---|
-| The rules inside each package | `blood test`: over 250 tests, some with random input. One puts three servers back to old states at random and checks that nothing is lost |
+| The rules inside each package | `blood test`: over 280 tests, some with random input. One puts three servers back to old states at random and checks that nothing is lost |
 | The console | `tests/console/e2e.sh`: a day of a service desk by clicks and keys, drawn off screen, on macOS |
 | The steps in the guide | `tests/docs/run.py` runs those that need no other machine |
 | Windows Server 2025 as a member | By hand, once, on commit `3ed9d2f` of 28 December 2026. See [the report](windows-test.md). **Not repeated since** |
@@ -74,4 +75,6 @@ client did what.
 | **Size** | The console was tried with 10,000 objects. No server has held more in a test here, and none has run for weeks |
 | **Distance** | All servers and clients were on one machine. Slow or lossy connections between servers were not tried |
 | **More than three servers** | Never tried |
+| **An attack on purpose** | Tests send damaged and crafted input, and reviews looked for ways in. But nobody has set out to break into a running server and reported on it. That round was planned for 30 December 2026 and **has not been done** |
 | **Someone who attacks it for a living** | No outside security review has taken place |
+| **Web applications other than Apache's module** | Only `mod_auth_openidc` signed people in and out |

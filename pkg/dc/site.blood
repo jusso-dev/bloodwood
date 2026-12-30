@@ -50,6 +50,14 @@ pub struct Site {
     priv review: Vec<str> = []
     priv reviewed: u64 = 0
     priv reviewed_at: i64 = 0
+    /// Sessions whose record has to be written or removed, and whether the last try failed.
+    priv unsaved: Map<str, bool> = Map.new()
+    priv unsavable: bool = false
+    /// Records that nobody can read, to be removed, and when old ones were last looked for.
+    priv unreadable: Vec<Vec<u8>> = []
+    priv aged_at: i64 = 0
+    /// Why an application could not be told, by its name.
+    priv troubles: Map<str, str> = Map.new()
 }
 
 pub fn Site.new() -> Site { Site { secret: [], visits: Map.new(), counts: Map.new() } }
@@ -129,6 +137,7 @@ pub fn Core.answer_site(mut c: Core, q: http.Request) -> Vec<u8> needs { Store, 
         return http.respond_with(200, p.0, guarded(""), std.bytes.of_str(p.1))
     }
     let a = c.site_step(q)
+    c.keep_links()
     http.respond_with(a.status, "application/json", guarded(a.cookie), std.bytes.of_str(a.body))
 }
 
