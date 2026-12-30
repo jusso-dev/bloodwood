@@ -15,6 +15,7 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - A sign-in that fails because its password is still on the way is tried again at the server with the `pdc` role also when that is far away: up to 6 seconds instead of 3, if that server is there and only the line is slow.
 - **A server can join over a slow line.** Before, `join` gave up after 30 seconds, whatever had arrived. Now it goes on for as long as something comes.
 - **A cut line is noticed within a minute.** Before, a server said `in step` for up to five minutes after the line was cut, and did not try again in that time.
+- After a cut, everything that was changed meanwhile comes in one piece. After an hour that took a minute here, and until then whoever was disabled could still sign in on the other side.
 - The guide says [what to expect](docs/guide/servers.md#servers-that-are-far-apart) of servers in different places, and what to do while the line is cut.
 
 **On upgrade:** nothing to do. A server that has not been upgraded does not say how it is doing, and the console tells you so. Where there are several servers, each one writes how often it asks for changes (`replicate_seconds`) beside its address in the directory. An old server ignores that.

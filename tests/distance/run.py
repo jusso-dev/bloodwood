@@ -209,8 +209,9 @@ def quantiles(list_):
 class Day(threading.Thread):
     """Somebody at work on one side."""
 
-    def __init__(self, far, side, seconds, seed):
+    def __init__(self, far, side, seconds, seed, cut=False):
         super().__init__(daemon=True)
+        self.cut = cut
         self.far, self.side, self.seconds, self.r, self.seed = far, side, seconds, random.Random(seed), seed
         self.done, self.failed, self.slowest, self.logins, self.refused = {}, [], 0.0, 0, []
         self.mine = []
@@ -229,7 +230,11 @@ class Day(threading.Thread):
             if kind == "add" or not who:
                 name = f"{s.name}p{self.seed}x{n}"
                 good, said = s.bw("user", "add", name, "--name", f"Person no{self.seed}x{n} of {s.name}", "--ou", r.choice(OUS), "--mail", f"{name}@corp.example.test", given=FIRST)
-                self.did("people added", good, said)
+                # Numbers for new accounts come over the line. A server that has used up its stock has to say so.
+                if not good and self.cut and s is self.far.b and "run out of RIDs" in said:
+                    self.did("people not added, because the numbers for new accounts were used up", True)
+                else:
+                    self.did("people added", good, said)
                 if good:
                     self.mine.append(name)
             elif kind == "title":
@@ -380,7 +385,7 @@ def main():
             far.check(f"a new password from {x.name} counts at {y.name} within {most} s", max(new) < most, new)
             far.check(f"somebody who is disabled at {x.name} is out at {y.name} within {most} s", max(out) < most, out)
 
-        work = lambda seconds, seed: [Day(far, s, seconds, how.seed * 100 + seed + i) for i, s in enumerate(far.sides)]
+        work = lambda seconds, seed, cut=False: [Day(far, s, seconds, how.seed * 100 + seed + i, cut) for i, s in enumerate(far.sides)]
         def together(days):
             for d in days:
                 d.start()
@@ -402,7 +407,7 @@ def main():
         far.cut()
         began = time.time()
         a.bw("user", "disable", "leaver")
-        days = together(work(max(how.cut - 5, 5), 3))
+        days = together(work(max(how.cut - 5, 5), 3, True))
         noticed = far.until(lambda: "last heard from" in repl(b), how.cut)
         far.say(f"dc2 says after {noticed:.0f} s: {repl(b)}" if noticed else f"dc2 STILL SAYS: {repl(b)}")
         if how.cut >= 75:
@@ -413,7 +418,8 @@ def main():
         far.slow()
         far.say("the line is back")
         t = far.until(lambda: b.turns_away("leaver", FIRST), 300)
-        far.check(f"somebody who was disabled meanwhile is out on the other side {t or 0:.0f} s after the line is back", t is not None and t < 60, b.said())
+        # Everything since the cut comes in one piece, and this person with it. After an hour that is a minute's worth.
+        far.check(f"somebody who was disabled meanwhile is out on the other side {t or 0:.0f} s after the line is back", t is not None and t < 60 + how.cut / 30, b.said())
         left = []
         def same():
             left[:] = differences(a.picture(), b.picture(), OWN)

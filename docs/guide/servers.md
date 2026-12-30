@@ -127,8 +127,8 @@ These were measured with 300 to 400 objects ([how](../evidence.md)). A new passw
 - Accounts can be made on both sides. A server has numbers for up to 500 new accounts in stock, and more only come from the server with the `rid` role. It asks for more when fewer than 250 are left. So accounts can be made until the stock is used up, which is sooner when it was low already.
 - Changes to Group Policy files wait, and the roles stay where they are. **Do not take a role by force because of a cut line.** The other server still runs, and then both would act in it. See [Operations master roles](#operations-master-roles).
 
-A server notices within a minute that it does not hear from the other. **When the line is back,** they find each other by themselves within `replicate_seconds` and some seconds more, and both hold the same soon after, also where both sides
-changed the same person ([which change wins](#what-travels-and-when)). Nothing has to be started.
+A server notices within a minute that it does not hear from the other. **When the line is back,** they find each other by themselves within `replicate_seconds` and some seconds more. Everything that was changed meanwhile then comes in one piece, and **whoever was disabled is out on the other side when that has arrived**: 7 to 14 seconds after a cut of a minute or two, and a minute
+after a cut of an hour with 860 changed objects, on the first line above. After that both hold the same, also where both sides changed the same person ([which change wins](#what-travels-and-when)). Nothing has to be started.
 
 **Large files for Group Policy** take their time over a slow line. Changes to the directory do not wait for them: whoever is disabled meanwhile is out on the other side as soon as otherwise, or some seconds later, because the line is shared. When the line breaks during a copy, the copy begins again up to five minutes later. `bloodwood repl` and the console say so when files are not all there.
 
