@@ -63,6 +63,36 @@ priv fn sign_out_marks(a: Args) -> Vec<(str, str)> fails { Failure } {
     out
 }
 
+/// Whether an address is one that people may be taken back to, or else why not.
+priv fn check_back(url: str) fails { Failure } {
+    if !openid.is_good_redirect(url) { fail failure("'$url' is no address to go back to. It has to start with https://, or with http://127.0.0.1 or http://localhost for a program on the person's own computer, and have no '#' and no spaces") }
+}
+
+/// The mark for the only group that may use an application.
+priv fn Client.group_mark(mut c: Client, p: Place, name: str) -> str needs { std.sys.Net } fails { Failure } {
+    let row = c.account(p, name, ["objectSid", "objectClass"])?
+    if !row.values("objectClass").any({ v => dir.bytes_text(v) == "group" }) { fail failure("'$name' is not a group") }
+    "group=${(sec.Sid { b: row.values("objectSid")[0].clone() }).text()}"
+}
+
+/// What an entry says about an application, beside its name and addresses.
+priv fn Client.marks(mut c: Client, at: str, name: str) -> Vec<str> needs { std.sys.Net } fails { Failure } {
+    let r = c.find(at, 1, equal("cn", name), ["keywords"], [])?
+    if r.len() != 1 { fail failure("There is no application called '$name'") }
+    r[0].values("keywords").map({ v => dir.bytes_text(v) })
+}
+
+/// From these marks to those. What was read is taken away by its value, so that a change which somebody else has made
+/// meanwhile stops this one.
+priv fn new_marks(have: Vec<str>, next: Vec<str>) -> Vec<dir.Mod> {
+    let out: Vec<dir.Mod> = []
+    let gone = have.filter({ m => !next.contains(m) })
+    let more = next.filter({ m => !have.contains(m) })
+    if !gone.is_empty() { out.push(dir.Mod { kind: .Delete, attr: "keywords", values: gone.map({ m => dir.text_bytes(m) }) }) }
+    if !more.is_empty() { out.push(dir.Mod { kind: .Add, attr: "keywords", values: more.map({ m => dir.text_bytes(m) }) }) }
+    out
+}
+
 pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Random } fails { Failure } {
     let at = folder(p)
     let kind = equal("serviceClassName", dc.APP_KIND)
@@ -71,10 +101,15 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
         let rows = c.find("CN=Services,${p.config}", 2, kind, ["cn", "displayName", "serviceBindingInformation", "keywords"], [])?
         // A server from before this does not know the question.
         let none: Vec<u8> = []
-        let state = dir.bytes_text(c.ask(dc.OP_APPS, []) catch { Failure { .. } => none }).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
+        let unknown: str = ""
+        let state = dir.bytes_text(c.ask(dc.OP_APPS, []) catch { Failure { text } => {
+            unknown = text.clone()
+            none
+        } }).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
         for r in rows {
             let marks = r.values("keywords").map({ v => dir.bytes_text(v) })
-            say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: delete it and add it again)" }}")
+            say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: nobody can sign in. It needs a new secret: bloodwood app secret ${r.text("cn")})" }}${if marks.any({ m => m == "off" }) { "  SWITCHED OFF" } else { "" }}")
+            if marks.any({ m => m.starts_with("old-secret=") }) { say("    THE OLD SECRET STILL WORKS. When the application has the new one: bloodwood app secret ${r.text("cn")} --stop-old") }
             for f in state {
                 if f[0] != r.text("cn") { continue }
                 if f[1] != "0" { say("    sessions from this server  ${f[1]}") }
@@ -90,6 +125,7 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
             }
         }
         if rows.is_empty() { say("There are no applications") }
+        else if !unknown.is_empty() { say("How many sessions they have, and which sign-outs they have not heard of, cannot be told: ${safe(unknown)}") }
         return
     }
     let name = a.word(2, "the application's client ID")?
@@ -99,16 +135,12 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
         "add" => {
             let urls: Vec<str> = []
             for i in 3u64..a.words.len() {
-                if !openid.is_good_redirect(a.words[i]) { fail failure("'${a.words[i]}' is no address to go back to. It has to start with https://, or with http://127.0.0.1 or http://localhost for a program on the person's own computer, and have no '#' and no spaces") }
+                check_back(a.words[i])?
                 urls.push(a.words[i].clone())
             }
             if urls.is_empty() { fail failure("Missing the address that the application takes people back at") }
             let marks: Vec<str> = []
-            if a.option("group") is .Some(g) {
-                let row = c.account(p, g, ["objectSid", "objectClass"])?
-                if !row.values("objectClass").any({ v => dir.bytes_text(v) == "group" }) { fail failure("'$g' is not a group") }
-                marks.push("group=${(sec.Sid { b: row.values("objectSid")[0].clone() }).text()}")
-            }
+            if a.option("group") is .Some(g) { marks.push(c.group_mark(p, g)?) }
             for m in sign_out_marks(a)? { if m.1 != "none" { marks.push("${m.0}${m.1}") } }
             let secret = new_secret()?
             marks.push(if a.option("public").is_some() { "public" } else { secret.1.clone() })
@@ -117,41 +149,69 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
             }
             let attrs: Vec<dir.Mod> = [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", dc.APP_KIND), dir.put("displayName", a.option("title") ?? name), dir.put_all("serviceBindingInformation", urls)]
             attrs.push(dir.put_all("keywords", marks))
-            if c.find(at, 1, equal("cn", name), ["cn"], [])?.len() > 0 { fail failure("There is an application called '$name' already. To change its addresses, delete it and add it again. 'bloodwood app secret $name' makes a new secret") }
+            if c.find(at, 1, equal("cn", name), ["cn"], [])?.len() > 0 { fail failure("There is an application called '$name' already. 'bloodwood app set $name' changes it, and 'bloodwood app secret $name' makes a new secret") }
             c.call(.Add { dn, attrs }, [])?
             say("Added $name")
             if a.option("public").is_none() { say("Its secret, which is not shown again: ${secret.0}") }
         }
         "secret" => {
-            let r = c.find(at, 1, equal("cn", name), ["keywords"], [])?
-            if r.len() != 1 { fail failure("There is no application called '$name'") }
-            if r[0].values("keywords").any({ v => dir.bytes_text(v) == "public" }) { fail failure("'$name' is public and has no secret. Delete it and add it again without --public") }
+            let have = c.marks(at, name)?
+            if have.any({ m => m == "public" }) { fail failure("'$name' is public and has no secret. Delete it and add it again without --public") }
+            if a.option("stop-old").is_some() {
+                if !have.any({ m => m.starts_with("old-secret=") }) { fail failure("'$name' has no old secret") }
+                c.modify(dn, new_marks(have, have.filter({ m => !m.starts_with("old-secret=") })))?
+                say("No old secret works any more")
+                return
+            }
             let secret = new_secret()?
             let marks: Vec<str> = [secret.1.clone()]
-            for v in r[0].values("keywords") { if !dir.bytes_text(v).starts_with("secret=") { marks.push(dir.bytes_text(v)) } }
-            c.modify(dn, [dir.Mod { kind: .Replace, attr: "keywords", values: marks.map({ m => dir.text_bytes(m) }) }])?
-            say("The old secret does not work any more")
+            let keep = a.option("keep-old").is_some()
+            for m in have {
+                // The application may still use the one before the last, so that one goes on as well.
+                if m.starts_with("old-secret=") && !keep { continue }
+                if m.starts_with("secret=") { if keep { marks.push("old-$m") } } else { marks.push(m.clone()) }
+            }
+            c.modify(dn, new_marks(have, marks))?
+            say(if keep { "The old secret goes on working. When the application has the new one: bloodwood app secret $name --stop-old" } else { "The old secret does not work any more" })
             say("The new one, which is not shown again: ${secret.0}")
+        }
+        "enable" | "disable" => {
+            let have = c.marks(at, name)?
+            let off = have.any({ m => m == "off" })
+            if off == (verb == "disable") { fail failure("'$name' is switched ${if off { "off" } else { "on" }} already") }
+            let marks = have.filter({ m => m != "off" })
+            if verb == "disable" { marks.push("off") }
+            c.modify(dn, new_marks(have, marks))?
+            say(if verb == "disable" { "Switched off $name. Nobody can sign in to it, and it hears that its sessions are over if it has an address for that" } else { "Switched on $name" })
         }
         "set" => {
             let new = sign_out_marks(a)?
-            if new.is_empty() { fail failure("Say what to change: --sign-out or --after-sign-out, with an address or 'none'") }
-            let r = c.find(at, 1, equal("cn", name), ["keywords"], [])?
-            if r.len() != 1 { fail failure("There is no application called '$name'") }
-            let marks: Vec<str> = []
-            for v in r[0].values("keywords") {
-                let m = dir.bytes_text(v)
-                if !new.any({ n => m.starts_with(n.0) }) { marks.push(m) }
+            if a.option("group") is .Some(g) { new.push(("group=", if g == "everybody" { "none" } else { c.group_mark(p, g)?[6..].clone() })) }
+            let urls: Vec<str> = []
+            for i in 3u64..a.words.len() {
+                check_back(a.words[i])?
+                urls.push(a.words[i].clone())
             }
-            for n in new { if n.1 != "none" { marks.push("${n.0}${n.1}") } }
-            c.modify(dn, [dir.Mod { kind: .Replace, attr: "keywords", values: marks.map({ m => dir.text_bytes(m) }) }])?
+            let title = a.option("title") ?? ""
+            if new.is_empty() && urls.is_empty() && title.is_empty() { fail failure("Say what to change: the addresses to go back to, --title, --group, --sign-out or --after-sign-out") }
+            let have = c.marks(at, name)?
+            let mods: Vec<dir.Mod> = []
+            if !new.is_empty() {
+                let marks = have.filter({ m => !new.any({ n => m.starts_with(n.0) }) })
+                for n in new { if n.1 != "none" { marks.push("${n.0}${n.1}") } }
+                for m in new_marks(have, marks) { mods.push(m.clone()) }
+            }
+            if !urls.is_empty() { mods.push(dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: urls.map({ u => dir.text_bytes(u) }) }) }
+            if !title.is_empty() { mods.push(dir.Mod { kind: .Replace, attr: "displayName", values: [dir.text_bytes(title)] }) }
+            if !mods.is_empty() { c.modify(dn, mods)? }
             say("Changed $name")
         }
         "delete" => {
-            if c.find("CN=Services,${p.config}", 2, dir.Filter.And([kind, equal("cn", name)]), ["cn"], [])?.is_empty() { fail failure("There is no application called '$name'") }
+            // One that was restored without the recycle bin has lost what marks it as an application.
+            if c.find(at, 1, equal("cn", name), ["cn"], [])?.is_empty() { fail failure("There is no application called '$name'") }
             c.call(.Delete { dn }, [])?
-            say("Deleted $name")
+            say("Deleted $name. If that was a mistake: bloodwood trash list")
         }
-        _ => fail failure("app takes list, add, set, secret or delete")
+        _ => fail failure("app takes list, add, set, secret, enable, disable or delete")
     }
 }

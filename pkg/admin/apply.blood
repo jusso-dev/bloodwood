@@ -4,8 +4,8 @@ namespace admin
 /// Messages that would take the open object off the screen, and with it what was typed.
 priv fn leaves(m: Msg) -> bool {
     match m {
-        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .OpenPolicy(_) | .SignOut | .CloseWindow => true
-        .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .Unlink { .. } | .MoveLink { .. } | .EnforceLink { .. } | .SwitchLink { .. } | .BlockAbove(_) => true
+        .Open(_) | .OpenCursor | .OpenDn(_) | .CloseObject | .ShowBin | .ShowPolicies | .ShowApps | .OpenPolicy(_) | .SignOut | .CloseWindow => true
+        .AddToGroup | .NewUser | .NewGroup | .NewOu | .Delete | .Move | .Rename | .Enable | .Disable | .Unlock | .ResetPassword | .EditAttribute(_) | .HandOver | .CheckAccess | .NewPolicy | .ApplyPolicy | .LinkPolicy | .NewApp | .SwitchApp | .NewSecret | .StopOldSecret | .AppGroup | .AppEverybody | .Unlink { .. } | .MoveLink { .. } | .EnforceLink { .. } | .SwitchLink { .. } | .BlockAbove(_) => true
         _ => false
     }
 }
@@ -16,8 +16,8 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         return
     }
     // Nor is a form with typing in it swept away by looking at something else.
-    if c.has_sheet && leaves(m) && c.typed_form() {
-        c.sheet.problem = "Finish or cancel this form first."
+    if c.phase == .Ready && c.has_sheet && leaves(m) && c.typed_form() {
+        c.sheet.problem = if c.sheet.kind == .ShowSecret { "Copy the secret first, then press Done. Nobody can show it again." } else { "Finish or cancel this form first." }
         return
     }
     // While that question is up, nothing else happens.
@@ -70,6 +70,20 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .ShowPolicies => c.show_policies()
         .OpenPolicy(dn) => c.open_policy(dn)
         .NewPolicy => c.new_policy()
+        .ShowApps => c.show_apps()
+        .NewApp => c.new_app()
+        .SwitchApp => c.switch_app()
+        .NewSecret => c.ask_secret()
+        .StopOldSecret => c.stop_old_secret()
+        .AppGroup => c.ask_app_group()
+        .AppEverybody => c.app_for_everybody()
+        .Copy { what, text } => {
+            c.wants.copy = .Some((what.clone(), text.clone()))
+            if c.has_sheet {
+                c.sheet.problem = ""
+                if text == c.sheet.secret { c.sheet.copied = true }
+            }
+        }
         .ApplyPolicy => c.ask_apply_policy()
         .LeavePolicy(dn) => c.leave_policy(dn)
         .LinkPolicy => c.ask_link()
@@ -165,7 +179,8 @@ pub fn Console.apply(mut c: Console, move m: Msg) {
         .Unchoose(dn) => if c.has_sheet { c.sheet.chosen.retain({ r => !same_dn(r.dn, dn) }) }
         .MoveInto(dn) => if c.has_sheet { c.sheet.parent = dn.clone() }
         .Submit => c.submit()
-        .Cancel => c.close_sheet()
+        // The button in the corner is as easily hit as Escape.
+        .Cancel => if c.has_sheet && c.sheet.kind == .ShowSecret { c.escape_form() } else if !c.making_secret() { c.close_sheet() }
         .Yes => c.agree()
         .No => c.close_question()
         .KeepEditing => {}
@@ -210,6 +225,14 @@ pub fn Msg.duplicate(m: Msg) -> Msg {
         .ShowPolicies => .ShowPolicies
         .OpenPolicy(dn) => .OpenPolicy(dn.clone())
         .NewPolicy => .NewPolicy
+        .ShowApps => .ShowApps
+        .NewApp => .NewApp
+        .AddToGroup => .AddToGroup
+        .SwitchApp => .SwitchApp
+        .NewSecret => .NewSecret
+        .StopOldSecret => .StopOldSecret
+        .AppGroup => .AppGroup
+        .AppEverybody => .AppEverybody
         .ApplyPolicy => .ApplyPolicy
         .LinkPolicy => .LinkPolicy
         .Unlink { at, link } => .Unlink { at, link: link.clone() }
@@ -248,6 +271,10 @@ priv fn Console.type_in(mut c: Console, which: Box1, text: str) {
                 c.pols.quick = typed(text)
                 c.pols.arrange()
                 c.pols.top = 0
+            } else if c.place == .Apps {
+                c.apps.quick = typed(text)
+                c.apps.arrange()
+                c.apps.top = 0
             } else {
                 c.bin.quick = typed(text)
                 c.bin.arrange()
@@ -336,8 +363,11 @@ priv fn Console.type_in_sheet(mut c: Console, which: Box1, text: str) {
                 c.sheet.name = typed(text)
                 c.sheet.name_typed = true
                 if c.sheet.kind == .NewGroup && !c.sheet.account_typed { c.sheet.account = c.sheet.name.clone() }
+                if c.sheet.kind == .NewApp && !c.sheet.account_typed { c.sheet.account = client_id_for(c.sheet.name) }
             }
             .Order => c.sheet.order = typed(text)
+            .Back => c.sheet.address = typed(text)
+            .Hears => c.sheet.hears = typed(text)
             .First => c.sheet.first = typed(text)
             .Last => c.sheet.last = typed(text)
             .Account => {
@@ -399,6 +429,8 @@ priv fn Console.toggle(mut c: Console, which: Tick1) {
             .Enabled => c.sheet.enabled = !c.sheet.enabled
             .MustChange => c.sheet.must_change = !c.sheet.must_change
             .Unlock => c.sheet.unlock = !c.sheet.unlock
+            .HasSecret => c.sheet.has_secret = !c.sheet.has_secret
+            .KeepOld => c.sheet.keep_old = !c.sheet.keep_old
             .AlsoDisplay => c.sheet.also_display = !c.sheet.also_display
             .Security => c.sheet.security = !c.sheet.security
             .ByTicket => {}
@@ -421,7 +453,7 @@ pub fn Console.open_folder(mut c: Console, dn: str) {
 
 priv fn Console.sort_by(mut c: Console, col: Column) {
     let place = c.place
-    let l = if place == .Folder { c.list.sort } else if place == .Search { c.found.sort } else if place == .Policies { c.pols.sort } else { c.bin.sort }
+    let l = if place == .Folder { c.list.sort } else if place == .Search { c.found.sort } else if place == .Policies { c.pols.sort } else if place == .Apps { c.apps.sort } else { c.bin.sort }
     let same = l == col
     if place == .Folder {
         c.list.ascending = if same { !c.list.ascending } else { true }
@@ -435,6 +467,10 @@ priv fn Console.sort_by(mut c: Console, col: Column) {
         c.pols.ascending = if same { !c.pols.ascending } else { true }
         c.pols.sort = col
         c.pols.arrange()
+    } else if place == .Apps {
+        c.apps.ascending = if same { !c.apps.ascending } else { true }
+        c.apps.sort = col
+        c.apps.arrange()
     } else {
         c.bin.ascending = if same { !c.bin.ascending } else { true }
         c.bin.sort = col
@@ -459,7 +495,7 @@ priv fn Console.show_only(mut c: Console, only: Only) {
             c.bin.arrange()
             c.bin.top = 0
         }
-        .Policies => {}
+        .Policies | .Apps => {}
     }
 }
 
@@ -470,6 +506,7 @@ priv fn Console.step_cursor(mut c: Console, by: i64) {
         .Search => c.found.go(c.found.cursor.to_i64() + by, h)
         .Bin => c.bin.go(c.bin.cursor.to_i64() + by, h)
         .Policies => c.pols.go(c.pols.cursor.to_i64() + by, h)
+        .Apps => c.apps.go(c.apps.cursor.to_i64() + by, h)
     }
 }
 
@@ -480,6 +517,7 @@ priv fn Console.wheel(mut c: Console, rows: i64) {
         .Search => c.found.scroll(rows, h)
         .Bin => c.bin.scroll(rows, h)
         .Policies => c.pols.scroll(rows, h)
+        .Apps => c.apps.scroll(rows, h)
     }
 }
 
@@ -489,6 +527,7 @@ priv fn Console.marking(mut c: Console, at: u64, range: bool) {
         .Search => if range { c.found.mark_to(at) } else { c.found.mark(at) }
         .Bin => if range { c.bin.mark_to(at) } else { c.bin.mark(at) }
         .Policies => if range { c.pols.mark_to(at) } else { c.pols.mark(at) }
+        .Apps => if range { c.apps.mark_to(at) } else { c.apps.mark(at) }
     }
 }
 
@@ -498,6 +537,7 @@ priv fn Console.mark_all(mut c: Console) {
         .Search => c.found.mark_all()
         .Bin => c.bin.mark_all()
         .Policies => c.pols.mark_all()
+        .Apps => c.apps.mark_all()
     }
 }
 
@@ -506,6 +546,7 @@ pub fn Console.unmark(mut c: Console) {
     c.found.marked = Set.new()
     c.bin.marked = Set.new()
     c.pols.marked = Set.new()
+    c.apps.marked = Set.new()
 }
 
 /// A click on a row, or Enter: folders open in the list, everything else opens at the side.
@@ -526,6 +567,7 @@ priv fn Console.open_at(mut c: Console, at: u64) {
             c.open_policy(r.dn)
             return
         }
+        .Apps => c.apps.go(at.to_i64(), h)
     }
     // A folder is stepped into. Its own properties are behind a button above the list.
     if r.kind.holds_objects() {
@@ -572,6 +614,8 @@ priv fn Console.toggle_advanced(mut c: Console) {
 
 priv fn Console.escape(mut c: Console) {
     if c.help { c.help = false }
+    // The form behind the news that the connection is lost is still wanted.
+    else if c.phase == .Lost { }
     else if c.has_confirm { c.close_question() }
     else if c.has_sheet { c.escape_form() }
     else if c.has_open { c.apply(.CloseObject) }
@@ -580,14 +624,20 @@ priv fn Console.escape(mut c: Console) {
     else if c.notice.is_some() { c.notice = .None }
 }
 
+pub const SECRET_GOES: str = "Press Escape again if you have the secret. Nobody can show it again."
 pub const PRESS_AGAIN: str = "Press Escape again to discard what you typed."
+
+/// A secret is on its way to the directory. Without the form nobody would ever see it.
+priv fn Console.making_secret(c: Console) -> bool { c.has_sheet && c.sheet.busy && !c.sheet.secret.is_empty() && c.sheet.kind != .ShowSecret }
 
 /// Escape closes a form, but asks once more before it throws away typing.
 priv fn Console.escape_form(mut c: Console) {
+    if c.making_secret() { return }
     let warn = false
     if c.has_sheet {
-        if holds_typing(c.sheet) && c.sheet.problem != PRESS_AGAIN {
-            c.sheet.problem = PRESS_AGAIN
+        let again: str = if c.sheet.kind == .ShowSecret { SECRET_GOES } else { PRESS_AGAIN }
+        if holds_typing(c.sheet) && !c.sheet.copied && c.sheet.problem != again {
+            c.sheet.problem = again
             warn = true
         }
     }
@@ -629,7 +679,7 @@ pub fn Console.save(mut c: Console) {
         name = c.open.entry.name()
         if c.open.draft.problem() is .Some(p) { problem = p }
         else if c.order_taken() is .Some(p) { problem = p }
-        else { step = .Some(Step { what: "save ${shown(name)}", op: .Modify { dn: c.open.dn.clone(), mods: c.open.draft.mods() } }) }
+        else { step = .Some(Step { what: "save ${shown(name)}", op: .Modify { dn: c.open.dn.clone(), mods: c.open.draft.mods() }, controls: c.still_without(c.open.draft.new_marks()) }) }
     }
     if !problem.is_empty() {
         c.complain(problem)

@@ -139,7 +139,8 @@ priv fn destinations(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet
 }
 
 priv fn value_boxes(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
-    say(mut v, "what", "The values of ${admin.shown(s.attr)}. An empty box is not a value.", l.muted, 11.5)
+    if s.app { prose(mut v, "what", "The addresses that the application may send people back to, as its own settings have them. A / at the end counts.", l.muted, INNER) }
+    else { say(mut v, "what", "The values of ${admin.shown(s.attr)}. An empty box is not a value.", l.muted, 11.5) }
     for i in 0u64..s.values.len() {
         v.row_ix(i, ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             let value = s.values[i].clone()
@@ -157,7 +158,7 @@ priv fn value_boxes(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
             button(mut v, "drop", "✕", .Quiet, l, .DropValue(i))
         }
     }
-    button(mut v, "add", "Add a value", .Soft, l, .AddValue)
+    button(mut v, "add", if s.app { "Another address" } else { "Add a value" }, .Soft, l, .AddValue)
 }
 
 pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
@@ -252,6 +253,14 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 prose(mut v, "about", "It counts for ${admin.path_of(c.open.dn)} and every folder below. It comes in under the policies that are linked there already, which win over it. Move it up if it should win.", l.muted, INNER)
                 picker(mut v, s, "Search policies", l)
             }
+            .NewApp => new_app_form(mut v, s, l)
+            .NewSecret => new_secret_form(mut v, c, s, l)
+            .ShowSecret => given_secret(mut v, c, s, l)
+            .AppGroup => {
+                who_line(mut v, s, l)
+                prose(mut v, "tip", "Only the members of this group may use it then, also those who are in it through other groups. Whoever is signed in there and is not in it is signed out.", l.muted, INNER)
+                picker(mut v, s, "Search groups", l)
+            }
             .ApplyPolicy => {
                 say(mut v, "tip", "Only people and global groups count.", l.muted, 11.5)
                 picker(mut v, s, "Search groups and people", l)
@@ -270,7 +279,8 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
         v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             gap(mut v, "far")
-            button(mut v, "cancel", if s.kind == .CheckAccess { "Close" } else { "Cancel" }, .Soft, l, .Cancel)
+            // Nothing can be taken back any more.
+            if s.kind != .ShowSecret { button(mut v, "cancel", if s.kind == .CheckAccess { "Close" } else { "Cancel" }, .Soft, l, .Cancel) }
             if s.kind != .PickPerson && s.kind != .CheckAccess {
                 let verb: str = match s.kind {
                     .NewUser => "Create user"
@@ -287,6 +297,10 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                     .EditAttribute => "Save"
                     .Delegate => "Give access"
                     .CheckAccess => ""
+                    .NewApp => "Add"
+                    .NewSecret => "Make a new secret"
+                    .ShowSecret => "Done"
+                    .AppGroup => "Only this group"
                 }
                 button(mut v, "submit", if s.busy { "Working…" } else { verb }, .Main, l, .Submit)
             }

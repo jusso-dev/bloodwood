@@ -8,7 +8,7 @@ pub struct Args {
 }
 
 /// Options that stand alone.
-priv const SWITCHES: [str; 10] = ["with-contents", "public", "disabled", "distribution", "enforced", "help", "not-enforced", "off", "on", "seize"]
+priv const SWITCHES: [str; 12] = ["keep-old", "stop-old", "with-contents", "public", "disabled", "distribution", "enforced", "help", "not-enforced", "off", "on", "seize"]
 
 pub fn Args.parse(list: Vec<str>) -> Args fails { Failure } {
     let a = Args { words: [], options: Map.new() }
@@ -699,6 +699,8 @@ priv fn Client.trash(mut c: Client, p: Place, verb: str, a: Args) needs { std.sy
     let show: Vec<ldap.Control> = [ldap.Control { oid: "1.2.840.113556.1.4.417", critical: true }]
     let gone = dir.Filter.And([equal("isDeleted", "TRUE"), .Present("lastKnownParent")])
     let rows = c.find(p.base, 2, gone, ["objectGUID", "msDS-LastKnownRDN", "lastKnownParent", "whenChanged", "isDeleted;x-change"], show)?
+    // Web applications are in the configuration, which has a bin of its own.
+    for r in c.find(p.config, 2, gone, ["objectGUID", "msDS-LastKnownRDN", "lastKnownParent", "whenChanged", "isDeleted;x-change"], show)? { if !rows.any({ x => x.dn == r.dn }) { rows.push(r.clone()) } }
     let names: Map<str, u64> = Map.new()
     for i in 0u64..rows.len() { names.insert(dir.fold(rows[i].dn), i) }
     match verb {

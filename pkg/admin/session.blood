@@ -117,6 +117,8 @@ pub fn Console.disconnected(mut c: Console, why: str) {
     if c.has_sheet {
         c.sheet.busy = false
         c.sheet.searching = false
+        // Nobody knows whether the directory has it.
+        if c.sheet.kind != .ShowSecret { c.sheet.secret = "" }
     }
     if c.has_open { c.open.saving = false }
     if working {
@@ -199,6 +201,13 @@ pub fn Console.load_bin(mut c: Console) {
     c.bin_gen = fresh_gen(mut c)
     c.bin.clear()
     c.bin.loading = true
+    c.bin_waiting = 2
+    // Web applications are in the configuration, which has a bin of its own. Nothing else from there is offered.
+    c.link.search(.Deleted { gen: c.bin_gen }, Search {
+        base: "CN=Deleted Objects,${c.config_dn}", scope: ONE, filter: .And([.Equal { attr: "isDeleted", value: dir.text_bytes("TRUE") }, class_is("serviceConnectionPoint")]),
+        attrs: ["objectClass", "name", "displayName", "serviceClassName", "lastKnownParent", "msDS-LastKnownRDN", "whenChanged", "isDeleted;x-change"], paged: true,
+        controls: [ldap.Control { oid: SHOW_DELETED, critical: true }],
+    })
     c.link.search(.Deleted { gen: c.bin_gen }, Search {
         base: "CN=Deleted Objects,${c.domain_dn}", scope: ONE, filter: .Equal { attr: "isDeleted", value: dir.text_bytes("TRUE") },
         attrs: ["objectClass", "name", "sAMAccountName", "lastKnownParent", "msDS-LastKnownRDN", "userAccountControl", "whenChanged", "isDeleted;x-change"], paged: true,
@@ -267,6 +276,8 @@ pub fn Console.run_picker(mut c: Console) {
     }
     let kinds: dir.Filter = match c.sheet.kind {
         .AddToGroup => class("group")
+        // Only these are looked at when somebody signs in.
+        .NewApp | .AppGroup => security_group()
         .PickPerson => .Or([class("user"), class("contact")])
         // Permissions only count for accounts and security groups.
         // A policy counts for people, and through global groups.
@@ -298,6 +309,7 @@ pub fn Console.refresh(mut c: Console) {
         c.query = kept
     }
     if c.place == .Bin { c.load_bin() }
+    if c.place == .Apps { c.load_apps() }
     c.load_policies()
     let again: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }
     if again is .Some(dn) { c.load_object(dn) }

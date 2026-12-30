@@ -35,6 +35,9 @@ priv fn Console.take(mut c: Console, d: Done) {
         .Access { gen, at } => if gen == c.access_gen { c.access_came(d, at) }
         .AccessNames { gen } => if gen == c.access_gen { c.names_came(d) }
         .Token { gen } => if gen == c.token_gen { c.token_came(d) }
+        .Apps { gen } => if gen == c.apps_gen { c.apps_came(d) }
+        .AppGroups { gen } => if gen == c.apps_gen { c.app_groups_came(d) }
+        .Provider { gen } => if gen == c.provider_gen { c.provider_came(d) }
         .Tree { gen } => if gen == c.tree_gen { c.grew(d) }
         .Listing { gen } => if gen == c.list_gen { c.listed(d) }
         .Found { gen } => if gen == c.found_gen { c.searched(d) }
@@ -86,6 +89,10 @@ priv fn Console.arrived(mut c: Console, d: Done) {
         c.found.clear()
         c.bin.clear()
         c.pols.clear()
+        c.apps.clear()
+        c.app_news.clear()
+        c.app_groups = Map.new()
+        c.provider = Provider {}
         c.policies.clear()
         c.close_object()
         c.drop_sheet()
@@ -156,10 +163,12 @@ priv fn Console.searched(mut c: Console, d: Done) {
 }
 
 priv fn Console.binned(mut c: Console, d: Done) {
-    for e in d.entries { c.bin.rows.push(deleted_row_of(e)) }
-    c.bin.loading = !d.complete
+    for e in d.entries { if !e.has_class("serviceConnectionPoint") || is_app(e) { c.bin.rows.push(deleted_row_of(e)) } }
+    if d.complete { c.bin_waiting -= std.num.min(c.bin_waiting, 1) }
+    c.bin.loading = c.bin_waiting > 0
     if d.complete { c.bin.place_deleted() }
-    if d.complete && d.code != 0 { c.bin.problem = refusal("read the recycle bin", d.code, d.text) }
+    // Whoever may only look into one of the two still sees that one.
+    if d.complete && d.code != 0 && c.bin.rows.is_empty() { c.bin.problem = refusal("read the recycle bin", d.code, d.text) }
     c.bin.arrange()
 }
 
@@ -317,7 +326,8 @@ priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
         if c.job.id != job { return }
         // A comparison answers yes or no by its code (RFC 4511 section 4.10).
         let asks = c.job.at < c.job.steps.len() && c.job.steps[c.job.at].op is .Compare { .. }
-        let code: u32 = if asks && d.code == COMPARE_TRUE { 0 } else if asks && (d.code == COMPARE_FALSE || d.code == 0) { dir.ASSERTION_FAILED } else { d.code }
+        let good = c.job.at < c.job.steps.len() && d.code == c.job.steps[c.job.at].fine
+        let code: u32 = if good || (asks && d.code == COMPARE_TRUE) { 0 } else if asks && (d.code == COMPARE_FALSE || d.code == 0) { dir.ASSERTION_FAILED } else { d.code }
         if code != 0 {
             let what = c.job.current() ?? "do that"
             c.job.failures.push(refusal(what, code, d.text))
@@ -346,8 +356,21 @@ priv fn Console.stepped(mut c: Console, job: u64, d: Done) {
     if over { c.finish() } else { c.send_step() }
 }
 
-/// Every step has been answered: say what happened and show the directory as it now is.
+/// Every step has been answered.
 priv fn Console.finish(mut c: Console) {
+    if !c.has_job { return }
+    // A new secret goes on the screen only when the directory has it, and after everything that closes forms.
+    let given: Option<Given> = .None
+    if c.has_sheet && c.sheet.busy && !c.sheet.secret.is_empty() && c.job.failures.is_empty() {
+        given = .Some(Given { name: c.sheet.account.trim().clone(), title: tidy(c.sheet.name), secret: c.sheet.secret.clone(), kept: c.sheet.kind == .NewSecret && c.sheet.keep_old })
+    }
+    if c.has_sheet && c.sheet.kind != .ShowSecret { c.sheet.secret = "" }
+    c.wind_up()
+    if given is .Some(g) { c.show_given(g) }
+}
+
+/// Say what happened and show the directory as it now is.
+priv fn Console.wind_up(mut c: Console) {
     if !c.has_job { return }
     let job = std.mem.replace(mut c.job, Job {})
     c.has_job = false
@@ -371,7 +394,9 @@ priv fn Console.finish(mut c: Console) {
             }
             // A new name that is taken: the other names are changed, and the form is there for another one.
             let taken = c.sheet.kind == .Rename && job.refused.len() > 0 && job.steps[if job.refused.len() > 0 { job.refused[0] } else { 0 }].op is .ModifyDn { .. }
-            if bad && (worked == 0 || taken) {
+            // The folder may be there now, but what the form is for is not.
+            let missing = c.sheet.kind == .NewApp && bad
+            if bad && (worked == 0 || taken || missing) {
                 c.sheet.problem = message.clone()
                 form_stays = true
             } else {
@@ -432,6 +457,12 @@ priv fn Console.finish(mut c: Console) {
         c.close_object()
         c.load_policies()
         c.open_policy(job.show)
+        return
+    }
+    if job.after == .Created && c.place == .Apps {
+        c.close_object()
+        c.load_apps()
+        if !bad { c.open_dn(job.show) }
         return
     }
     if job.after == .Created || (!job.show.is_empty() && !bad) {

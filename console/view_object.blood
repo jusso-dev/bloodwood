@@ -355,8 +355,9 @@ priv fn actions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
         if o.kind != .Domain {
             v.row("second", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-                if o.kind != .Policy { button(mut v, "move", "Move", .Soft, l, .Move) }
-                button(mut v, "rename", "Rename", .Soft, l, .Rename)
+                if o.kind != .Policy && o.kind != .App { button(mut v, "move", "Move", .Soft, l, .Move) }
+                if o.kind != .App { button(mut v, "rename", "Rename", .Soft, l, .Rename) }
+                if o.kind == .App && c.may_change_app() && status != .Damaged { button(mut v, "switch", if status == .Off { "Switch on" } else { "Switch off…" }, .Soft, l, .SwitchApp) }
                 // Apart from the rest, so that it is not hit by mistake.
                 gap(mut v, "far")
                 button(mut v, "delete", "Delete", .Danger, l, .Delete)
@@ -365,18 +366,21 @@ priv fn actions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     }
 }
 
+/// The name of the part that scrolls. Each object and page has its own, so that a new one starts at the top.
+pub fn page_key(c: admin.Console) -> str { "page ${c.open.page.label()} ${c.open.dn}" }
+
 pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let o = c.open
     let status = o.entry.status()
     v.row("head", ui.Box { h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 12.0) }) { mut v =>
         v.col("icon", ui.Box { w: .Fixed { pt: 20.0 } }) { mut v => icon(mut v, "k", o.kind, l.accent) }
         v.col("names", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-            let name: str = if o.loaded { admin.shown(o.entry.name()) } else { admin.shown(admin.rdn_value(o.dn)) }
+            let name: str = if o.loaded { admin.shown(if o.kind == .App { admin.app_title(o.entry) } else { o.entry.name() }) } else { admin.shown(admin.rdn_value(o.dn)) }
             let t = fit(mut v, name, INNER - 110.0, 16.0)
             strong(mut v, "name", t, l.text, 16.0)
             let account = o.entry.text("sAMAccountName")
             let lead: str = if account.is_empty() { o.kind.label().clone() } else { "${admin.shown(account)} · ${o.kind.label()}" }
-            let where: str = "$lead in ${admin.path_of(admin.parent_dn(o.dn))}"
+            let where: str = if o.kind == .App { "${admin.shown(o.entry.name())} · ${o.kind.label()}" } else { "$lead in ${admin.path_of(admin.parent_dn(o.dn))}" }
             let w = fit_end(mut v, where, INNER - 70.0, 11.5)
             say(mut v, "where", w, l.muted, 11.5)
         }
@@ -397,7 +401,7 @@ pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
     }
     rule(mut v, "under-pages", l)
-    v.scroll("page", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+    v.scroll(page_key(c), ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
         match o.page {
             .General => general_page(mut v, c, l)
             .Passwords => passwords_page(mut v, c, l)
@@ -406,6 +410,7 @@ pub fn object_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             .Organisation => fields_of(mut v, o, .Organisation, l)
             .MemberOf => member_of_page(mut v, c, l)
             .Members => members_page(mut v, c, l)
+            .Application => application_page(mut v, c, l)
             .Access => access_page(mut v, c, l)
             .Attributes => attributes_page(mut v, c, l)
         }
@@ -418,7 +423,7 @@ priv fn save_bar(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let changes = o.draft.changes()
     let writes_nothing = !o.draft.uac_writable && !o.draft.fields.any({ f => f.writable })
     if changes == 0 && o.clash.is_empty() {
-        if writes_nothing && (o.page == .General || o.page == .Passwords || o.page == .Account || o.page == .Organisation) {
+        if writes_nothing && (o.page == .General || o.page == .Passwords || o.page == .Account || o.page == .Organisation || o.page == .Application) {
             v.row("readonly", ui.Box { h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v => say(mut v, "t", "Your account may not change these details.", l.muted, 11.5) }
         }
         return

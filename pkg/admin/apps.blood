@@ -1,0 +1,407 @@
+/// Web applications that sign people in with the accounts of this directory (OpenID Connect).
+///
+/// An application is one object in the configuration. Its addresses are values of one attribute, and everything
+/// else is a mark in another: `secret=`, `old-secret=`, `sign-out=`, `after=`, `group=`, `public` and `off`. Each
+/// change takes away the marks that were read and adds the new ones, so two administrators cannot undo each other.
+namespace admin
+
+/// What tells an application from other objects of its class, and the attributes that describe it.
+pub const APP_KIND: str = "bloodwood-openid-application"
+pub const APP_FOLDER: str = "CN=OpenID Connect,CN=Services"
+pub const BACK: str = "serviceBindingInformation"
+pub const MARKS: str = "keywords"
+/// Asks a server for its address for applications, and for what it knows about their sessions.
+pub const OP_APPS: str = "2.25.226789364328980999206227386426424181753.11"
+
+/// Two of the marks are fields of the form. This is what the form calls them.
+pub const HEARS_AT: str = "keywords/sign-out="
+pub const GOES_TO: str = "keywords/after="
+
+/// The server that the console talks to, as applications see it.
+pub struct Provider {
+    /// Whether it has said so. Only administrators are told.
+    pub known: bool = false
+    pub issuer: str = ""
+    pub on: bool = false
+    pub host: str = ""
+    /// It does not know the question, so neither does it know what is switched off, nor old secrets.
+    pub old: bool = false
+}
+
+/// What that server knows about one application.
+pub struct AppNews {
+    pub name: str
+    pub sessions: str
+    pub waiting: str
+    pub why: str
+}
+
+/// A secret that was just made. It is on the screen until the person is done with it, and nowhere else.
+pub struct Given {
+    pub name: str = ""
+    pub title: str = ""
+    pub secret: str = ""
+    /// The one before goes on working.
+    pub kept: bool = false
+}
+
+pub fn is_app(e: Entry) -> bool { e.has_class("serviceConnectionPoint") && e.text("serviceClassName") == APP_KIND }
+
+/// The value of a mark such as `sign-out=`, or nothing.
+pub fn mark(e: Entry, name: str) -> str {
+    for m in e.texts(MARKS) { if m.starts_with(name) { return m[name.len()..].clone() } }
+    ""
+}
+
+pub fn has_mark(e: Entry, name: str) -> bool { e.texts(MARKS).any({ m => m == name || (name.ends_with("=") && m.starts_with(name)) }) }
+
+/// The attribute and the mark behind the name of a field, for those that are marks.
+pub fn mark_field(attr: str) -> Option<(str, str)> {
+    let cut = attr.find("/") catch { _ => return .None }
+    .Some((attr[..cut].clone(), attr[cut + 1..].clone()))
+}
+
+/// One that says neither that it is public nor what its secret is lets nobody in.
+pub fn app_status(e: Entry) -> Status {
+    let secret = mark(e, "secret=")
+    if has_mark(e, "public") == (secret.len() == 64) { return .Damaged }
+    if has_mark(e, "off") { return .Off }
+    if has_mark(e, "old-secret=") { return .OldSecret }
+    .Plain
+}
+
+pub fn app_title(e: Entry) -> str { if e.text("displayName").is_empty() { e.name() } else { e.text("displayName") } }
+
+// The list.
+
+pub fn Console.show_apps(mut c: Console) {
+    c.close_object()
+    c.drop_sheet()
+    c.place = .Apps
+    c.load_apps()
+}
+
+pub fn Console.load_apps(mut c: Console) {
+    c.gen += 1
+    c.apps_gen = c.gen
+    let gen = c.gen
+    c.apps.loading = true
+    c.apps.problem = ""
+    c.apps_next.clear()
+    c.link.search(.Apps { gen }, Search { base: "$APP_FOLDER,${c.config_dn}", scope: SUBTREE, filter: everything(), attrs: ["objectClass", "name", "displayName", "serviceClassName", "allowedChildClassesEffective", BACK.clone(), MARKS.clone()], paged: true })
+    c.ask_provider()
+}
+
+pub fn Console.ask_provider(mut c: Console) {
+    c.gen += 1
+    c.provider_gen = c.gen
+    c.link.send(.Provider { gen: c.gen }, .Extended { oid: OP_APPS.clone(), value: [] }, [])
+}
+
+pub fn Console.apps_came(mut c: Console, d: Done) {
+    for e in d.entries {
+        if is_app(e) { c.apps_next.push(e.clone()) }
+        else if same_dn(e.dn, "$APP_FOLDER,${c.config_dn}") { c.may_add_app = e.texts("allowedChildClassesEffective").any({ x => std.text.lower(x) == "serviceconnectionpoint" }) }
+    }
+    if !d.complete { return }
+    c.apps.loading = false
+    // Whether the folder itself may be made is only known when somebody tries.
+    if d.code == dir.NO_SUCH_OBJECT { c.may_add_app = true }
+    c.app_folder = d.code == 0
+    // Without the folder there are none yet.
+    if d.code != 0 && d.code != dir.NO_SUCH_OBJECT { c.apps.problem = refusal("read the applications", d.code, d.text) }
+    let want: Vec<dir.Filter> = []
+    for e in c.apps_next { for m in e.texts(MARKS) { if m.starts_with("group=") && want.len() < 200 { if (try sec.Sid.parse(m[6..].clone())).ok() is .Some(s) { want.push(.Equal { attr: "objectSid", value: s.b.clone() }) } } } }
+    c.draw_apps()
+    if want.is_empty() { return }
+    c.link.search(.AppGroups { gen: c.apps_gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: .Or(move want), attrs: ["objectClass", "name", "objectSid"], paged: true })
+}
+
+pub fn Console.app_groups_came(mut c: Console, d: Done) {
+    for e in d.entries { if e.has("objectSid") { let _ = c.app_groups.insert(sid_text(e.values("objectSid")[0]), e.name()) } }
+    if d.complete { c.draw_apps() }
+}
+
+/// Who may use an application, in words.
+pub fn Console.app_users(c: Console, e: Entry) -> str {
+    let names: Vec<str> = []
+    for m in e.texts(MARKS) {
+        if !m.starts_with("group=") { continue }
+        let sid: str = m[6..].clone()
+        names.push(c.app_groups.get_cloned(sid) ?? "a group that is not there, or not to be seen")
+    }
+    if names.is_empty() { "Everybody" } else { std.text.join(names, ", ") }
+}
+
+priv fn Console.draw_apps(mut c: Console) {
+    c.apps.empty_for_reload()
+    // The keyboard goes on from the one that is open, such as one that was just added.
+    if c.has_open && c.open.kind != .Domain { c.apps.held = c.open.dn.clone() }
+    for e in c.apps_next {
+        let title = app_title(e)
+        let who = c.app_users(e)
+        let status = app_status(e)
+        // News that was only just put in the queue is no trouble.
+        if (status == .Plain || status == .OldSecret) && c.app_news.any({ n => n.name == e.name() && n.waiting != "0" && !n.why.is_empty() }) { status = .NotTold }
+        c.apps.rows.push(Row { dn: e.dn.clone(), kind: .App, account: e.name(), detail: who.clone(), status, key_name: folded(title), key_account: folded(e.name()), key_detail: folded(who), name: title })
+    }
+    c.apps.arrange()
+}
+
+pub fn Console.provider_came(mut c: Console, d: Done) {
+    c.app_news.clear()
+    c.provider = Provider {}
+    // Either this account is no administrator's, or the server is from before this.
+    if d.code != 0 {
+        c.provider.old = d.code != dir.INSUFFICIENT_ACCESS
+        return c.draw_apps()
+    }
+    for l in dir.bytes_text(d.token).split("\n") {
+        let f = l.split("\t")
+        if f.len() != 4 { continue }
+        if f[0] == "=" { c.provider = Provider { known: true, issuer: f[1].clone(), on: f[2] == "on", host: f[3].clone() } }
+        else { c.app_news.push(AppNews { name: f[0].clone(), sessions: f[1].clone(), waiting: f[2].clone(), why: f[3].clone() }) }
+    }
+    if !c.provider.known { c.provider.old = true }
+    c.draw_apps()
+}
+
+pub fn Console.news_of(c: Console, name: str) -> Option<AppNews> {
+    for n in c.app_news { if n.name == name { return .Some(n.clone()) } }
+    .None
+}
+
+// Adding one.
+
+pub fn Console.new_app(mut c: Console) {
+    let s = Sheet.new(.NewApp, "Add a web application")
+    c.show_sheet(move s)
+    c.run_picker()
+}
+
+/// A client ID for a title, such as `team-wiki`.
+pub fn client_id_for(title: str) -> str {
+    let out: str = ""
+    for ch in std.text.lower(title.trim()).chars() {
+        let p = plain_letter(ch)
+        if !p.is_empty() { out.push(p) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+        if out.len() >= 40 { break }
+    }
+    while out.ends_with("-") || out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+priv fn is_client_id(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for b in std.bytes.of_str(s) { if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.') { return false } }
+    true
+}
+
+/// Why an address that people come back to cannot be used.
+pub fn back_problem(url: str) -> str {
+    if openid.is_good_redirect(url) { return "" }
+    if url.starts_with("http://") { return "“${shown_up_to(url, 60)}” starts with http://. Anybody on the way could read what it carries, so only https:// is taken, or http://localhost for a program on the person's own computer." }
+    if url.contains("#") { return "An address with # in it cannot be used here." }
+    "“${shown_up_to(url, 60)}” is not a whole address. It looks like https://wiki.example.test/oauth2/callback, without spaces."
+}
+
+pub fn hears_problem(url: str) -> str {
+    if url.is_empty() || openid.is_good_sign_out(url) { return "" }
+    "The address for sign-outs starts with https:// and a name, not a number, and has no spaces and no #. The server goes there by itself, and checks the certificate."
+}
+
+/// The name that a secret goes by in the directory, which cannot be turned back into it.
+priv fn hash_of(secret: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(secret))) }
+
+/// Take the random bytes that the program has put here for this.
+priv fn Console.make_secret(mut c: Console) -> Option<str> {
+    if c.chance.len() < 32 { return .None }
+    let s = std.enc.base64_str(c.chance[0..32], .UrlNoPad)
+    c.chance.clear()
+    .Some(s)
+}
+
+priv fn step(what: str, dn: str, mods: Vec<dir.Mod>) -> Step { Step { what: what.clone(), op: .Modify { dn: dn.clone(), mods: mods.clone() } } }
+
+priv fn some(kind: dir.ModKind, attr: str, values: Vec<str>) -> dir.Mod { dir.Mod { kind, attr: attr.clone(), values: values.map({ v => dir.text_bytes(v) }) } }
+
+pub fn Console.new_app_steps(mut c: Console) -> Result<Vec<Step>, str> {
+    let title = tidy(c.sheet.name)
+    let name = c.sheet.account.trim().clone()
+    if title.is_empty() { return .Err("Type the name that people see.") }
+    if !is_client_id(name) { return .Err("The client ID has small letters, digits, - and ., and at most 64 of them.") }
+    for r in c.apps.rows { if r.account == name { return .Err("${shown(r.name)} has this client ID already.") } }
+    let back = c.sheet.address.trim().clone()
+    if back.is_empty() { return .Err("Type the address that the application takes people back at. Its own documentation calls that the redirect URI or callback URL.") }
+    for why in [back_problem(back), hears_problem(c.sheet.hears.trim())] { if !why.is_empty() { return .Err(why.clone()) } }
+    let marks: Vec<str> = []
+    for g in c.sheet.chosen {
+        if g.sid.is_empty() { return .Err("The server did not say what identifies ${shown(g.name)}, so it cannot be the group that may use this.") }
+        marks.push("group=${g.sid}")
+    }
+    if c.sheet.has_secret {
+        let .Some(s) = c.make_secret() else { return .Err("This computer gave no random numbers for a secret. Try again.") }
+        marks.push("secret=${hash_of(s)}")
+        c.sheet.secret = s
+    } else { marks.push("public") }
+    if !c.sheet.hears.trim().is_empty() { marks.push("sign-out=${c.sheet.hears.trim()}") }
+    let at = "$APP_FOLDER,${c.config_dn}"
+    let steps: Vec<Step> = []
+    if !c.app_folder { steps.push(Step { what: "make the folder for applications", op: .Add { dn: at.clone(), attrs: [dir.put("objectClass", "container")] }, fine: dir.ALREADY_EXISTS }) }
+    steps.push(Step { what: "add ${shown(title)}", op: .Add { dn: child_dn("CN", name, at), attrs: [
+        dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", APP_KIND), dir.put("displayName", title), dir.put(BACK, back), some(.Add, MARKS, marks),
+    ] } })
+    .Ok(steps)
+}
+
+// Changing one.
+
+/// The open application, once it has been read.
+priv fn Console.this_app(c: Console) -> Option<Entry> { if c.has_open && c.open.loaded && c.open.kind == .App { .Some(c.open.entry.clone()) } else { .None } }
+
+pub fn Console.may_change_app(c: Console) -> bool {
+    let .Some(e) = c.this_app() else { return false }
+    e.texts("allowedAttributesEffective").any({ a => std.text.lower(a) == MARKS })
+}
+
+pub fn Console.switch_app(mut c: Console) {
+    let .Some(e) = c.this_app() else { return }
+    let title = shown(app_title(e))
+    if has_mark(e, "off") {
+        c.start("Switched on $title", [step("switch on $title", e.dn, [some(.Delete, MARKS, ["off"])])], .Reload, "")
+        return
+    }
+    if c.provider.old { return c.complain("This server is older than the console, and would go on signing people in. Upgrade it first.") }
+    let lines: Vec<str> = ["Nobody can sign in to it until you switch it on again. Nothing else about it changes."]
+    lines.push(if mark(e, "sign-out=").is_empty() { "Whoever is signed in there stays signed in until the application ends it, because it has no address for sign-outs." } else { "Whoever is signed in there is signed out within a minute or so." })
+    c.question(Confirm { title: "Switch off $title?", lines, verb: "Switch off", steps: [step("switch off $title", e.dn, [some(.Add, MARKS, ["off"])])], done_text: "Switched off $title" })
+}
+
+pub fn Console.ask_secret(mut c: Console) {
+    let .Some(e) = c.this_app() else { return }
+    if has_mark(e, "public") && app_status(e) != .Damaged { return }
+    let s = Sheet.new(.NewSecret, "New secret for ${shown(app_title(e))}")
+    s.name = app_title(e)
+    s.account = e.name()
+    // An older server would refuse the old one at once.
+    s.keep_old = !c.provider.old && has_mark(e, "secret=")
+    c.show_sheet(move s)
+}
+
+pub fn Console.new_secret_step(mut c: Console) -> Result<Step, str> {
+    let .Some(e) = c.this_app() else { return .Err("The application is not open any more.") }
+    let .Some(s) = c.make_secret() else { return .Err("This computer gave no random numbers for a secret. Try again.") }
+    let gone: Vec<str> = []
+    let next: Vec<str> = ["secret=${hash_of(s)}"]
+    for m in e.texts(MARKS) {
+        if m.starts_with("secret=") {
+            gone.push(m.clone())
+            if c.sheet.keep_old { next.push("old-$m") }
+        }
+        // The application may still use the one before the last. So they all go on, or none.
+        if m == "public" || (m.starts_with("old-secret=") && !c.sheet.keep_old) { gone.push(m.clone()) }
+    }
+    c.sheet.secret = s
+    let mods: Vec<dir.Mod> = []
+    if !gone.is_empty() { mods.push(some(.Delete, MARKS, gone)) }
+    mods.push(some(.Add, MARKS, next))
+    .Ok(step("make a new secret", e.dn, mods))
+}
+
+pub fn Console.stop_old_secret(mut c: Console) {
+    let .Some(e) = c.this_app() else { return }
+    let old = e.texts(MARKS).filter({ m => m.starts_with("old-secret=") })
+    if old.is_empty() { return }
+    c.question(Confirm {
+        title: "Stop the old ${if old.len() == 1 { "secret" } else { "secrets" }} of ${shown(app_title(e))}?", lines: ["Do this once the application uses the newest one. If it still has an old one, nobody can sign in to it from then on."],
+        verb: if old.len() == 1 { "Stop it" } else { "Stop them" }, steps: [step("stop the old secret", e.dn, [some(.Delete, MARKS, old)])], done_text: if old.len() == 1 { "The old secret does not work any more" } else { "The old secrets do not work any more" },
+    })
+}
+
+pub fn Console.ask_app_group(mut c: Console) {
+    let .Some(e) = c.this_app() else { return }
+    let s = Sheet.new(.AppGroup, "Who may use ${shown(app_title(e))}")
+    s.targets = [row_of(e)]
+    c.show_sheet(move s)
+    c.run_picker()
+}
+
+priv fn group_mods(e: Entry, sid: str) -> Vec<dir.Mod> {
+    let mods: Vec<dir.Mod> = []
+    let old = e.texts(MARKS).filter({ m => m.starts_with("group=") })
+    if !old.is_empty() { mods.push(some(.Delete, MARKS, old)) }
+    if !sid.is_empty() { mods.push(some(.Add, MARKS, ["group=$sid"])) }
+    mods
+}
+
+pub fn Console.app_group_step(c: Console) -> Result<Step, str> {
+    let .Some(e) = c.this_app() else { return .Err("The application is not open any more.") }
+    if c.sheet.chosen.len() != 1 { return .Err("Choose one group. A group can have other groups in it.") }
+    let g = c.sheet.chosen[0].clone()
+    if g.sid.is_empty() { return .Err("The server did not say what identifies ${shown(g.name)}.") }
+    let s = step("let only ${shown(g.name)} use it", e.dn, group_mods(e, g.sid))
+    if !has_mark(e, "group=") { s.controls = c.still_without(["group="]) }
+    .Ok(s)
+}
+
+pub fn Console.app_for_everybody(mut c: Console) {
+    let .Some(e) = c.this_app() else { return }
+    if !has_mark(e, "group=") { return }
+    let title = shown(app_title(e))
+    c.question(Confirm {
+        title: "Let everybody use $title?", lines: ["Until now only ${shown(c.app_users(e))} may. From then on everybody with an account that may sign in can use it."],
+        verb: "Let everybody", steps: [step("let everybody use $title", e.dn, group_mods(e, ""))], done_text: "Everybody may use $title",
+    })
+}
+
+/// A change that only counts while no such mark is there. Where there was none, there is nothing whose removal would
+/// fail if somebody else had been quicker.
+pub fn Console.still_without(c: Console, marks: Vec<str>) -> Vec<ldap.Control> {
+    if !c.asserts || marks.is_empty() { return [] }
+    let none: Vec<dir.Filter> = []
+    for m in marks { none.push(.Not(Box.new(.Substring { attr: MARKS.clone(), initial: dir.text_bytes(m), any: [], last: [] }))) }
+    [ldap.Control { oid: ASSERTION, critical: true, value: ldap.encode_filter_value(.And(move none)) }]
+}
+
+/// The marks that a form adds where there were none.
+pub fn Draft.new_marks(d: Draft) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in d.fields { if f.changed() && f.was.is_empty() { if mark_field(f.attr) is .Some(m) { out.push(m.1.clone()) } } }
+    out
+}
+
+/// Why the form of an application cannot be saved.
+pub fn Draft.app_problem(d: Draft) -> Option<str> {
+    for f in d.fields {
+        if !f.changed() { continue }
+        let now = f.now.trim()
+        let why: str = if f.attr == HEARS_AT { hears_problem(now) } else if f.attr == GOES_TO && !now.is_empty() { back_problem(now) } else { "" }
+        if !why.is_empty() { return .Some(why) }
+    }
+    .None
+}
+
+/// Put a new secret on the screen, after everything else that follows a change.
+pub fn Console.show_given(mut c: Console, g: Given) {
+    let s = Sheet.new(.ShowSecret, "The secret of ${shown(g.title)}")
+    s.name = g.title.clone()
+    s.account = g.name.clone()
+    s.secret = g.secret.clone()
+    s.keep_old = g.kept
+    s.shown_at = c.now_ms
+    c.show_sheet(move s)
+}
+
+pub const NOT_COPIED: str = "You have not copied it. Press Done again if you have it all the same. Nobody can show it again."
+/// The button that made the secret stands where Done is now. A second press of it means that one.
+priv const TOO_SOON_MS: u64 = 900
+
+/// Put the secret away, if the person is done with it.
+pub fn Console.secret_done(mut c: Console) {
+    if c.now_ms < c.sheet.shown_at + TOO_SOON_MS { return }
+    if !c.sheet.copied && c.sheet.problem != NOT_COPIED {
+        c.sheet.problem = NOT_COPIED
+        return
+    }
+    c.drop_sheet()
+}

@@ -39,7 +39,7 @@ priv struct Link {
     password: str
     key: Vec<u8>
     since: i64
-    /// Why it has ended, if there was no room for the notice yet.
+    /// Why it has ended, if there was no room for the notice yet. Then `since` is when that was.
     over: str = ""
 }
 
@@ -70,6 +70,8 @@ pub enum Heard {
     /// The application answered, and trying again would not change its mind.
     No { why: str }
     Later { why: str }
+    /// There was no time left to try this one.
+    Unsent
 }
 
 @derive(std.Json)
@@ -125,7 +127,7 @@ priv fn Core.unlink(mut c: Core, session: str, why: str) {
         // It has ended all the same. The next rounds try to find room for it.
         if l.over.is_empty() {
             c.log("the application '${l.app}' cannot be told that '$who' is signed out before some of the $n notices that wait for it are gone")
-            let _ = c.site.links.insert(session.clone(), Link { over: why.clone(), ..l.clone() })
+            let _ = c.site.links.insert(session.clone(), Link { over: why.clone(), since: c.dit.now, ..l.clone() })
             c.to_save(session)
         }
         return
@@ -155,6 +157,7 @@ fn Core.carry_links(mut c: Core, old: str, next: str, account: u64) {
 
 /// Why an application's session cannot go on, if so.
 priv fn Core.link_over(c: Core, l: Link, a: App) -> Option<str> {
+    if a.off { return .Some("the application is switched off") }
     let .Some(o) = c.dit.get(l.account) else { return .Some("the account is gone") }
     if c.dit.sign_in_refusal(o, false) is .Some(_) { return .Some("the account may not sign in any more") }
     if password_mark(o) != l.password { return .Some("the password has changed, or has to be changed") }
@@ -170,9 +173,14 @@ priv fn Core.forget_old_links(mut c: Core) {
     if !c.clock_steady || (now >= c.site.aged_at && now - c.site.aged_at < 60) { return }
     c.site.aged_at = now
     let old: Vec<str> = []
-    c.site.links.for_each { k, l => if now - l.since >= LINK_LIFE { old.push(k.clone()) } }
-    for k in old { c.forget_link(k) }
     let late: Vec<str> = []
+    c.site.links.for_each { k, l =>
+        if now - l.since >= LINK_LIFE {
+            old.push(k.clone())
+            if !l.over.is_empty() && !late.contains(l.app) { late.push(l.app.clone()) }
+        }
+    }
+    for k in old { c.forget_link(k) }
     for n in c.site.notices {
         if n.busy || now - n.at < LINK_LIFE { continue }
         c.to_save(n.session)
@@ -182,9 +190,12 @@ priv fn Core.forget_old_links(mut c: Core) {
     c.site.notices.retain({ n => n.busy || now - n.at < LINK_LIFE })
     for a in late {
         c.log("the application '$a' was NOT told of sign-outs for seven days, so that is given up. Sessions there go on until it ends them")
-        let _ = c.site.troubles.remove(a)
+        c.no_trouble(a)
     }
 }
+
+/// Forget why an application could not be told, unless something still waits for that reason.
+priv fn Core.no_trouble(mut c: Core, app: str) { if !c.site.notices.any({ n => n.app == app && n.tries > 0 }) { let _ = c.site.troubles.remove(app) } }
 
 /// Look at some of the sessions, and end those that cannot go on. The server calls this once a second. A round
 /// begins when something in the directory has changed, and every minute, because accounts also expire.
@@ -304,6 +315,7 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
                 c.log("the application '$app' did not take the news of a sign-out: $why")
                 c.to_save(n.session)
             }
+            .Unsent => left.push(Notice { busy: false, ..n.clone() })
             .Later { why } => {
                 trouble = why.clone()
                 left.push(Notice { busy: false, tries: n.tries + 1, next: c.dit.now + PAUSES[std.num.min(n.tries, PAUSES.len() - 1)], ..n.clone() })
@@ -313,7 +325,7 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
     c.site.notices = left
     // The same line every few minutes would fill the log.
     if !trouble.is_empty() && c.site.troubles.get_cloned(app) != .Some(trouble.clone()) { c.log("the application '$app' cannot be told of a sign-out yet: $trouble. Trying again for seven days") }
-    if !trouble.is_empty() { let _ = c.site.troubles.insert(app.clone(), trouble) } else if told { let _ = c.site.troubles.remove(app) }
+    if !trouble.is_empty() { let _ = c.site.troubles.insert(app.clone(), trouble) } else if told { c.no_trouble(app) }
 }
 
 priv fn record_key(session: str) -> Vec<u8> {
@@ -379,7 +391,8 @@ pub fn Core.load_links(mut c: Core, list: Vec<(Vec<u8>, Vec<u8>)>) -> (u64, u64,
     (c.site.links.len(), c.site.notices.len(), bad)
 }
 
-/// For each application: its client ID, how many sessions it has from this server, how many notices wait for it, and
+/// First what applications need to know: the address that they have to use for this server, and whether it signs
+/// anybody in. Then, for each application: its client ID, how many sessions it has from this server, how many notices wait for it, and
 /// why it could not be told. For an administrator.
 fn Core.app_status(c: Core) -> str {
     let open: Map<str, u64> = Map.new()
@@ -389,7 +402,8 @@ fn Core.app_status(c: Core) -> str {
     let names: Vec<str> = open.keys().clone()
     for a in waiting.keys() { if !names.contains(a) { names.push(a.clone()) } }
     names.sort()
-    let out: str = ""
+    // No client ID looks like the first one, so a program that does not know the line passes it over.
+    let out: str = "=\t${c.issuer()}\t${if c.config.openid && c.config.passkeys { "on" } else { "off" }}\t${c.host_name()}\n"
     for a in names {
         let w = waiting.get_cloned(a) ?? 0
         out.push("$a\t${open.get_cloned(a) ?? 0}\t$w\t${if w > 0 { c.site.troubles.get_cloned(a) ?? "" } else { "" }}\n")

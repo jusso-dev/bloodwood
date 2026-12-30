@@ -166,6 +166,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Move roles | Right-click the domain, **Operations Masters** | Not here: [`bloodwood roles`](guide/servers.md) | The functional level is fixed at 2016 |
 | Group Policy links | Group Policy Management | [**Group Policy** page](guide/group-policy.md#links-in-the-console) of the domain or a unit | Links only: no making or editing of policies, no sites, no filters |
 | Password policies, the domain's and fine-grained | Administrative Center, and the Default Domain Policy | [**Password policies**](guide/passwords.md#in-the-console), at the foot of the tree | |
+| Web applications | AD FS Management, **Application Groups** | [**Web applications**](guide/web-applications.md#add-an-application), at the foot of the tree | OpenID Connect only |
 | Which policy counts for somebody | Administrative Center, **View resultant password settings** | The end of the **Account** page, with the reasons | |
 
 **Several at once.** Tick rows with Space, ⌘-click, ⇧-click or ⌘A, then use the buttons above the
@@ -258,6 +259,10 @@ out, such as `⟨U+202E⟩`, and a box whose value holds one does not show it ra
 | "This account is locked out." or "… disabled." | Another administrator can change that |
 | "The password must be changed before this account can sign in." | Change it with `kpasswd` or on a member first. The console cannot do it at sign-in |
 | "your account does not have the right to do this" | Ask for the job on the [Access page](guide/permissions.md) |
+| "Copy the secret first, then press Done." | A new secret is on the screen, and nobody can show it again. Copy it, and press **Done** |
+| "You have not copied it. Press Done again …" | The page with a new secret is about to close. Copy it first, unless you have written it down |
+| "This server is older than the console, and would go on signing people in." | Only a newer server knows applications that are switched off. [Upgrade](guide/setup.md#upgrade) it first |
+| "The clipboard did not take it." | Type it from the screen |
 | "it was changed by someone else at the same time" | Nothing was changed. Look at the new value, and save again if yours should stand |
 | "The server stopped answering." | Sign in again. Typed forms are still there |
 
@@ -288,7 +293,8 @@ it drew, without opening a window.
 - It signs in over LDAPS only, with a password or a ticket from a file: no StartTLS, no smart cards, no
   tickets kept in memory, and no tickets of another domain.
 - Connecting holds the window for as long as it takes: at most about 15 seconds, and about 30 with a ticket.
-- A password cannot be shown or generated. The console wipes the passwords and ticket keys that it holds,
+- A password cannot be shown or generated. The secret of a web application is made here. The console forgets it when you press
+  **Done**, but does not wipe it from memory. **Copy** puts it on the clipboard, where other programs can read it. The console wipes the passwords and ticket keys that it holds,
   but copies made while a request is encoded, or while a ticket is in use, are not all wiped.
 - A folder is read in full and sorted in the program, up to 100,000 objects. A search shows the first
   500 matches.

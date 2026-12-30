@@ -1067,7 +1067,11 @@ priv fn Dit.reanimate(mut d: Dit, v: Viewer, move o: Obj, mods: Vec<Mod>) fails 
     if !undelete || dn.len() == 0 { fail fault(UNWILLING, 0x2077, "A deleted object can only be restored") }
     if o.flag(A_IS_RECYCLED) { fail fault(UNWILLING, 0x2077, "The object has been recycled") }
     let .Some(head) = d.get(d.nc_of(o.id)) else { fail no_object("") }
-    if !v.may(d, head, sec.CONTROL_ACCESS, [guid_of(R_REANIMATE)]) { fail denied("you may not restore deleted objects") }
+    // The right over the whole configuration is for the forest's administrators. Whoever adds services such as web
+    // applications there can make the same one anew, so for those the checks further down are enough: the right to
+    // change this object, and to create one in that place.
+    let service = d.nc_of(o.id) == d.heads.config && d.is_a(o, "serviceConnectionPoint")
+    if !service && !v.may(d, head, sec.CONTROL_ACCESS, [guid_of(R_REANIMATE)]) { fail denied("you may not restore deleted objects") }
     let rdns = parse_dn(dn)?
     let rdn = rdns.get_cloned(0) ?? Rdn { attr: "", value: "" }
     if rdns.len() < 2 || d.schema.attr_id(rdn.attr) != .Some(o.rdn_attr) { fail fault(NAMING, 0x2099, "The naming attribute cannot change") }

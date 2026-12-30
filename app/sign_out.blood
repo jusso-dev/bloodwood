@@ -113,6 +113,7 @@ priv enum Told {
 priv fn heard_line(h: dc.Heard) -> str {
     match h {
         .Yes => "yes"
+        .Unsent => "unsent"
         .No { why } => "no ${safe(why)}"
         .Later { why } => "later ${safe(why)}"
     }
@@ -121,7 +122,7 @@ priv fn heard_line(h: dc.Heard) -> str {
 fn read_heard(said: str) -> Vec<dc.Heard> {
     let out: Vec<dc.Heard> = []
     for l in said.split("\n") {
-        if l == "yes" { out.push(.Yes) } else if l.starts_with("no ") { out.push(.No { why: l[3..].clone() }) } else if l.starts_with("later ") { out.push(.Later { why: l[6..].clone() }) } else { break }
+        if l == "yes" { out.push(.Yes) } else if l == "unsent" { out.push(.Unsent) } else if l.starts_with("no ") { out.push(.No { why: l[3..].clone() }) } else if l.starts_with("later ") { out.push(.Later { why: l[6..].clone() }) } else { break }
     }
     out
 }
@@ -136,7 +137,11 @@ pub fn tell_application(home: str) needs { std.sys.Fs, std.sys.Net, std.sys.Dns,
     let away: str = ""
     for i in 2u64..lines.len() {
         if lines[i].is_empty() { continue }
-        if away.is_empty() && std.sys.Clock.now() >= until { away = "it takes too long to answer" }
+        // The rest of these were not tried, so they do not have to wait behind the ones that took so long.
+        if away.is_empty() && std.sys.Clock.now() >= until {
+            say(heard_line(.Unsent))
+            continue
+        }
         if away.is_empty() {
             match tell_once(home, lines[1], lines[i]) {
                 .Heard { h } => say(heard_line(h))

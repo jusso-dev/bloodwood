@@ -105,7 +105,7 @@ priv fn lists(d: Day, name: str) -> bool { line_of(d, name) != 999_999 }
 priv fn field(mut d: Day, attr: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     for i in 0u64..d.c.open.draft.fields.len() {
         if d.c.open.draft.fields[i].attr == attr {
-            click(mut d, pane().child("page").index(i).child("input").child("in"))
+            click(mut d, pane().child(console.page_key(d.c)).index(i).child("input").child("in"))
             return
         }
     }
@@ -269,7 +269,7 @@ priv fn helpdesk(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std
     expect(mut d, "and can sign in", signs_in(d, "yusuf.demir@corp.example.test", PASSWORD))
 
     click(mut d, pane().child("pages").child("Member of"))
-    click(mut d, pane().child("page").child("add"))
+    click(mut d, pane().child(console.page_key(d.c)).child("add"))
     type_text(mut d, "Finance")
     let at: u64 = 999
     for i in 0u64..d.c.sheet.results.len() { if d.c.sheet.results[i].name == "Finance" { at = i } }
@@ -437,7 +437,7 @@ priv fn permissions(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, 
     click(mut d, body().child("center").child("head").child("props"))
     click(mut d, pane().child("pages").child("Access"))
     expect(mut d, "the access page opens", d.c.access.loaded && d.c.access.problem.is_empty())
-    click(mut d, pane().child("page").child("do").child("give"))
+    click(mut d, pane().child(console.page_key(d.c)).child("do").child("give"))
     tick_job(mut d, "Reset passwords")
     // The list of people is below the jobs, so the box is reached with the keyboard.
     d.c.apply(.Type { which: .Picker, text: "Service desk" })
@@ -462,7 +462,7 @@ priv fn permissions(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, 
     let said = if d.c.notice is .Some(n) { n.bad && n.text.contains("does not have the right") } else { false }
     expect(mut d, "and may not disable the account", said)
     click(mut d, pane().child("pages").child("Access"))
-    expect(mut d, "nor give anyone access", d.c.access.loaded && !d.c.may_change_access() && d.r.w.rect_of(pane().child("page").child("do").child("give")).is_none())
+    expect(mut d, "nor give anyone access", d.c.access.loaded && !d.c.may_change_access() && d.r.w.rect_of(pane().child(console.page_key(d.c)).child("do").child("give")).is_none())
     sign_out(mut d)
     sign_in(mut d, "morgan.reid@corp.example.test")
 }
@@ -517,7 +517,7 @@ priv fn links(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sy
     click(mut d, pane().child("pages").child("Group Policy"))
     expect(mut d, "the policies that reach a unit are listed", reaching(d) == "Security baseline, Default Domain Policy")
     for name in ["Kiosk mode", "Office printers"] {
-        click(mut d, pane().child("page").child("head").child("link"))
+        click(mut d, pane().child(console.page_key(d.c)).child("head").child("link"))
         type_text(mut d, name)
         settle(mut d)
         let dn: str = ""
@@ -527,12 +527,12 @@ priv fn links(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sy
         click(mut d, submit_button())
     }
     expect(mut d, "a new link comes in under the one before it", reaching(d) == "Security baseline, Kiosk mode, Office printers, Default Domain Policy")
-    click(mut d, pane().child("page").child("links").index(0).child("do").child("up"))
+    click(mut d, pane().child(console.page_key(d.c)).child("links").index(0).child("do").child("up"))
     expect(mut d, "a link is moved up", reaching(d) == "Security baseline, Office printers, Kiosk mode, Default Domain Policy")
-    click(mut d, pane().child("page").child("block").child("b"))
+    click(mut d, pane().child(console.page_key(d.c)).child("block").child("b"))
     click(mut d, answer("yes"))
     expect(mut d, "what is enforced comes in although the unit keeps the rest out", reaching(d) == "Security baseline, Office printers, Kiosk mode")
-    click(mut d, pane().child("page").child("links").index(0).child("do").child("unlink"))
+    click(mut d, pane().child(console.page_key(d.c)).child("links").index(0).child("do").child("unlink"))
     click(mut d, answer("yes"))
     expect(mut d, "a policy is unlinked", reaching(d) == "Security baseline, Office printers")
 }
@@ -581,6 +581,88 @@ priv fn many(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys
     type_text(mut d, "0042")
     expect(mut d, "filtering narrows the list", d.c.shown().len() > 0 && d.c.shown().len() < 20)
     std.sys.Stdio.eprintln("      filtered in ${console.now_ms() - t} ms")
+}
+
+/// The page of the open application.
+priv fn app_page(d: Day) -> ui.Id { pane().child(console.page_key(d.c)) }
+
+priv fn has_mark(d: Day, name: str) -> bool { d.c.has_open && admin.has_mark(d.c.open.entry, name) }
+
+/// Web applications, by somebody who has never seen a command line.
+priv fn applications(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    click(mut d, body().child("side").child("below").child("apps"))
+    expect(mut d, "there are no web applications yet, and the server says where they have to go", d.c.shown().len() == 0 && d.c.provider.on && d.c.provider.issuer.starts_with("https://dc1.corp.example.test:"))
+    click(mut d, body().child("center").child("head").child("newapp"))
+    type_text(mut d, "Team Wiki")
+    expect(mut d, "the client ID follows the name", d.c.sheet.account == "team-wiki")
+    click(mut d, form().child("back").child("box").child("in"))
+    type_text(mut d, "http://wiki.example.test/callbak")
+    press(mut d, .Enter)
+    expect(mut d, "an address that others could listen on is refused, with the reason", d.c.has_sheet && d.c.sheet.problem.contains("Anybody on the way"))
+    retype(mut d, "https://wiki.example.test/callbak")
+    press(mut d, .Enter)
+    expect(mut d, "the secret is shown", d.c.has_sheet && d.c.sheet.kind == .ShowSecret && d.c.sheet.secret.len() == 43)
+    let first = d.c.sheet.secret.clone()
+    click(mut d, form().child("card").child("secret").child("line").child("copy"))
+    expect(mut d, "and can be copied", d.c.notice is .Some(n) && n.text == "Copied the secret")
+    std.sys.Clock.sleep(std.time.millis(1000))
+    click(mut d, submit_button())
+    expect(mut d, "then the application is there", !d.c.has_sheet && lists(d, "Team Wiki") && d.c.open.kind == .App && !d.c.shown().rows.any({ r => r.name.contains(first) }))
+
+    // One letter of the address was wrong.
+    click(mut d, app_page(d).child("back").child("head").child("edit"))
+    click(mut d, form().index(0).child("box").child("value").child("in"))
+    retype(mut d, "https://wiki.example.test/callback")
+    click(mut d, submit_button())
+    expect(mut d, "an address is corrected", d.c.open.entry.texts(admin.BACK) == ["https://wiki.example.test/callback"])
+    field(mut d, admin.HEARS_AT)
+    type_text(mut d, "https://wiki.example.test/callback?logout=backchannel")
+    command(mut d, 's')
+    expect(mut d, "it gets an address for sign-outs", has_mark(d, "sign-out=https://wiki.example.test/callback?logout=backchannel"))
+
+    // Somebody has seen the secret.
+    click(mut d, app_page(d).child("secret").child("new"))
+    click(mut d, submit_button())
+    expect(mut d, "a new secret is shown, and the old one goes on", d.c.has_sheet && d.c.sheet.kind == .ShowSecret && d.c.sheet.secret != first)
+    std.sys.Clock.sleep(std.time.millis(1000))
+    click(mut d, submit_button())
+    expect(mut d, "Done asks whether it has been copied", d.c.has_sheet && !d.c.sheet.problem.is_empty())
+    click(mut d, submit_button())
+    expect(mut d, "the page says so", has_mark(d, "old-secret="))
+    click(mut d, app_page(d).child("secret").child("stop"))
+    click(mut d, answer("yes"))
+    expect(mut d, "until it is stopped", !has_mark(d, "old-secret=") && has_mark(d, "secret="))
+
+    click(mut d, app_page(d).child("users").child("line").child("group"))
+    type_text(mut d, "Finance")
+    expect(mut d, "only groups are offered", d.c.sheet.results.len() > 0 && !d.c.sheet.results.any({ r => r.kind != .Group }))
+    click(mut d, form().child("results").index(0))
+    click(mut d, submit_button())
+    expect(mut d, "one group may use it", d.c.app_users(d.c.open.entry) == "Finance")
+    click(mut d, action("second", "switch"))
+    press(mut d, .Enter)
+    expect(mut d, "Enter alone does not switch it off", !has_mark(d, "off"))
+    click(mut d, action("second", "switch"))
+    click(mut d, answer("yes"))
+    expect(mut d, "switched off", has_mark(d, "off") && d.c.shown().rows.any({ r => r.status == .Off }))
+    click(mut d, action("second", "switch"))
+    expect(mut d, "and on again", !has_mark(d, "off"))
+
+    // Deleted by mistake.
+    click(mut d, action("second", "delete"))
+    click(mut d, answer("yes"))
+    expect(mut d, "it is deleted", d.c.shown().len() == 0)
+    click(mut d, body().child("side").child("below").child("bin"))
+    let at = line_of(d, "Team Wiki (team-wiki)")
+    expect(mut d, "the recycle bin has it", at != 999_999)
+    click(mut d, list_row(at).child("pick"))
+    click(mut d, body().child("center").child("filters").child("restore"))
+    click(mut d, answer("yes"))
+    click(mut d, body().child("side").child("below").child("apps"))
+    click(mut d, list_row(line_of(d, "Team Wiki")))
+    expect(mut d, "and gives it back with its secret, its group and its addresses", has_mark(d, "secret=") && d.c.app_users(d.c.open.entry) == "Finance" && has_mark(d, "sign-out=") && d.c.open.entry.texts(admin.BACK).len() == 1)
+    press(mut d, .Escape)
+    press(mut d, .Escape)
 }
 
 /// A domain that an older version made (tests/lifecycle): everything that was in it can be seen and changed.
@@ -643,6 +725,7 @@ pub fn main() -> u8 {
             permissions(mut d)
             policies(mut d)
             links(mut d)
+            applications(mut d)
             tickets(mut d)
             few_rights(mut d)
         }

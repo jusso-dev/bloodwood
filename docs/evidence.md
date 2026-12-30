@@ -57,7 +57,7 @@ client did what.
 | What | How |
 |---|---|
 | The rules inside each package | `blood test`: over 280 tests, some with random input. One puts three servers back to old states at random and checks that nothing is lost |
-| The console | `tests/console/e2e.sh`: a day of a service desk by clicks and keys, drawn off screen, on macOS |
+| The console | `tests/console/e2e.sh`: a day of a service desk by clicks and keys, and a web application from adding it to getting it back, drawn off screen, on macOS |
 | The steps in the guide | `tests/docs/run.py` runs those that need no other machine |
 | Windows Server 2025 as a member | By hand, once, on commit `3ed9d2f` of 28 December 2026. See [the report](windows-test.md). **Not repeated since** |
 

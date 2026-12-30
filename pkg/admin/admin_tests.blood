@@ -2371,3 +2371,457 @@ test "dates and account expiry round-trip" {
     assert date_to_filetime("31/03/2027").is_none()
     assert filetime_to_date(std.i64.MAX) == ""
 }
+
+// Web applications.
+
+priv const APPS_AT: str = "CN=OpenID Connect,CN=Services,CN=Configuration,$DOMAIN"
+
+priv fn hash(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s))) }
+
+/// The marks that the directory has for an application, sorted.
+priv fn marks_of(core: dc.Core, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let id = core.dit.resolve("CN=$name,$APPS_AT") catch { _ => return out }
+    if core.dit.get(id) is .Some(o) { if core.dit.schema.attr_id(MARKS) is .Some(a) { for v in o.values(a) { out.push(dir.bytes_text(v)) } } }
+    out.sort()
+    out
+}
+
+/// Press the button of the form. For a secret, only after it has been copied and looked at.
+priv fn submit(mut d: Desk, mut core: dc.Core) needs { dc.Store, dc.Files, std.sys.Random } {
+    if d.console.has_sheet && d.console.sheet.kind == .ShowSecret {
+        let s = d.console.sheet.secret.clone()
+        does(mut d, mut core, .Copy { what: "secret", text: s })
+        later(mut d, mut core)
+    }
+    does(mut d, mut core, .Submit)
+}
+
+/// Add an application the way that somebody would, and give back its secret.
+priv fn new_application(mut d: Desk, mut core: dc.Core, title: str, back: str) -> str needs { dc.Store, dc.Files, std.sys.Random } {
+    d.console.chance = std.sys.Random.bytes(32) ?? []
+    does(mut d, mut core, .ShowApps)
+    does(mut d, mut core, .NewApp)
+    does(mut d, mut core, .Type { which: .Name, text: title.clone() })
+    does(mut d, mut core, .Type { which: .Back, text: back.clone() })
+    submit(mut d, mut core)
+    if d.console.sheet.kind == .ShowSecret { d.console.sheet.secret.clone() } else { "" }
+}
+
+test "a web application is added, and its secret is shown once" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        core.config.openid = true
+        core.config.passkeys = true
+        core.config.passkey_origins = ["https://dc1.corp.example.test:10443"]
+        assert OP_APPS == dc.OP_APPS && APP_KIND == dc.APP_KIND
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .ShowApps)
+        expect_quiet(d)
+        assert d.console.shown().len() == 0 && d.console.shown().problem.is_empty() && d.console.provider.known && d.console.provider.on && d.console.provider.issuer == "https://dc1.corp.example.test:10443"
+        does(mut d, mut core, .NewApp)
+        does(mut d, mut core, .Type { which: .Name, text: "  Tëam Wiki & more! " })
+        assert d.console.sheet.account == "team-wiki-more"
+        // Every mistake is named, and nothing is sent.
+        d.console.chance = Vec.filled(32, 7)
+        for bad in [("", "Type the address"), ("wiki.example.test/cb", "not a whole address"), ("http://wiki.example.test/cb", "Anybody on the way could read"), ("https://wiki.example.test/cb#x", "with # in it")] {
+            does(mut d, mut core, .Type { which: .Back, text: bad.0.clone() })
+            submit(mut d, mut core)
+            assert d.console.sheet.kind == .NewApp && d.console.sheet.problem.contains(bad.1) && d.console.sheet.secret.is_empty()
+        }
+        does(mut d, mut core, .Type { which: .Back, text: " https://wiki.example.test/cb " })
+        does(mut d, mut core, .Type { which: .Hears, text: "https://10.0.0.1/out" })
+        submit(mut d, mut core)
+        assert d.console.sheet.problem.contains("a name, not a number")
+        does(mut d, mut core, .Type { which: .Hears, text: "https://wiki.example.test/out" })
+        does(mut d, mut core, .Type { which: .Account, text: "Team Wiki" })
+        submit(mut d, mut core)
+        assert d.console.sheet.problem.contains("small letters")
+        does(mut d, mut core, .Type { which: .Account, text: "wiki" })
+        submit(mut d, mut core)
+        expect_quiet(d)
+        // The secret is on the screen, and the directory has its hash.
+        assert d.console.has_sheet && d.console.sheet.kind == .ShowSecret && d.console.sheet.secret.len() == 43 && d.console.chance.is_empty()
+        let secret = d.console.sheet.secret.clone()
+        assert marks_of(core, "wiki") == ["secret=${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(secret)))}", "sign-out=https://wiki.example.test/out"]
+        assert !d.console.notice.is_none() && d.console.open.kind == .App && !core.events.any({ e => e.contains(secret) })
+        // It cannot be lost by looking at something else, nor by one press of Escape.
+        does(mut d, mut core, .ShowFolder)
+        does(mut d, mut core, .OpenDn(DOMAIN.clone()))
+        assert d.console.sheet.kind == .ShowSecret && d.console.sheet.problem.contains("Copy the secret first")
+        does(mut d, mut core, .Escape)
+        assert d.console.has_sheet && d.console.sheet.problem == SECRET_GOES
+        does(mut d, mut core, .Copy { what: "secret", text: secret.clone() })
+        assert d.console.wants.copy == .Some(("secret", secret.clone()))
+        submit(mut d, mut core)
+        assert !d.console.has_sheet && d.console.sheet.secret.is_empty()
+        does(mut d, mut core, .ShowApps)
+        assert names(d) == ["Tëam Wiki & more!"]
+        if d.console.shown().row(0) is .Some(r) { assert r.account == "wiki" && r.detail == "Everybody" && r.status == .Plain && r.kind == .App }
+        // The same client ID again.
+        assert new_application(mut d, mut core, "wiki", "https://other.example.test/cb").is_empty() && d.console.sheet.problem.contains("has this client ID already")
+        does(mut d, mut core, .Cancel)
+        // One that cannot keep a secret gets none.
+        does(mut d, mut core, .NewApp)
+        does(mut d, mut core, .Type { which: .Name, text: "Desk tool" })
+        does(mut d, mut core, .Type { which: .Back, text: "http://127.0.0.1/cb" })
+        does(mut d, mut core, .Toggle(.HasSecret))
+        submit(mut d, mut core)
+        expect_quiet(d)
+        assert !d.console.has_sheet && marks_of(core, "desk-tool") == ["public"] && d.console.open.loaded
+    }
+}
+
+test "a secret is replaced while people work, and an application is switched off, limited and corrected" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_group(mut d, mut core, "Editors")
+        let first = new_application(mut d, mut core, "Wiki", "https://wiki.example.test/cb")
+        assert first.len() == 43
+        submit(mut d, mut core)
+        // Both work until the old one is stopped.
+        d.console.chance = Vec.filled(32, 1)
+        does(mut d, mut core, .NewSecret)
+        assert d.console.sheet.keep_old
+        submit(mut d, mut core)
+        let second = d.console.sheet.secret.clone()
+        assert second.len() == 43 && second != first && marks_of(core, "wiki") == ["old-secret=${hash(first)}", "secret=${hash(second)}"]
+        submit(mut d, mut core)
+        does(mut d, mut core, .StopOldSecret)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert marks_of(core, "wiki") == ["secret=${hash(second)}"]
+        // Or the old one stops at once.
+        d.console.chance = Vec.filled(32, 2)
+        does(mut d, mut core, .NewSecret)
+        does(mut d, mut core, .Toggle(.KeepOld))
+        submit(mut d, mut core)
+        let third = d.console.sheet.secret.clone()
+        submit(mut d, mut core)
+        assert marks_of(core, "wiki") == ["secret=${hash(third)}"]
+        // Without random bytes there is no secret, and it says so.
+        does(mut d, mut core, .NewSecret)
+        submit(mut d, mut core)
+        assert d.console.sheet.problem.contains("random") && marks_of(core, "wiki") == ["secret=${hash(third)}"]
+        does(mut d, mut core, .Cancel)
+        // Switched off and on.
+        does(mut d, mut core, .SwitchApp)
+        assert d.console.confirm.lines.any({ l => l.contains("no address for sign-outs") })
+        does(mut d, mut core, .Yes)
+        assert marks_of(core, "wiki") == ["off", "secret=${hash(third)}"] && d.console.open.entry.status() == .Off
+        if d.console.shown().row(0) is .Some(r) { assert r.status == .Off }
+        does(mut d, mut core, .SwitchApp)
+        expect_quiet(d)
+        assert marks_of(core, "wiki") == ["secret=${hash(third)}"]
+        // Only one group, then everybody.
+        does(mut d, mut core, .AppGroup)
+        does(mut d, mut core, .Type { which: .Picker, text: "editors" })
+        later(mut d, mut core)
+        assert d.console.sheet.results.len() == 1
+        // People are not offered: an application that is for a person's identifier would let nobody in.
+        does(mut d, mut core, .Type { which: .Picker, text: "administrator" })
+        later(mut d, mut core)
+        assert d.console.sheet.results.len() > 0 && !d.console.sheet.results.any({ x => x.kind != .Group })
+        does(mut d, mut core, .Type { which: .Picker, text: "editors" })
+        later(mut d, mut core)
+        does(mut d, mut core, .Choose("CN=Editors,CN=Users,$DOMAIN"))
+        submit(mut d, mut core)
+        expect_quiet(d)
+        assert marks_of(core, "wiki").len() == 2 && marks_of(core, "wiki")[0].starts_with("group=S-1-5-21-") && d.console.app_users(d.console.open.entry) == "Editors"
+        does(mut d, mut core, .AppEverybody)
+        assert d.console.confirm.lines[0].contains("Editors")
+        does(mut d, mut core, .Yes)
+        assert marks_of(core, "wiki") == ["secret=${hash(third)}"]
+        // The addresses: the two fields, and the list.
+        does(mut d, mut core, .Field { attr: HEARS_AT.clone(), text: "http://wiki.example.test/out" })
+        does(mut d, mut core, .Save)
+        assert d.console.notice is .Some(n) && n.bad && n.text.contains("starts with https://")
+        does(mut d, mut core, .Field { attr: HEARS_AT.clone(), text: "https://wiki.example.test/out" })
+        does(mut d, mut core, .Field { attr: GOES_TO.clone(), text: "https://wiki.example.test/bye" })
+        does(mut d, mut core, .Field { attr: "displayName", text: "Team Wiki" })
+        does(mut d, mut core, .Dismiss)
+        does(mut d, mut core, .Save)
+        expect_quiet(d)
+        assert marks_of(core, "wiki") == ["after=https://wiki.example.test/bye", "secret=${hash(third)}", "sign-out=https://wiki.example.test/out"] && !d.console.dirty()
+        does(mut d, mut core, .Field { attr: GOES_TO.clone(), text: "" })
+        does(mut d, mut core, .Save)
+        assert marks_of(core, "wiki").len() == 2
+        does(mut d, mut core, .EditAttribute(BACK.clone()))
+        does(mut d, mut core, .Value { at: 0, text: "https://wiki.example.test/oauth2/cb x" })
+        submit(mut d, mut core)
+        assert d.console.sheet.problem.contains("not a whole address")
+        does(mut d, mut core, .Value { at: 0, text: "" })
+        submit(mut d, mut core)
+        assert d.console.sheet.problem.contains("at least one address")
+        does(mut d, mut core, .Value { at: 0, text: "https://wiki.example.test/oauth2/cb" })
+        does(mut d, mut core, .AddValue)
+        does(mut d, mut core, .Value { at: 1, text: "https://test.wiki.example.test/cb" })
+        submit(mut d, mut core)
+        expect_quiet(d)
+        assert d.console.open.entry.texts(BACK).len() == 2 && names(d) == ["Team Wiki"]
+    }
+}
+
+test "two administrators cannot undo each other's work on an application, and others may only look" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        let _ = new_application(mut d, mut core, "Wiki", "https://wiki.example.test/cb")
+        submit(mut d, mut core)
+        let e = admin_desk(mut core)
+        does(mut e, mut core, .ShowApps)
+        does(mut e, mut core, .Open(0))
+        // The first one switches it off. The second one, who still sees it on, makes a new secret.
+        does(mut d, mut core, .SwitchApp)
+        does(mut d, mut core, .Yes)
+        e.console.chance = Vec.filled(32, 3)
+        does(mut e, mut core, .NewSecret)
+        submit(mut e, mut core)
+        assert marks_of(core, "wiki").len() == 3 && marks_of(core, "wiki").contains("off")
+        submit(mut e, mut core)
+        // Now the first one's idea of the secret is old. Its change is refused as a whole, and shows no secret.
+        d.console.chance = Vec.filled(32, 4)
+        does(mut d, mut core, .NewSecret)
+        let before = marks_of(core, "wiki")
+        submit(mut d, mut core)
+        assert marks_of(core, "wiki") == before && d.console.sheet.kind == .NewSecret && !d.console.sheet.problem.is_empty() && d.console.sheet.secret.is_empty()
+        does(mut d, mut core, .Cancel)
+        does(mut d, mut core, .Refresh)
+        does(mut d, mut core, .NewSecret)
+        d.console.chance = Vec.filled(32, 5)
+        submit(mut d, mut core)
+        assert d.console.sheet.kind == .ShowSecret
+        // Somebody without rights sees the applications, and nothing to change them with.
+        let u = open_desk(mut core, "ann.lee@corp.example.test", OTHER_PW)
+        does(mut u, mut core, .ShowApps)
+        does(mut u, mut core, .Open(0))
+        assert u.console.open.loaded && !u.console.may_change_app() && !u.console.provider.known && !u.console.open.draft.fields.any({ f => f.writable })
+        does(mut u, mut core, .NewApp)
+        does(mut u, mut core, .Type { which: .Name, text: "Mine" })
+        does(mut u, mut core, .Type { which: .Back, text: "https://mine.example.test/cb" })
+        u.console.chance = Vec.filled(32, 6)
+        submit(mut u, mut core)
+        assert u.console.sheet.kind == .NewApp && !u.console.sheet.problem.is_empty() && marks_of(core, "mine").is_empty() && u.console.sheet.secret.is_empty()
+    }
+}
+
+test "an application that was removed by mistake comes back whole" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        core.dit.begin()
+        core.dit.enable_feature("CN=Partitions,CN=Configuration,$DOMAIN:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")?
+        let _ = core.dit.commit()
+        let d = admin_desk(mut core)
+        let _ = new_application(mut d, mut core, "Team Wiki", "https://wiki.example.test/cb")
+        submit(mut d, mut core)
+        let before = marks_of(core, "team-wiki")
+        does(mut d, mut core, .Delete)
+        assert d.console.confirm.title == "Delete Team Wiki?" && d.console.confirm.lines.any({ l => l.contains("switch it off instead") })
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        assert names(d).is_empty() && !d.console.has_open
+        // Somebody who may not add applications may not bring one back either.
+        does(mut d, mut core, .ShowFolder)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Ann", "Lee", OTHER_PW)
+        let gone = d.console.bin.rows.len()
+        does(mut d, mut core, .ShowBin)
+        expect_quiet(d)
+        assert gone == 0 && names(d) == ["Team Wiki (team-wiki)"] && !d.console.bin.loading
+        let u = open_desk(mut core, "ann.lee@corp.example.test", OTHER_PW)
+        u.console.link.send(.Me, .Modify { dn: d.console.bin.rows[0].dn.clone(), mods: [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, dir.Mod { kind: .Replace, attr: "distinguishedName", values: [dir.text_bytes("CN=team-wiki,$APPS_AT")] }] }, [ldap.Control { oid: SHOW_DELETED, critical: true }])
+        pump(mut u, mut core)
+        assert marks_of(core, "team-wiki").is_empty()
+        does(mut d, mut core, .Restore)
+        does(mut d, mut core, .Yes)
+        expect_quiet(d)
+        does(mut d, mut core, .ShowApps)
+        assert names(d) == ["Team Wiki"] && marks_of(core, "team-wiki") == before
+    }
+}
+
+test "a new secret cannot be lost, nor stop the one that is in use" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        let first = new_application(mut d, mut core, "Wiki", "https://wiki.example.test/cb")
+        // The second click of a double click is not for the button that has just appeared.
+        does(mut d, mut core, .Submit)
+        assert d.console.has_sheet && d.console.sheet.problem.is_empty()
+        later(mut d, mut core)
+        // Done without having copied it asks once more, and so does the button in the corner.
+        does(mut d, mut core, .Submit)
+        assert d.console.has_sheet && d.console.sheet.problem == NOT_COPIED
+        does(mut d, mut core, .Cancel)
+        assert d.console.has_sheet && d.console.sheet.problem == SECRET_GOES
+        does(mut d, mut core, .AddToGroup)
+        assert d.console.sheet.kind == .ShowSecret
+        does(mut d, mut core, .Submit)
+        does(mut d, mut core, .Submit)
+        assert !d.console.has_sheet
+        // Two new ones in a row, because the first of them was lost. The application still has the very first.
+        for n in [1u8, 2] {
+            d.console.chance = Vec.filled(32, n)
+            does(mut d, mut core, .NewSecret)
+            submit(mut d, mut core)
+            submit(mut d, mut core)
+        }
+        assert marks_of(core, "wiki").len() == 3 && marks_of(core, "wiki").contains("old-secret=${hash(first)}") && d.console.open.entry.status() == .OldSecret
+        does(mut d, mut core, .StopOldSecret)
+        assert d.console.confirm.title.contains("old secrets")
+        does(mut d, mut core, .Yes)
+        assert marks_of(core, "wiki").len() == 1
+        // While it is being made the form stays, or nobody would ever see it.
+        d.console.chance = Vec.filled(32, 3)
+        does(mut d, mut core, .NewSecret)
+        d.console.apply(.Submit)
+        d.console.apply(.Cancel)
+        d.console.apply(.Escape)
+        assert d.console.has_sheet && d.console.sheet.busy
+        pump(mut d, mut core)
+        assert d.console.sheet.kind == .ShowSecret
+        // The connection goes. The secret stays, Escape does nothing to it, and signing out is possible.
+        d.console.disconnected("The server stopped answering.")
+        d.console.apply(.Escape)
+        d.console.apply(.Escape)
+        assert d.console.phase == .Lost && d.console.sheet.kind == .ShowSecret && !d.console.sheet.secret.is_empty()
+        d.console.apply(.SignOut)
+        assert d.console.phase == .SignedOut && !d.console.has_sheet
+        // It goes while the change is under way. Nobody knows whether the directory has it, so it is not shown.
+        let e = admin_desk(mut core)
+        does(mut e, mut core, .ShowApps)
+        does(mut e, mut core, .Open(0))
+        e.console.chance = Vec.filled(32, 4)
+        does(mut e, mut core, .NewSecret)
+        e.console.apply(.Submit)
+        e.console.disconnected("The server stopped answering.")
+        assert e.console.has_sheet && e.console.sheet.secret.is_empty() && e.console.sheet.kind == .NewSecret
+    }
+}
+
+test "two administrators who both start from nothing do not both win" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        for g in ["Editors", "Payroll"] { new_group(mut d, mut core, g) }
+        let e = admin_desk(mut core)
+        // Both have an empty list on the screen, and both add the first application.
+        does(mut e, mut core, .ShowApps)
+        let _ = new_application(mut d, mut core, "Wiki", "https://wiki.example.test/cb")
+        submit(mut d, mut core)
+        e.console.chance = Vec.filled(32, 8)
+        does(mut e, mut core, .NewApp)
+        does(mut e, mut core, .Type { which: .Name, text: "Wiki" })
+        does(mut e, mut core, .Type { which: .Back, text: "https://wiki.example.test/cb" })
+        submit(mut e, mut core)
+        assert e.console.sheet.kind == .NewApp && !e.console.sheet.problem.is_empty() && e.console.sheet.address == "https://wiki.example.test/cb"
+        does(mut e, mut core, .Type { which: .Account, text: "time" })
+        e.console.chance = Vec.filled(32, 9)
+        submit(mut e, mut core)
+        assert e.console.sheet.kind == .ShowSecret && marks_of(core, "time").len() == 1
+        submit(mut e, mut core)
+        // Both limit the first one, which was open to everybody.
+        does(mut e, mut core, .ShowApps)
+        does(mut e, mut core, .Open(row_at(e, "Wiki")))
+        for x in [("Editors", true), ("Payroll", false)] {
+            let dn = "CN=${x.0},CN=Users,$DOMAIN"
+            if x.1 {
+                does(mut d, mut core, .AppGroup)
+                does(mut d, mut core, .Type { which: .Picker, text: x.0.clone() })
+                later(mut d, mut core)
+                does(mut d, mut core, .Choose(dn))
+                assert d.console.sheet.chosen.len() == 1
+                submit(mut d, mut core)
+                expect_quiet(d)
+            } else {
+                does(mut e, mut core, .AppGroup)
+                does(mut e, mut core, .Type { which: .Picker, text: x.0.clone() })
+                later(mut e, mut core)
+                does(mut e, mut core, .Choose(dn))
+                assert e.console.sheet.chosen.len() == 1
+                submit(mut e, mut core)
+                assert e.console.sheet.kind == .AppGroup && !e.console.sheet.problem.is_empty()
+                does(mut e, mut core, .Cancel)
+            }
+        }
+        assert marks_of(core, "wiki").filter({ m => m.starts_with("group=") }).len() == 1
+        // And both give it an address for sign-outs.
+        does(mut d, mut core, .Field { attr: HEARS_AT.clone(), text: "https://wiki.example.test/one" })
+        does(mut d, mut core, .Save)
+        expect_quiet(d)
+        does(mut e, mut core, .Field { attr: HEARS_AT.clone(), text: "https://wiki.example.test/two" })
+        does(mut e, mut core, .Save)
+        assert marks_of(core, "wiki").filter({ m => m.starts_with("sign-out=") }) == ["sign-out=https://wiki.example.test/one"] && e.console.dirty()
+    }
+}
+
+test "without the recycle bin the question says that an application is gone for good, and an older server is not trusted with what it does not know" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        let _ = new_application(mut d, mut core, "Wiki", "https://wiki.example.test/cb")
+        submit(mut d, mut core)
+        does(mut d, mut core, .Delete)
+        assert d.console.confirm.lines.any({ l => l.contains("cannot be brought back") })
+        does(mut d, mut core, .No)
+        d.console.provider = Provider { old: true }
+        does(mut d, mut core, .SwitchApp)
+        assert !d.console.has_confirm && d.console.notice is .Some(n) && n.text.contains("Upgrade it first")
+        does(mut d, mut core, .NewSecret)
+        assert !d.console.sheet.keep_old
+        does(mut d, mut core, .Cancel)
+        // An entry that somebody has damaged is put right by a new secret, and keeps the rest.
+        core.dit.begin()
+        core.dit.modify(dir.Viewer.system(), core.dit.resolve("CN=wiki,$APPS_AT")?, [dir.Mod { kind: .Replace, attr: MARKS.clone(), values: [b"sign-out=https://wiki.example.test/out"] }], dir.How {})?
+        let _ = core.dit.commit()
+        does(mut d, mut core, .Refresh)
+        assert d.console.open.entry.status() == .Damaged
+        d.console.chance = Vec.filled(32, 5)
+        does(mut d, mut core, .NewSecret)
+        submit(mut d, mut core)
+        submit(mut d, mut core)
+        assert d.console.open.entry.status() == .Plain && marks_of(core, "wiki").len() == 2
+    }
+}
+
+test "a domain administrator restores applications, and nothing else of the configuration" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        core.dit.begin()
+        core.dit.enable_feature("CN=Partitions,CN=Configuration,$DOMAIN:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")?
+        let _ = core.dit.commit()
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Morgan", "Reid", OTHER_PW)
+        core.dit.begin()
+        core.dit.modify(dir.Viewer.system(), core.dit.resolve("CN=Domain Admins,CN=Users,$DOMAIN")?, [dir.Mod { kind: .Add, attr: "member", values: [dir.text_bytes("CN=Morgan Reid,CN=Users,$DOMAIN")] }], dir.How {})?
+        let _ = core.dit.commit()
+        let m = open_desk(mut core, "morgan.reid@corp.example.test", OTHER_PW)
+        let _ = new_application(mut m, mut core, "Wiki", "https://wiki.example.test/cb")
+        does(mut m, mut core, .Copy { what: "secret", text: m.console.sheet.secret.clone() })
+        later(mut m, mut core)
+        does(mut m, mut core, .Submit)
+        does(mut m, mut core, .Delete)
+        does(mut m, mut core, .Yes)
+        does(mut m, mut core, .ShowBin)
+        does(mut m, mut core, .Restore)
+        does(mut m, mut core, .Yes)
+        expect_quiet(m)
+        assert marks_of(core, "wiki").len() == 1
+        // A site is something else.
+        let sites = "CN=Sites,CN=Configuration,$DOMAIN"
+        core.dit.begin()
+        let id = core.dit.add(dir.Viewer.system(), "CN=Branch,$sites", [dir.put("objectClass", "site")], dir.How {})?
+        core.dit.delete(dir.Viewer.system(), id, dir.How {})?
+        let _ = core.dit.commit()
+        m.console.link.send(.Me, .Modify { dn: core.dit.dn(id), mods: [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, dir.Mod { kind: .Replace, attr: "distinguishedName", values: [dir.text_bytes("CN=Branch,$sites")] }] }, [ldap.Control { oid: SHOW_DELETED, critical: true }])
+        pump(mut m, mut core)
+        let back = core.dit.resolve("CN=Branch,$sites") catch { _ => 0 }
+        assert back == 0
+    }
+}

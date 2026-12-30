@@ -3,6 +3,22 @@
 What is new, what was wrong, and **what you have to do** when you put a newer version in place. There are no releases yet, so
 the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) says how, and to make a backup first.
 
+## After commit `268421f` of 30 December 2026
+
+**The console looks after web applications.**
+
+- [**Web applications**](docs/guide/web-applications.md#add-an-application) at the foot of the tree: add one, see its secret once, replace the
+  secret, correct its addresses, say who may use it, switch it off, remove it and bring it back.
+- An application can be switched off without being deleted, and can have two secrets for a while, so that a secret is replaced while people work:
+  `bloodwood app disable`, `bloodwood app secret NAME --keep-old`.
+- `bloodwood app set` also changes the addresses to go back to, the title and the group. That took deleting it before.
+- A deleted application can be restored, in the console and with `bloodwood trash`.
+- In the console, another object or page opens at its top and not where the last one was scrolled to. The first click after a form has closed goes
+  where it is meant to.
+- `bloodwood app list` says so when it cannot find out about sessions. Sign-outs that wait behind slow ones are passed on sooner.
+
+**On upgrade:** upgrade every server before you switch an application off or keep an old secret. An older server knows neither.
+
 ## After commit `46b87a5` of 30 December 2026
 
 **Web applications hear of sign-outs, whatever happens to the server in between.**

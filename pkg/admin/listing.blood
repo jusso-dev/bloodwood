@@ -39,7 +39,7 @@ pub fn list_attrs() -> Vec<str> {
 
 pub fn row_of(e: Entry) -> Row {
     let kind = e.kind()
-    let name = e.name()
+    let name = if kind == .App { app_title(e) } else { e.name() }
     let detail: str = match kind {
         .User => {
             let title = e.text("title")
@@ -56,7 +56,7 @@ pub fn row_of(e: Entry) -> Row {
         }
         _ => e.text("description")
     }
-    let account = e.text("sAMAccountName")
+    let account = if kind == .App { e.name().split("\n")[0].clone() } else { e.text("sAMAccountName") }
     Row {
         dn: e.dn.clone()
         key_name: folded(name)
@@ -83,7 +83,9 @@ pub fn deleted_row_of(e: Entry) -> Row {
     let row = row_of(e)
     let was_rdn = e.text("msDS-LastKnownRDN")
     let was_in = e.text("lastKnownParent")
-    let shown_name = if was_rdn.is_empty() { row.name.split("\n")[0].clone() } else { was_rdn.clone() }
+    // What the directory kept of an application, if it kept anything.
+    let title = if row.kind == .App { row.name.clone() } else { "" }
+    let shown_name = if !title.is_empty() && !title.contains("\n") { "$title ($was_rdn)" } else if was_rdn.is_empty() { row.name.split("\n")[0].clone() } else { was_rdn.clone() }
     row.key_name = folded(shown_name)
     row.name = shown_name
     row.detail = if was_in.is_empty() { "" } else { path_of(was_in) }
@@ -243,16 +245,17 @@ priv fn rank(k: Kind) -> u64 {
         .Computer => 5
         .Contact => 6
         .Policy => 7
-        .Other => 8
+        .App => 8
+        .Other => 9
     }
 }
 
 priv fn status_rank(s: Status) -> u64 {
     match s {
-        .Locked => 0
-        .Disabled => 1
+        .Locked | .Damaged => 0
+        .Disabled | .NotTold => 1
         .Expired => 2
-        .MustChange => 3
+        .MustChange | .Off | .OldSecret => 3
         .Enabled => 4
         .Plain => 5
     }

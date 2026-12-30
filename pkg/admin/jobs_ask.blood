@@ -46,7 +46,9 @@ pub fn Console.can(c: Console) -> Can {
         }
         if r.kind == .User || r.kind == .Group || r.kind == .Computer || r.kind == .Contact { can.group = true }
         if r.kind == .Domain { can.delete = false }
-        if r.kind == .Domain || r.kind == .Policy { can.move_them = false }
+        if r.kind == .Domain || r.kind == .Policy || r.kind == .App { can.move_them = false }
+        // Its name is the client ID that the application itself is set up with.
+        if r.kind == .App { can.rename = false }
     }
     can
 }
@@ -67,6 +69,7 @@ priv fn kinds(rows: Vec<Row>) -> str {
         .Contact => "contacts"
         .Ou => "organisational units"
         .Policy => "password policies"
+        .App => "web applications"
         _ => "objects"
     }
 }
@@ -176,7 +179,9 @@ pub fn Console.ask_delete(mut c: Console) {
     }
     let lines = named(rows)
     if rows.any({ r => r.kind == .Policy }) { lines.push("Whoever a policy is set on follows the next one that reaches them, or else the domain's.") }
-    lines.push(if c.recycle_bin { "They can be restored from the recycle bin." } else { "The recycle bin is off, so a restored object comes back without its groups or most of its details." })
+    if rows.any({ r => r.kind == .App }) { lines.push("Nobody can sign in to it from then on. If this is only for a while, switch it off instead.") }
+    if !c.recycle_bin && rows.any({ r => r.kind == .App }) { lines.push("The recycle bin is off, so an application cannot be brought back. It would have to be added again, with a new secret.") }
+    else { lines.push(if c.recycle_bin { "They can be restored from the recycle bin." } else { "The recycle bin is off, so a restored object comes back without its groups or most of its details." }) }
     c.question(Confirm { title: "Delete ${several(rows, kinds(rows))}?", lines, verb: if rows.len() == 1 { "Delete" } else { "Delete ${several(rows, kinds(rows))}" }, steps, done_text: "Deleted ${several(rows, "objects")}", after: if folders > 0 { .ReloadTree } else { .Reload }, counting: folders > 0, folders })
     // A folder takes what is inside it, so say how much that is before asking.
     if folders > 0 {
@@ -186,7 +191,7 @@ pub fn Console.ask_delete(mut c: Console) {
 
 pub fn Console.ask_rename(mut c: Console) {
     let t = c.targets()
-    if t.len() != 1 || t[0].kind == .Domain { return }
+    if t.len() != 1 || t[0].kind == .Domain || t[0].kind == .App { return }
     let s = Sheet.new(.Rename, "Rename")
     s.name = typed(rdn_value(t[0].dn))
     s.also_display = t[0].kind == .User
@@ -200,7 +205,7 @@ pub fn Console.ask_rename(mut c: Console) {
 
 pub fn Console.ask_move(mut c: Console) {
     let t = c.targets()
-    if t.is_empty() || c.place == .Bin || t.any({ r => r.kind == .Policy || r.kind == .Domain }) { return }
+    if t.is_empty() || c.place == .Bin || t.any({ r => r.kind == .Policy || r.kind == .Domain || r.kind == .App }) { return }
     let s = Sheet.new(.Move, "Move ${several(t, "objects")}")
     s.targets = move t
     c.show_sheet(move s)
@@ -270,6 +275,10 @@ pub fn Console.edit_attribute(mut c: Console, name: str) {
     if !c.may_edit(name) { return }
     let .Some(values) = text_values(c.open.entry, name) else { return }
     let s = Sheet.new(.EditAttribute, "Edit ${shown(name)}")
+    if c.open.kind == .App && name == BACK {
+        s.app = true
+        s.title = "Where it takes people back"
+    }
     s.attr = name.clone()
     s.held = values.clone()
     s.values = move values
@@ -389,7 +398,7 @@ pub fn Console.choose(mut c: Console, dn: str) {
             set = .Some((c.sheet.attr.clone(), row.dn.clone()))
         } else {
             // Only one person at a time is asked about.
-            if c.sheet.kind == .CheckAccess { c.sheet.chosen.clear() }
+            if c.sheet.kind == .CheckAccess || c.sheet.kind == .AppGroup || c.sheet.kind == .NewApp { c.sheet.chosen.retain({ r => same_dn(r.dn, dn) && c.sheet.kind != .CheckAccess }) }
             let had = c.sheet.chosen.len()
             c.sheet.chosen.retain({ r => !same_dn(r.dn, dn) })
             if c.sheet.chosen.len() == had { c.sheet.chosen.push(move row) }
@@ -448,7 +457,21 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .NewPolicy => if s.name.trim().is_empty() { "Type the policy's name." } else { "" }
         .ApplyPolicy | .LinkPolicy => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .Delegate => if s.chosen.is_empty() { "Choose who gets it." } else if s.jobs.is_empty() { "Tick at least one job." } else { "" }
-        .EditAttribute => if kept(s.values) == s.held { "Nothing is different." } else { "" }
+        .EditAttribute => {
+            if kept(s.values) == s.held { return "Nothing is different." }
+            if s.attr == BACK && s.app {
+                if kept(s.values).is_empty() { return "An application needs at least one address to take people back to." }
+                let seen: Vec<str> = []
+                for v in kept(s.values) {
+                    if !back_problem(v).is_empty() { return back_problem(v) }
+                    if seen.contains(v) { return "“${shown_up_to(v, 60)}” is there twice." }
+                    seen.push(v.clone())
+                }
+            }
+            ""
+        }
+        // These are checked where they are put together.
+        .NewApp | .NewSecret | .AppGroup | .ShowSecret => ""
     }
 }
 
@@ -483,6 +506,8 @@ priv fn kept(values: Vec<str>) -> Vec<str> {
 /// Send what the form holds. The form stays until the server has taken it.
 pub fn Console.submit(mut c: Console) {
     if c.phase != .Ready || c.has_job { return }
+    // Nothing is sent for this one, and what it asked is still to be read.
+    if c.has_sheet && c.sheet.kind == .ShowSecret { return c.secret_done() }
     let fresh = c.new_password()
     let done: str = ""
     let steps: Vec<Step> = []
@@ -562,7 +587,39 @@ pub fn Console.submit(mut c: Console) {
                     for g in c.sheet.chosen { for t in c.sheet.targets { steps.push(add_member(g.dn, g.name, t.dn, t.name)) } }
                     done = "Added ${several(c.sheet.targets, "objects")} to ${several(c.sheet.chosen, "groups")}"
                 }
-                .PickPerson | .CheckAccess => ok = false
+                .PickPerson | .CheckAccess | .ShowSecret => ok = false
+                .NewApp => match c.new_app_steps() {
+                    .Ok(list) => {
+                        steps = list.clone()
+                        done = "Added ${shown(tidy(c.sheet.name))}"
+                        after = .Created
+                        show = child_dn("CN", c.sheet.account.trim(), "$APP_FOLDER,${c.config_dn}")
+                    }
+                    .Err(why) => {
+                        c.sheet.problem = why.clone()
+                        ok = false
+                    }
+                }
+                .NewSecret => match c.new_secret_step() {
+                    .Ok(step) => {
+                        steps.push(step.clone())
+                        done = if c.sheet.keep_old { "Made a new secret. The old one still works" } else { "Made a new secret. The old one does not work any more" }
+                    }
+                    .Err(why) => {
+                        c.sheet.problem = why.clone()
+                        ok = false
+                    }
+                }
+                .AppGroup => match c.app_group_step() {
+                    .Ok(step) => {
+                        steps.push(step.clone())
+                        done = "Only ${shown(c.sheet.chosen[0].name)} may use ${several(c.sheet.targets, "it")} now"
+                    }
+                    .Err(why) => {
+                        c.sheet.problem = why.clone()
+                        ok = false
+                    }
+                }
                 .NewPolicy => match c.new_policy_step() {
                     .Ok(step) => {
                         steps.push(step.clone())
@@ -610,13 +667,13 @@ pub fn Console.submit(mut c: Console) {
                     if !c.sheet.held.is_empty() { mods.push(dir.Mod { kind: .Delete, attr: c.sheet.attr.clone(), values: as_bytes(c.sheet.held) }) }
                     if !next.is_empty() { mods.push(dir.Mod { kind: .Add, attr: c.sheet.attr.clone(), values: as_bytes(next) }) }
                     steps.push(Step { what: "change ${shown(c.sheet.attr)}", op: .Modify { dn: c.open.dn.clone(), mods } })
-                    done = "Changed ${shown(c.sheet.attr)}"
+                    done = if c.sheet.app { "Changed the addresses of ${shown(app_title(c.open.entry))}" } else { "Changed ${shown(c.sheet.attr)}" }
                 }
             }
             if ok { c.sheet.busy = true }
         }
     }
-    if ok { c.start(done, steps, after, show, c.sheet.kind == .Rename) }
+    if ok { c.start(done, steps, after, show, c.sheet.kind == .Rename || c.sheet.kind == .NewApp) }
 }
 
 /// Whether closing the form would lose something typed.
@@ -625,6 +682,10 @@ pub fn holds_typing(s: Sheet) -> bool {
         .NewUser | .NewGroup | .NewOu => !s.name.is_empty() || !s.first.is_empty() || !s.last.is_empty() || !s.description.is_empty()
         .AddMembers | .AddToGroup | .ApplyPolicy | .LinkPolicy => !s.chosen.is_empty()
         .NewPolicy => !s.name.is_empty() || !s.chosen.is_empty()
+        .NewApp => !s.name.is_empty() || !s.address.is_empty() || !s.hears.is_empty() || !s.chosen.is_empty()
+        .AppGroup => !s.chosen.is_empty()
+        // It would be gone for good.
+        .ShowSecret => true
         .Delegate => !s.chosen.is_empty() || !s.jobs.is_empty()
         _ => false
     }

@@ -50,7 +50,7 @@ pub fn Entry.has_class(e: Entry, class: str) -> bool {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Domain, Ou, Container, User, Group, Computer, Contact, Policy, Other }
+pub enum Kind { Domain, Ou, Container, User, Group, Computer, Contact, Policy, App, Other }
 
 pub fn Entry.kind(e: Entry) -> Kind {
     // A computer is a user too, so it is asked about first.
@@ -61,6 +61,7 @@ pub fn Entry.kind(e: Entry) -> Kind {
     if e.has_class("contact") { return .Contact }
     if e.has_class("domainDNS") { return .Domain }
     if e.has_class("msDS-PasswordSettings") { return .Policy }
+    if is_app(e) { return .App }
     if e.has_class("container") || e.has_class("builtinDomain") || e.has_class("lostAndFound") { return .Container }
     .Other
 }
@@ -75,6 +76,7 @@ pub fn Kind.label(k: Kind) -> str {
         .Computer => "Computer"
         .Contact => "Contact"
         .Policy => "Password policy"
+        .App => "Web application"
         .Other => "Object"
     }
 }
@@ -100,10 +102,15 @@ pub const UAC_EXPIRED: i64 = 0x800000
 pub const UAC_TRUSTED_TO_DELEGATE: i64 = 0x1000000
 
 @derive(Copy, Eq, Show)
-pub enum Status { Plain, Enabled, Disabled, Locked, Expired, MustChange }
+pub enum Status {
+    Plain, Enabled, Disabled, Locked, Expired, MustChange
+    /// Of web applications: switched off, unusable, away while there is news for it, or with an old secret that works.
+    Off, Damaged, NotTold, OldSecret
+}
 
 /// Whether an account can sign in. Objects that are not accounts are `.Plain`.
 pub fn Entry.status(e: Entry) -> Status {
+    if is_app(e) { return app_status(e) }
     if !e.has("userAccountControl") { return .Plain }
     let set = e.int("userAccountControl")
     let now = e.int("msDS-User-Account-Control-Computed")
@@ -124,6 +131,10 @@ pub fn Status.label(s: Status) -> str {
         .Locked => "Locked out"
         .Expired => "Password expired"
         .MustChange => "Must change password"
+        .Off => "Switched off"
+        .Damaged => "Damaged"
+        .NotTold => "Cannot be told"
+        .OldSecret => "Old secret works"
     }
 }
 

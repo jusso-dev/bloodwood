@@ -7,6 +7,8 @@ pub struct Step {
     pub what: str
     pub op: ldap.Op
     pub controls: Vec<ldap.Control> = []
+    /// An answer that is as good as success, such as that something to be made is there already.
+    pub fine: u32 = 0
     /// An earlier step that has to have worked, or this one is left out.
     pub needs: Option<u64> = .None
 }

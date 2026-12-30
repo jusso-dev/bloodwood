@@ -540,10 +540,10 @@ test "notices for an application that is away wait, but not for ever, and hold u
         let .Some(y) = c.next_errands(["wiki"], 3) else { assert false; return }
         assert y.app == "tool" && y.url == "https://tool.example.test/out" && y.tokens.len() == 1
         c.errands_done("tool", y.sessions, [.Yes])
-        assert c.app_status() == "wiki\t0\t5\t\n"
+        assert c.app_status() == "=\t$SITE\ton\tdc1.corp.example.test\nwiki\t0\t5\t\n"
         // The first was told, the second refused for good, and about the third nothing came back.
         c.errands_done("wiki", e.sessions, [.Yes, .No { why: "it answers with 400" }])
-        assert c.site.notices.len() == 3 && c.logged("did not take the news") && c.logged("nothing came back") && c.app_status().starts_with("wiki\t0\t3\tnothing")
+        assert c.site.notices.len() == 3 && c.logged("did not take the news") && c.logged("nothing came back") && c.app_status().contains("\nwiki\t0\t3\tnothing")
         // The two that nobody has tried go next. The third has to wait a little.
         let .Some(x) = c.next_errands([], 3) else { assert false; return }
         assert x.tokens.len() == 2 && !x.sessions.contains(e.sessions[2])
@@ -558,6 +558,15 @@ test "notices for an application that is away wait, but not for ever, and hold u
             c.errands_done("wiki", z.sessions, z.sessions.map({ _ => Heard.Later { why: "it is away" } }))
         }
         assert c.events.len() == lines
+        // For some there was no time. They go next, before the ones that took it, and the reason stays while any of those wait.
+        c.dit.now += 900
+        let .Some(t1) = c.next_errands([], 3) else { assert false; return }
+        c.errands_done("wiki", t1.sessions, [.Later { why: "it is slow" }, .Unsent, .Unsent])
+        let .Some(t2) = c.next_errands([], 3) else { assert false; return }
+        assert t2.tokens.len() == 2 && !t2.sessions.contains(t1.sessions[0])
+        c.errands_done("wiki", [t2.sessions[0].clone()], [.Yes])
+        assert c.app_status().contains("wiki\t0\t2\tit is slow")
+        c.errands_done("wiki", [t2.sessions[1].clone()], [.Unsent])
         // Somebody sets the clock back. That is no reason to wait for longer.
         let z = c.dit.now
         c.dit.now -= 86400
@@ -574,7 +583,7 @@ test "notices for an application that is away wait, but not for ever, and hold u
         // Not while nobody knows whether the clock is right.
         c.clock_steady = false
         c.review_links()
-        assert c.site.notices.len() == 2
+        assert c.site.notices.len() == 1
         c.clock_steady = true
         c.review_links()
         assert c.next_errands([], 3).is_none() && c.site.notices.is_empty() && c.logged("NOT told of sign-outs for seven days")
@@ -650,7 +659,7 @@ priv fn waits_for_room(disk: view std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8
     let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
     let id = if c.app("wiki") is .Some(a) { a.id.clone() } else { "" }
     for i in 0u64..MOST_NOTICES { c.site.notices.push(Notice { app: "wiki", app_id: id.clone(), person: "x", session: "other$i", at: c.dit.now }) }
-    assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.links.len() == 1 && c.app_status().starts_with("wiki\t0\t5001\t") && c.logged("before some of the 5000")
+    assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.links.len() == 1 && c.app_status().contains("\nwiki\t0\t5001\t") && c.logged("before some of the 5000")
     // The same browser does not get the session that has ended.
     assert b.send(mut c, "/account/password", ANN).0 == "200" && in_json(claims_of(to_wiki(mut b, mut c)), "sid") != session
     assert restart(mut c, disk) == (2, 0, 0)
@@ -725,5 +734,45 @@ test "an application that was removed by mistake finds its sessions again" {
         assert o.send(mut c, "/account/leave", "{}").0 == "200"
         let m = news(mut c)
         assert m.len() == 1 && in_json(m[0], "sid") == two
+    }
+}
+
+test "an application that is switched off signs nobody in, and its sessions end" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        let marks: Vec<Vec<u8>> = [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=$HEARS")]
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
+        let code = from_url(go_on(mut b, mut c, query("wiki", "")).1, "code")
+        let token = in_json(token_request(mut c, trade_form(from_url(go_on(mut b, mut c, query("wiki", "")).1, "code"), ""), "wiki:s3cret%3A%25").1, "access_token")
+        assert person(mut c, token).0 == "200"
+        let off = marks.clone()
+        off.push(b"off")
+        change(mut c, "CN=wiki,$APPS", "keywords", off)?
+        let r = go_on(mut b, mut c, query("wiki", ""))
+        assert r.0 == "400" && r.1.contains("switched off")
+        assert token_request(mut c, trade_form(code, ""), "wiki:s3cret%3A%25").1.contains("unauthorized_client") && person(mut c, token).0 == "401"
+        c.review_links()
+        let n = news(mut c)
+        assert n.len() == 1 && in_json(n[0], "sid") == session
+        change(mut c, "CN=wiki,$APPS", "keywords", marks)?
+        assert !to_wiki(mut b, mut c).is_empty()
+    }
+}
+
+test "the old secret works until it is stopped" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("new")}"), dir.text_bytes("old-secret=${visit_key("s3cret:%")}")])?
+        for x in [("wiki:new", "200"), ("wiki:s3cret%3A%25", "200"), ("wiki:other", "401"), ("wiki:", "401")] { assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), x.0).0 == x.1 }
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("new")}")])?
+        assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:s3cret%3A%25").0 == "401" && token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:new").0 == "200"
+        // Several old ones go on as long as they are there.
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("newest")}"), dir.text_bytes("old-secret=${visit_key("new")}"), dir.text_bytes("old-secret=${visit_key("s3cret:%")}")])?
+        for x in ["newest", "new", "s3cret%3A%25"] { assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:$x").0 == "200" }
+        // Without a present one the old one is nothing.
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("old-secret=${visit_key("s3cret:%")}")])?
+        assert go_on(mut Browser {}, mut c, query("wiki", "")).0 == "400"
     }
 }

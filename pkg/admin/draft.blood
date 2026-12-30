@@ -22,7 +22,7 @@ pub enum Editor {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Page { General, Passwords, Policies, Account, Organisation, MemberOf, Members, Access, Attributes }
+pub enum Page { General, Passwords, Policies, Account, Organisation, MemberOf, Members, Application, Access, Attributes }
 
 pub fn Page.label(p: Page) -> str {
     match p {
@@ -33,6 +33,7 @@ pub fn Page.label(p: Page) -> str {
         .Organisation => "Organisation"
         .MemberOf => "Member of"
         .Members => "Members"
+        .Application => "Application"
         .Access => "Access"
         .Attributes => "Attributes"
     }
@@ -95,6 +96,7 @@ pub fn Draft.problem(d: Draft) -> Option<str> {
             return .Some("${f.label} takes a date like 2027-03-31, or nothing for never.")
         }
     }
+    if d.app_problem() is .Some(why) { return .Some(why) }
     d.rules_problem()
 }
 
@@ -121,7 +123,10 @@ pub fn Draft.mods(d: Draft) -> Vec<dir.Mod> {
                 // Somebody else may have changed the rule that this one was checked against.
                 for k in kept_with(d, f.attr) { if !mods.any({ m => m.attr == k.0 }) { swap(mut mods, k.0, k.1, k.1) } }
             }
-            _ => swap(mut mods, f.attr, f.was, typed(f.now))
+            _ => if mark_field(f.attr) is .Some(m) {
+                let now = typed(f.now).trim().clone()
+                swap(mut mods, m.0, if f.was.is_empty() { "" } else { "${m.1}${f.was}" }, if now.is_empty() { "" } else { "${m.1}$now" })
+            } else { swap(mut mods, f.attr, f.was, typed(f.now)) }
         }
     }
     if d.changed_flags() { swap(mut mods, "userAccountControl", "${d.uac_was}", "${d.uac_now}") }
@@ -230,6 +235,11 @@ priv fn layout(kind: Kind) -> Vec<(Page, str, str, Editor)> {
             out
         }
         .Policy => rule_fields(false)
+        .App => [
+            spec(.Application, "displayName", "Name that people see"),
+            spec(.Application, HEARS_AT, "Hears of sign-outs at (back-channel logout)"),
+            spec(.Application, GOES_TO, "After signing out people may go to (post-logout redirect URI)"),
+        ]
         _ => [spec(.General, "description", "Description")]
     }
 }
@@ -263,6 +273,7 @@ pub fn pages_for(kind: Kind) -> Vec<Page> {
         .Domain => [.General, .Passwords, .Policies, .Access, .Attributes]
         .Ou => [.General, .Policies, .Access, .Attributes]
         .Policy => [.Passwords, .Access, .Attributes]
+        .App => [.Application, .Access, .Attributes]
         _ => [.General, .Access, .Attributes]
     }
 }
@@ -275,13 +286,18 @@ pub fn form_for(e: Entry) -> Draft {
     for a in e.texts("allowedAttributesEffective") { let _ = allowed.insert(std.text.lower(a)) }
     let fields: Vec<Field> = []
     for s in layout(kind) {
+        let real = s.1.clone()
         let was = e.text(s.1)
+        if mark_field(s.1) is .Some(m) {
+            real = m.0.clone()
+            was = mark(e, m.1)
+        }
         match s.3 {
             .Date => was = filetime_to_date(e.int(s.1))
             .Count | .Days | .Minutes | .Switch => was = rule_text(e, s.1, s.3)
             _ => {}
         }
-        fields.push(Field { page: s.0, attr: s.1.clone(), label: s.2.clone(), editor: s.3, was: was.clone(), raw: e.text(s.1), now: was, writable: allowed.contains(std.text.lower(s.1)) })
+        fields.push(Field { page: s.0, attr: s.1.clone(), label: s.2.clone(), editor: s.3, was: was.clone(), raw: e.text(s.1), now: was, writable: allowed.contains(std.text.lower(real)) })
     }
     let uac = e.int("userAccountControl")
     let must = e.has("pwdLastSet") && e.int("pwdLastSet") == 0

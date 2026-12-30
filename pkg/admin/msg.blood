@@ -3,10 +3,10 @@ namespace admin
 
 /// The text boxes, other than the password boxes and the fields of an object.
 @derive(Copy, Eq, Show)
-pub enum Box1 { Host, Port, Address, CaPath, User, Query, Quick, Name, First, Last, Account, Upn, Description, Picker, Attribute, Order, TicketFile, KdcPort }
+pub enum Box1 { Host, Port, Address, CaPath, User, Query, Quick, Name, First, Last, Account, Upn, Description, Picker, Attribute, Order, TicketFile, KdcPort, Back, Hears }
 
 @derive(Copy, Eq, Show)
-pub enum Tick1 { Enabled, MustChange, Unlock, AlsoDisplay, Security, ByTicket }
+pub enum Tick1 { Enabled, MustChange, Unlock, AlsoDisplay, Security, ByTicket, HasSecret, KeepOld }
 
 @derive(Eq)
 pub enum Msg {
@@ -34,6 +34,7 @@ pub enum Msg {
     ShowBin
     ShowPolicies
     OpenPolicy(str)
+    ShowApps
     Search
     ClearSearch
     SortBy(Column)
@@ -71,6 +72,15 @@ pub enum Msg {
     NewPolicy
     ApplyPolicy
     LeavePolicy(str)
+    // Web applications.
+    NewApp
+    SwitchApp
+    NewSecret
+    StopOldSecret
+    AppGroup
+    AppEverybody
+    /// Put this on the clipboard.
+    Copy { what: str, text: str }
     // Group Policy links. `at` counts them as they are stored, and `link` is the one that was on
     // screen there: such a message can wait for an answer while the list is read again.
     LinkPolicy

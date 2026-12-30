@@ -1,0 +1,126 @@
+/// A web application: whether it is on, what it has to know, where it takes people, who may use it, and its secret.
+namespace console
+
+priv fn back_typed(move s: str) -> admin.Msg { .Type { which: .Back, text: s.clone() } }
+priv fn hears_typed(move s: str) -> admin.Msg { .Type { which: .Hears, text: s.clone() } }
+
+/// A value that has to go somewhere else exactly as it is.
+priv fn copy_line(mut v: ui.View<admin.Msg>, key: str, label: str, what: str, value: str, l: Look) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        say(mut v, "label", label, l.muted, 11.5)
+        v.row("line", row_box()) { mut v =>
+            let t = fit(mut v, admin.shown(value), INNER - 90.0, 12.0, ui.FACE_MONO)
+            let st = words(mut v, l.text, 12.0, ui.FACE_MONO)
+            v.text("value", t, st)
+            gap(mut v, "far")
+            button(mut v, "copy", "Copy", .Soft, l, .Copy { what: what.clone(), text: value.clone() })
+        }
+    }
+}
+
+priv fn box_of(mut v: ui.View<admin.Msg>, l: Look) -> ui.StyleId { v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 8.0 }) }
+
+/// What to type into the application's own settings.
+priv fn needs_card(mut v: ui.View<admin.Msg>, c: admin.Console, name: str, l: Look) {
+    let card = box_of(mut v, l)
+    v.col("needs", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 10.0), style: card }) { mut v =>
+        strong(mut v, "h", "What the application has to know", l.text, 13.0)
+        if c.provider.known && !c.provider.issuer.is_empty() { copy_line(mut v, "issuer", "Issuer, provider or discovery address", "issuer", c.provider.issuer, l) }
+        copy_line(mut v, "id", "Client ID", "client ID", name, l)
+        prose(mut v, "how", "It also has to use the authorization code flow with PKCE (S256), and accept ES256 as the signature.", l.muted, INNER - 26.0)
+    }
+}
+
+pub fn application_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let e = c.open.entry
+    let name = e.name()
+    let status = admin.app_status(e)
+    let editable = c.may_change_app()
+    let list = e.texts(admin.BACK)
+    if status == .Damaged { prose(mut v, "damaged", if editable { "Its entry is damaged: it says neither what its secret is nor that it has none. So nobody can sign in to it. A new secret puts that right." } else { "Its entry is damaged, so nobody can sign in to it." }, l.bad, INNER) }
+    else if c.provider.known && !c.provider.on { prose(mut v, "provider-off", "Nobody can sign in to web applications at ${admin.shown(c.provider.host)} yet. Set passkeys = true and openid = true in its bloodwood.conf, and start it again.", l.warn, INNER) }
+    else if status == .Off { prose(mut v, "off", "Switched off. Nobody can sign in to it.", l.warn, INNER) }
+    else if !list.is_empty() { say(mut v, "on", "Switched on. ${if admin.has_mark(e, "group=") { "The people below" } else { "Everybody" }} can sign in to it.", l.text, 13.0) }
+    let news = c.news_of(name) ?? admin.AppNews { name: "", sessions: "0", waiting: "0", why: "" }
+    if c.provider.known {
+        say(mut v, "sessions", if news.sessions == "0" { "No session there is open from ${admin.shown(c.provider.host)}." } else { "${news.sessions} ${if news.sessions == "1" { "session" } else { "sessions" }} there ${if news.sessions == "1" { "is" } else { "are" }} open from ${admin.shown(c.provider.host)}, as far as it knows." }, l.muted, 12.0)
+        if news.waiting != "0" { prose(mut v, "waiting", "It has not heard of ${news.waiting} ${if news.waiting == "1" { "sign-out" } else { "sign-outs" }} yet, so those people may still be signed in there${if news.why.is_empty() { "" } else { ": ${admin.shown(news.why)}" }}. The server goes on trying for seven days.", if news.why.is_empty() { l.muted } else { l.bad }, INNER) }
+    }
+    needs_card(mut v, c, name, l)
+    // The secret.
+    v.col("secret", ui.Box { gap: 6.0 }) { mut v =>
+        strong(mut v, "h", "Secret", l.text, 13.0)
+        if admin.has_mark(e, "public") && status != .Damaged { prose(mut v, "none", "It has none, because it runs on people's own computers and could not keep one.", l.muted, INNER) }
+        else {
+            prose(mut v, "what", "Only the application has it. The directory keeps a hash, so nobody can look it up. If it is lost, or somebody else has seen it, make a new one.", l.muted, INNER)
+            if editable { button(mut v, "new", "New secret…", .Soft, l, .NewSecret) }
+        }
+        let old = e.texts(admin.MARKS).filter({ m => m.starts_with("old-secret=") }).len()
+        if old > 0 {
+            prose(mut v, "old", if old == 1 { "The old secret still works. Stop it once the application has the new one." } else { "$old old secrets still work. Stop them once the application has the newest one." }, l.warn, INNER)
+            if editable { button(mut v, "stop", if old == 1 { "Stop the old secret…" } else { "Stop the old secrets…" }, .Soft, l, .StopOldSecret) }
+        }
+    }
+    // Who may use it.
+    v.col("users", ui.Box { gap: 6.0 }) { mut v =>
+        strong(mut v, "h", "Who may use it", l.text, 13.0)
+        v.row("line", row_box()) { mut v =>
+            let t = fit(mut v, admin.shown(c.app_users(e)), INNER - 250.0, 13.0)
+            say(mut v, "who", t, l.text, 13.0)
+            gap(mut v, "far")
+            if editable {
+                button(mut v, "group", "Only a group…", .Soft, l, .AppGroup)
+                if admin.has_mark(e, "group=") { button(mut v, "all", "Let everybody…", .Quiet, l, .AppEverybody) }
+            }
+        }
+    }
+    rule(mut v, "r", l)
+    // Its addresses.
+    v.col("back", ui.Box { gap: 5.0 }) { mut v =>
+        v.row("head", row_box()) { mut v =>
+            say(mut v, "label", "Takes people back at (redirect URI or callback URL)", l.muted, 11.5)
+            gap(mut v, "far")
+            if c.may_edit(admin.BACK) { button(mut v, "edit", "Change…", .Soft, l, .EditAttribute(admin.BACK.clone())) }
+        }
+        if list.is_empty() { say(mut v, "none", "Nowhere, so nobody can sign in to it.", l.bad, 12.0) }
+        for i in 0u64..list.len() { v.row_ix(i, ui.Box {}) { mut v =>
+            let t = fit(mut v, admin.shown(list[i]), INNER, 12.5)
+            say(mut v, "t", t, l.text, 12.5)
+        } }
+        prose(mut v, "tip", "The application has to use one of these letter for letter.", l.muted, INNER)
+    }
+    let fields = c.open.draft.fields.view_of()
+    for i in 0u64..fields.len {
+        field_row(mut v, i, fields[i], l)
+        if fields[i].attr == admin.HEARS_AT { prose(mut v, "hears", "Then it hears when somebody signs out here, or may not go on. For Apache's mod_auth_openidc it is the address above with ?logout=backchannel after it.", l.muted, INNER) }
+    }
+}
+
+pub fn new_app_form(mut v: ui.View<admin.Msg>, s: admin.Sheet, l: Look) {
+    prose(mut v, "about", "People sign in to it with their account here. It learns their name and groups, and never sees the password.", l.muted, INNER)
+    entry_box(mut v, "name", "Name that people see", s.name, "Team Wiki", l, name_typed)
+    entry_box(mut v, "account", "Client ID. It cannot be changed later", s.account, "team-wiki", l, account_typed)
+    entry_box(mut v, "back", "Takes people back at (redirect URI or callback URL)", s.address, "https://wiki.example.test/oauth2/callback", l, back_typed)
+    entry_box(mut v, "hears", "Hears of sign-outs at (back-channel logout), if it can", s.hears, "Not set", l, hears_typed)
+    tick(mut v, "secret", "It runs on a server and can keep a secret", s.has_secret, l, .Toggle(.HasSecret))
+    if !s.has_secret { prose(mut v, "public", "Take this only for a program that runs on people's own computers.", l.warn, INNER) }
+    strong(mut v, "who", "Who may use it", l.text, 13.0)
+    say(mut v, "tip", if s.chosen.is_empty() { "Everybody with an account that may sign in, unless you choose a group." } else { "Only this group, and the groups in it." }, l.muted, 11.5)
+    picker(mut v, s, "Search groups", l)
+}
+
+pub fn new_secret_form(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet, l: Look) {
+    prose(mut v, "about", "You see the new secret once, on the next page. Have the settings of the application open.", l.muted, INNER)
+    if c.provider.old { prose(mut v, "older", "The old one stops at once, because this server is older than the console and knows only one secret. Until the application has the new one, nobody can sign in to it.", l.warn, INNER); return }
+    if admin.app_status(c.open.entry) == .Damaged { return }
+    tick(mut v, "keep", "The old one goes on working until I stop it", s.keep_old, l, .Toggle(.KeepOld))
+    prose(mut v, "which", if s.keep_old { "People can sign in all the time. Put the new secret into the application, try it, and then stop the old one. If somebody else has the old one, do that soon." } else { "The old one stops at once. Until the application has the new one, nobody can sign in to it. Whoever is signed in there stays signed in." }, if s.keep_old { l.muted } else { l.warn }, INNER)
+}
+
+pub fn given_secret(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet, l: Look) {
+    prose(mut v, "once", "Copy it now, into the settings of ${admin.shown(s.name)}. Nobody can show it again, because the directory only keeps a hash of it.", l.warn, INNER)
+    let card = box_of(mut v, l)
+    v.col("card", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 12.0), style: card }) { mut v => copy_line(mut v, "secret", "Client secret", "secret", s.secret, l) }
+    needs_card(mut v, c, s.account, l)
+    if s.keep_old { prose(mut v, "old", "The old secret still works. Stop it on the application's page once the new one is in use.", l.muted, INNER) }
+}

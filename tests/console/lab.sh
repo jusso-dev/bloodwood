@@ -27,6 +27,7 @@ admin_password='Red-Gum-Sap-2027'
 user_password='Gum-Nut-Harbour-2027'
 echo "$admin_password" | $bin init --domain corp.example.test --netbios CORP --host dc1 --port-offset "$offset" > /dev/null
 touch "$home/.console-lab"
+sed -i.bak 's/^passkeys = .*/passkeys = true/; s/^openid = .*/openid = true/' "$home/bloodwood.conf"
 trap stop EXIT
 $bin serve --home "$home" > "$home/server.log" 2>&1 &
 echo $! > "$home.pid"

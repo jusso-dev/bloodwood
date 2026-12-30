@@ -49,8 +49,10 @@ Administer a running server:
             People add passkeys themselves, at the account site (passkeys = true).
   app       list | add NAME URL... [--title TEXT] [--group GROUP] [--public]
             [--sign-out URL] [--after-sign-out URL]
-            set NAME [--sign-out URL|none] [--after-sign-out URL|none]
-            secret NAME | delete NAME
+            set NAME [URL...] [--title TEXT] [--group GROUP|everybody]
+            [--sign-out URL|none] [--after-sign-out URL|none]
+            secret NAME [--keep-old | --stop-old]
+            enable NAME | disable NAME | delete NAME
             Web applications that sign people in here (openid = true). URL is an address that the
             application takes people back at. --public is for programs that cannot keep a secret.
             The server tells the application at --sign-out when a session has to end, and people may

@@ -52,6 +52,9 @@ pub struct Runtime {
     priv dark: bool = false
     /// Drawn into memory only: no window, and nothing from the window system to wait for.
     priv off_screen: bool = false
+    /// Draw once more after the next frame. The toolkit finds what a click is on by the frame before the one on
+    /// screen, so without this the first click after a form has closed could go to that form.
+    priv twice: bool = false
 }
 
 /// `off_screen` draws the same frames into memory without opening a window, for the pictures and
@@ -102,7 +105,9 @@ pub fn first_box(c: admin.Console) -> Option<ui.Id> {
         .EditAttribute | .Delegate => .None
         .CheckAccess => .Some(form.child("find").child("in"))
         .ApplyPolicy | .LinkPolicy => .Some(form.child("find").child("in"))
-        .NewPolicy => .Some(form.child("name").child("box").child("in"))
+        .NewPolicy | .NewApp => .Some(form.child("name").child("box").child("in"))
+        .AppGroup => .Some(form.child("find").child("in"))
+        .NewSecret | .ShowSecret => .None
     }
 }
 
@@ -110,6 +115,7 @@ pub fn first_box(c: admin.Console) -> Option<ui.Id> {
 pub fn Runtime.press(mut r: Runtime, mut c: admin.Console, input: ui.Input) {
     let _ = r.w.input_with(mut c, input, draw, { mut c, move msg, move cmds => handle(mut c, move msg, move cmds) })
     r.w.invalidate()
+    r.twice = true
 }
 
 pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
@@ -122,6 +128,7 @@ pub fn Runtime.events_in(mut r: Runtime, mut c: admin.Console, wait_ms: u64) -> 
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut r.events, 0u64, 64u64)
         r.sh.poll_window(wait_ms, mut into, mut r.w, text_engine())
     }
+    if n > 0 { r.twice = true }
     for i in 0..n {
         let ev = r.events.get(i)
         if ev.kind == ui.engine.EV_QUIT {
@@ -152,6 +159,14 @@ pub fn Runtime.turn(mut r: Runtime, mut c: admin.Console)
         r.wire.close()
         r.w.invalidate()
     }
+    // Random bytes for the next secret. The console's own code cannot make any.
+    if c.chance.is_empty() { c.chance = std.sys.Random.bytes(32) ?? [] }
+    if std.mem.take(mut c.wants.copy) is .Some(x) {
+        // An off-screen surface must not touch what the person at this computer has on the clipboard.
+        let done = r.off_screen || r.sh.clipboard_write(x.1)
+        c.notice = .Some(admin.Notice { text: if done { "Copied the ${x.0}" } else { "The clipboard did not take it. It has to be typed from the screen." }, bad: !done })
+        r.w.invalidate()
+    }
     if c.wants.paste is .Some(which) {
         c.wants.paste = .None
         if r.sh.clipboard_read() is .Some(text) {
@@ -178,7 +193,11 @@ pub fn Runtime.turn(mut r: Runtime, mut c: admin.Console)
         }
         r.w.invalidate()
     }
-    if r.wire.pump(mut c) { r.w.invalidate() }
+    // An answer can close a form as well.
+    if r.wire.pump(mut c) {
+        r.w.invalidate()
+        r.twice = true
+    }
     let before = c.link.waiting()
     let phase = c.phase
     c.tick(now_ms())
@@ -193,6 +212,11 @@ pub fn Runtime.turn(mut r: Runtime, mut c: admin.Console)
         r.w.invalidate()
     }
     r.render(c)
+    if r.twice {
+        r.twice = false
+        r.w.invalidate()
+        r.render(c)
+    }
 }
 
 pub fn Runtime.render(mut r: Runtime, c: admin.Console) needs { ui.WindowHost } {

@@ -35,6 +35,10 @@ priv struct App {
     redirects: Vec<str>
     /// SHA-256 of its secret in hexadecimal. Empty when it cannot keep one, like a program on a computer.
     secret: str
+    /// Those from before, which go on working until an administrator stops them.
+    old_secrets: Vec<str> = []
+    /// An administrator has switched it off.
+    off: bool = false
     /// Only members of one of these groups may use it. None means everybody.
     groups: Vec<sec.Sid>
     /// Where it wants to hear of sign-outs, and where people may go after one.
@@ -103,6 +107,8 @@ fn Core.app(c: Core, name: str) -> Option<App> {
     for k in c.texts(o, "keywords") {
         if k == "public" { open = true }
         if k.starts_with("secret=") && k.len() == 71 { a.secret = k[7..].clone() }
+        if k == "off" { a.off = true }
+        if k.starts_with("old-secret=") && k.len() == 75 { a.old_secrets.push(k[11..].clone()) }
         if k.starts_with("sign-out=") && openid.is_good_sign_out(k[9..].clone()) { a.sign_out = k[9..].clone() }
         if k.starts_with("after=") && openid.is_good_redirect(k[6..].clone()) { a.after.push(k[6..].clone()) }
         if k.starts_with("group=") {
@@ -127,6 +133,7 @@ priv fn Core.app_request(c: Core, query: str) -> Result<(App, Vec<(str, str)>), 
     if query.len() > 8000 { return .Err("The request is too long.") }
     let f = openid.read_form(query) catch { openid.Bad { why } => return .Err("The request cannot be read: $why.") }
     let .Some(a) = c.app(openid.field(f, "client_id")) else { return .Err("There is no application with this client ID.") }
+    if a.off { return .Err("${a.title} is switched off at the moment. Ask an administrator.") }
     let back = openid.field(f, "redirect_uri")
     if !a.redirects.any({ r => openid.may_go_back(r, back) }) { return .Err("${a.title} is not registered for the address that it wants you to go back to.") }
     .Ok((a, f))
@@ -358,10 +365,11 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
     let .Some(a) = c.app(name) else { return .Err(stranger) }
     if a.secret.is_empty() {
         if !secret.is_empty() { return .Err(stranger) }
-    } else if !std.crypto.ct_eq(std.bytes.of_str(visit_key(secret)), std.bytes.of_str(a.secret)) {
+    } else if !std.crypto.ct_eq(std.bytes.of_str(visit_key(secret)), std.bytes.of_str(a.secret)) && !a.old_secrets.any({ o => std.crypto.ct_eq(std.bytes.of_str(visit_key(secret)), std.bytes.of_str(o)) }) {
         c.log("the application '${a.name}' sent a wrong secret")
         return .Err(stranger)
     }
+    if a.off { return .Err(refusal("unauthorized_client", "This application is switched off")) }
     if openid.field(f, "grant_type") != "authorization_code" { return .Err(refusal("unsupported_grant_type", "Only authorization_code is offered")) }
     // The code. Whatever is wrong with it gets the same answer.
     let bad = refusal("invalid_grant", "The code is wrong, was used, or is too old")
@@ -444,7 +452,7 @@ priv fn Core.person_for(mut c: Core, q: http.Request) -> Vec<u8> {
     let wrong = "Bearer error=\"invalid_token\""
     let .Some(g) = c.site.tokens.get_cloned(visit_key(h[7..].clone().trim())) else { return no_bearer(wrong) }
     // The application may be gone, and so may the person's right to use it.
-    let allowed = if c.app(g.app) is .Some(a) { a.id == g.app_id && c.may_use(a, g.account) } else { false }
+    let allowed = if c.app(g.app) is .Some(a) { !a.off && a.id == g.app_id && c.may_use(a, g.account) } else { false }
     let .Some(o) = c.dit.get(g.account) else { return no_bearer(wrong) }
     if !allowed || !c.still_good(g) { return no_bearer(wrong) }
     let m = openid.Members.new()

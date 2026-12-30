@@ -13,7 +13,7 @@ pub enum Phase {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Where { Folder, Search, Bin, Policies }
+pub enum Where { Folder, Search, Bin, Policies, Apps }
 
 pub struct Server {
     /// The server's name, which its certificate must carry.
@@ -71,7 +71,7 @@ pub struct Membership {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy, LinkPolicy }
+pub enum SheetKind { NewUser, NewGroup, NewOu, Reset, Rename, Move, AddMembers, AddToGroup, PickPerson, EditAttribute, Delegate, CheckAccess, NewPolicy, ApplyPolicy, LinkPolicy, NewApp, NewSecret, ShowSecret, AppGroup }
 
 /// A form at the side of the window. One of these is open at a time.
 pub struct Sheet {
@@ -105,6 +105,18 @@ pub struct Sheet {
     pub parent: str = ""
     /// The order of a new password policy.
     pub order: str = ""
+    /// A web application: where it takes people back, where it hears of sign-outs, whether it can keep a secret, and
+    /// a secret that was just made for it.
+    pub address: str = ""
+    pub hears: str = ""
+    pub has_secret: bool = true
+    pub keep_old: bool = false
+    pub secret: str = ""
+    /// When it came on the screen, and whether it has been copied.
+    pub shown_at: u64 = 0
+    pub copied: bool = false
+    /// The attribute being edited is an application's addresses.
+    pub app: bool = false
     pub query: str = ""
     pub results: Vec<Row> = []
     pub searching: bool = false
@@ -165,6 +177,8 @@ pub struct Wants {
     pub hang_up: bool = false
     pub paste: Option<Secret> = .None
     pub close: bool = false
+    /// What it is, and the text for the clipboard.
+    pub copy: Option<(str, str)> = .None
 }
 
 /// The height of one row of the lists, in points.
@@ -214,6 +228,18 @@ pub struct Console {
     pub found: Listing
     pub bin: Listing
     pub pols: Listing
+    pub apps: Listing
+    /// The server as applications see it, what it knows of their sessions, and the names of groups by identifier.
+    pub provider: Provider = .{}
+    pub app_news: Vec<AppNews> = []
+    pub app_groups: Map<str, str>
+    /// Whether the folder for applications is there.
+    priv app_folder: bool = false
+    /// This account may add applications, as far as that is known.
+    pub may_add_app: bool = true
+    priv apps_next: Vec<Entry> = []
+    /// Random bytes from the program, for the next secret. This package cannot make any.
+    pub chance: Vec<u8> = []
     pub has_open: bool = false
     pub open: Inspector = .{}
     pub access: Access
@@ -252,6 +278,9 @@ pub struct Console {
     priv bin_gen: u64 = 0
     priv access_gen: u64 = 0
     priv policies_gen: u64 = 0
+    priv apps_gen: u64 = 0
+    priv provider_gen: u64 = 0
+    priv bin_waiting: u64 = 0
     priv policies_waiting: u64 = 0
     priv policies_seen_next: bool = false
     priv rules_gen: u64 = 0
@@ -272,7 +301,7 @@ pub struct Console {
 pub fn Console.new() -> Console {
     let pols = Listing.new()
     pols.sort = .Account
-    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing { sort: .Status, ascending: false, ..Listing.new() }, pols, access: Access.new() }
+    Console { link: Link.new(), opened: Set.new(), list: Listing.new(), found: Listing.new(), bin: Listing { sort: .Status, ascending: false, ..Listing.new() }, pols, apps: Listing.new(), app_groups: Map.new(), access: Access.new() }
 }
 
 pub fn Console.found_capped(c: Console) -> bool { c.found_capped }
@@ -296,6 +325,7 @@ pub fn Console.shown(c: Console) -> view Listing from { c } {
         .Search => c.found
         .Bin => c.bin
         .Policies => c.pols
+        .Apps => c.apps
     }
 }
 

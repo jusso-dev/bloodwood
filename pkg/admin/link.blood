@@ -46,6 +46,10 @@ pub enum Purpose {
     Access { gen: u64, at: u64 }
     AccessNames { gen: u64 }
     Token { gen: u64 }
+    /// Web applications, the groups that may use them, and what the server says about them.
+    Apps { gen: u64 }
+    AppGroups { gen: u64 }
+    Provider { gen: u64 }
     Step { job: u64 }
 }
 
@@ -57,7 +61,7 @@ pub struct Done {
     pub entries: Vec<Entry> = []
     /// False while further pages are on the way.
     pub complete: bool = true
-    /// What the server adds to its answer to a sign-in.
+    /// What the server adds to its answer to a sign-in or a question of its own kind.
     pub token: Vec<u8> = []
 }
 

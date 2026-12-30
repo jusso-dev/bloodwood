@@ -149,7 +149,7 @@ bloodwood trash restore GUID-OF-THE-FOLDER --with-contents
 
 **In the console:** open **Recycle bin** at the foot of the tree. The newest deletions are at the top, with the time and
 the place that each was in. Tick the folder and press **Restore**. What was deleted together with it comes back too,
-unless you tick single things in it yourself. If you tick only a person, the folders that are missing on the way
+unless you tick single things in it yourself. [Web applications](web-applications.md#it-was-removed-by-mistake) are in this bin too. If you tick only a person, the folders that are missing on the way
 to them come back as well, and nothing else. The question says all this before anything happens. What could not be
 restored stays in the bin, and the message says why.
 

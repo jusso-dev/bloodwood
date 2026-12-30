@@ -113,6 +113,14 @@ pub fn paint_kind(mut c: ui.canvas.Ctx, kind: admin.Kind, ink: ui.Color) {
             c.line(pt(13.0, 9.0), pt(13.0, 12.0), stroke(ink, 1.5))
             c.line(pt(16.0, 9.0), pt(16.0, 12.5), stroke(ink, 1.5))
         }
+        .App => {
+            // A window with its bar.
+            c.line(pt(2.5, 3.5), pt(15.5, 3.5), stroke(ink, 1.5))
+            c.line(pt(15.5, 3.5), pt(15.5, 14.5), stroke(ink, 1.5))
+            c.line(pt(15.5, 14.5), pt(2.5, 14.5), stroke(ink, 1.5))
+            c.line(pt(2.5, 14.5), pt(2.5, 3.5), stroke(ink, 1.5))
+            c.line(pt(2.5, 7.0), pt(15.5, 7.0), stroke(ink, 1.5))
+        }
         .Other => {
             c.line(pt(9.0, 2.5), pt(15.5, 9.0), stroke(ink, 1.5))
             c.line(pt(15.5, 9.0), pt(9.0, 15.5), stroke(ink, 1.5))
