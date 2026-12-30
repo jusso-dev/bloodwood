@@ -17,23 +17,22 @@ pub fn servers_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         let from: str = if joining { "It joined ${admin.for_how_long(s.now - n.since)} ago and has not begun. It fetches the whole directory first, which takes minutes over a slow line, and then somebody has to start it." }
         else if s.unheard(n) {
             "$me has heard nothing from it for ${if n.heard == 0 { known } else { admin.for_how_long(s.now - n.heard) }}${if n.trouble.is_empty() { "" } else { ": ${admin.shown(n.trouble)}" }}. What was changed there since is not known here, such as new passwords and who was disabled."
-        } else if n.heard == 0 { "$me has not heard from it yet." } else { "Heard from ${admin.for_how_long(s.now - n.heard)} ago.${if missed { " The last try did not work: ${admin.shown(n.trouble)}." } else { "" }}" }
+        } else if n.heard == 0 { "$me has not heard from it yet${if n.trouble == "not contacted yet" { "" } else { ": ${admin.shown(n.trouble)}" }}." } else { "Heard from ${admin.for_how_long(s.now - n.heard)} ago.${if missed { " The last try did not work: ${admin.shown(n.trouble)}." } else { "" }}" }
         let lacks: str = "${n.lacks} ${if n.lacks == 1 { "update" } else { "updates" }}"
         let to: str = if joining { "" } else if s.silent(n) {
             let what: str = if n.stuck > 0 { "It asks for changes, but has kept none of them for ${admin.for_how_long(s.now - n.stuck)}, and lacks $lacks. Its disk may be full: look at its log." }
                 else { "It has not asked for changes for ${if n.asked == 0 { known } else { admin.for_how_long(s.now - n.asked) }}${if n.asked > 0 && n.lacks > 0 { ", and may lack $lacks from here" } else { "" }}." }
             "$what Whoever is disabled here can still sign in there until it has heard of it."
-        } else if n.asked == 0 { "It has not asked for changes yet." } else if n.lacks == 0 { "It has everything from here." } else { "It asked ${admin.for_how_long(s.now - n.asked)} ago. $lacks ${if n.lacks == 1 { "is" } else { "are" }} on the way." }
+        } else if n.stuck > 0 { "It has asked for changes and did not keep the last ones. It lacks $lacks." } else if n.asked == 0 { "It has not asked for changes yet." } else if n.lacks == 0 { "It has everything from here." } else { "It asked ${admin.for_how_long(s.now - n.asked)} ago. $lacks ${if n.lacks == 1 { "is" } else { "are" }} on the way." }
         let lines: Vec<(str, bool)> = [(from, s.unheard(n))]
         if !to.is_empty() { lines.push((to, s.silent(n))) }
-        server_card(mut v, "s", n.host, if joining { "Joining" } else if s.unheard(n) || s.silent(n) { AWAY } else if missed { "No answer just now" } else { "In step" }, s.role_words(n.host), lines, l)
+        if !n.files.is_empty() { lines.push(("Files for Group Policy, from there: ${admin.shown(n.files)}.", n.files.starts_with("not"))) }
+        server_card(mut v, "s", n.host, s.state(n), s.role_words(n.host), lines, l)
     } }
     if s.others.is_empty() { prose(mut v, "alone", "There is no other server. If this one is lost, everything since the last backup is lost with it.", l.warn, INNER) }
     if c.servers_left_alone() { prose(mut v, "still", "Nobody has used the console for a while, so this page has stopped looking. Press ⌘R to look again.", l.warn, INNER) }
     prose(mut v, "more", "This is what ${admin.shown(s.host.split(".")[0])} knows. Sign in to another server to see its side. When a server is gone for good, the guide says how to remove it.", l.muted, INNER)
 }
-
-priv const AWAY: str = "OUT OF TOUCH"
 
 /// One server. What it is about stands in `lines`, with whether that is bad.
 priv fn server_card(mut v: ui.View<admin.Msg>, key: str, host: str, state: str, roles: str, lines: Vec<(str, bool)>, l: Look) {
@@ -43,7 +42,7 @@ priv fn server_card(mut v: ui.View<admin.Msg>, key: str, host: str, state: str, 
             let t = fit(mut v, admin.shown(host), INNER - 220.0, 13.0)
             strong(mut v, "name", t, l.text, 13.0)
             gap(mut v, "far")
-            say(mut v, "state", state, if state == AWAY { l.bad } else { l.muted }, 11.5)
+            say(mut v, "state", state, if state == admin.AWAY { l.bad } else { l.muted }, 11.5)
         }
         prose(mut v, "roles", roles, l.muted, INNER - 26.0)
         for i in 0u64..lines.len() { v.col_ix(i, ui.Box {}) { mut v => prose(mut v, "line", lines[i].0, if lines[i].1 { l.bad } else { l.text }, INNER - 26.0) } }

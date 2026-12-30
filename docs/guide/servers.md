@@ -56,7 +56,7 @@ a [shared address](sign-in-address.md) already, these of [its steps](sign-in-add
 
 Leave out step 3, because the address stays as it is, and leave the sessions in the applications alone.
 
-`repl` lists each server it pulls from, and says `in step` when nothing is missing. Ann appears on the
+`repl` lists each server it pulls from, and says `in step` when its changes have arrived. When files for Group Policy have not, a line `SYSVOL files of` says why. Ann appears on the
 first server within `replicate_seconds` (15).
 
 ## What travels, and when
@@ -79,13 +79,15 @@ meanwhile goes to `CN=LostAndFound`.
 ![The servers page: dc1, which the console is signed in to, and dc2, which has been out of touch for some minutes, with what that means](../assets/console/servers.png)
 
 The console looks once a minute, also when the page is closed. When nobody uses it for two minutes, or for ten with this page open, it stops until somebody does, so that the server can sign out a console that was left alone. When a server is out of touch, the foot of the tree says **OUT OF TOUCH** with its name, and before you disable somebody the question says where that does not
-count yet. This is for administrators of the domain. Others are told that they may not see it.
+count yet. The question also says so when a server only may hear of it late, because it does not answer just now or has only just joined. This is for administrators of the domain. Others are told that they may not see it.
 
 | It says | That means |
 |---|---|
 | **In step** | This server hears from it, and it takes what was changed here |
+| **Not known yet** | This server was started a moment ago, or has only just learned of the other one, and they have not spoken in both directions |
+| **Not in step** | It has asked for changes and did not keep the last ones. If it stays so, it becomes *out of touch* |
 | **No answer just now** | The last try to reach it did not work. On a bad line that happens now and then. If it stays so, it becomes *out of touch* |
-| **Joining** | It was added within the last hour and has not asked for anything yet. It fetches the whole directory first, and then somebody has to [start it](#add-a-server) |
+| **Joining** | It was added within the last hour and has neither asked for anything nor answered yet. It fetches the whole directory first, and then somebody has to [start it](#add-a-server) |
 | **OUT OF TOUCH**, *has heard nothing from it* | What was changed there does not arrive here. The reason stands beside it |
 | **OUT OF TOUCH**, *has not asked for changes* | What was changed here does not arrive there, because it is off or the line is cut |
 | **OUT OF TOUCH**, *asks for changes, but has kept none of them* | It runs and is reached, and cannot save anything. Its disk may be full. Its log says so: `NOTHING CAN BE SAVED`. When there is room again, it goes on by itself |
@@ -102,6 +104,7 @@ now  20261230114420.0Z  asks every 15 s  started at 20261230070012.0Z
 |---|---|
 | `pulls from` | Whether the changes of that server arrive here. `in step at` is the time when that last worked. When it does not work, the reason stands there, and when it last did |
 | `gives to` | When that server last asked for the changes from here, and how many it had not confirmed yet. A few are normal while people work. Many, with an old time, mean that they do not arrive. `asks but does not take them since` stands there when it asks again and again and keeps nothing. `known since` is when this server first knew of it since its own start |
+| `SYSVOL files of` | Only when something is to be said: files for Group Policy are being copied from there, or could not all be copied, and why |
 | `now` | The time at this server, how often it asks, and since when it runs. What was before that it does not know |
 
 A server is **out of touch** when it has not been heard from, or has not asked, for three times `replicate_seconds` and a minute more. The two can have different settings: each server tells the others how often it asks. A very large number of changes over a slow line can take longer than that, and until they have arrived, the server really is behind. Each server only knows its own side. When `dc1` hears from `dc2` and not the other way round, look at
@@ -127,7 +130,7 @@ These were measured with 300 to 400 objects ([how](../evidence.md)). A new passw
 A server notices within a minute that it does not hear from the other. **When the line is back,** they find each other by themselves within `replicate_seconds` and some seconds more, and both hold the same soon after, also where both sides
 changed the same person ([which change wins](#what-travels-and-when)). Nothing has to be started.
 
-**Large files for Group Policy** take their time over a slow line. Changes to the directory do not wait for them: whoever is disabled meanwhile is out on the other side as soon as otherwise, or some seconds later, because the line is shared.
+**Large files for Group Policy** take their time over a slow line. Changes to the directory do not wait for them: whoever is disabled meanwhile is out on the other side as soon as otherwise, or some seconds later, because the line is shared. When the line breaks during a copy, the copy begins again up to five minutes later. `bloodwood repl` and the console say so when files are not all there.
 
 Look at the clocks on both sides, because the later of two changes wins by the clock.
 

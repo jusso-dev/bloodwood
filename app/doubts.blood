@@ -24,6 +24,8 @@ pub struct Check {
     sent: bool = false
     /// It got more time, because the connection was not ready yet.
     longer: bool = false
+    /// No question waits longer than this, whatever happens to the connection.
+    last_ns: u64 = 0
     /// The client has its answer already. Only silence for the full time says something about the PDC emulator.
     answered: bool = false
 }
@@ -68,7 +70,7 @@ pub fn Loop.allow_questions(mut l: Loop) {
 pub fn Loop.check(mut l: Loop, value: Vec<u8>, request: Vec<u8>, asker: Asker, doubt: dc.Doubt, fallback: Vec<u8>) needs { std.sys.Clock } {
     l.check_id = l.check_id % 1_000_000 + 1
     let patience = if doubt.kind == dc.OFFER { ASK_FIRST_NS } else { CHECK_NS }
-    l.checks.push(Check { id: l.check_id, value: value.clone(), request: request.clone(), askers: [asker.clone()], doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + patience })
+    l.checks.push(Check { id: l.check_id, value: value.clone(), request: request.clone(), askers: [asker.clone()], doubt, fallback: fallback.clone(), until_ns: std.sys.Clock.now() + patience, last_ns: std.sys.Clock.now() + 2 * CHECK_NS })
     l.allow_questions()
 }
 
@@ -112,7 +114,7 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
             if !x.longer && l.is_signing_in() {
                 for i in 0..l.checks.len() { if l.checks[i].id == x.id {
                     l.checks[i].longer = true
-                    l.checks[i].until_ns = now + CHECK_NS
+                    l.checks[i].until_ns = x.last_ns
                 } }
                 continue
             }
@@ -196,6 +198,8 @@ priv fn Loop.send_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tl
         for i in 0..l.checks.len() {
             if l.checks[i].sent { continue }
             l.checks[i].sent = true
+            // The connection may have taken most of the time. The answer gets its own.
+            if l.checks[i].doubt.kind != dc.OFFER || l.checks[i].answered { l.checks[i].until_ns = std.num.max(l.checks[i].until_ns, std.num.min(std.sys.Clock.now() + CHECK_NS, l.checks[i].last_ns)) }
             queue(mut c, l.checks[i].id, .Extended { oid: dc.OP_CHECK, value: l.checks[i].value.clone() })
         }
     }

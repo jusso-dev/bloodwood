@@ -3161,22 +3161,35 @@ test "the servers page says who is out of touch, and what that means for somebod
         core.started = core.dit.now - 20
         d.console.ask_servers()
         pump(mut d, mut core)
-        assert d.console.servers_label() == "Servers" && d.console.elsewhere_warning().is_empty()
+        assert d.console.servers_label() == "Servers" && d.console.elsewhere_warning().starts_with("dc2 may hear of this later than usual.") && d.console.servers.state(d.console.servers.others[0]) == "Not known yet"
         // Nor while the other one is still joining.
         core.started = core.dit.now - 5000
         core.watch_others(["dc2.corp.example.test"])
         core.dit.now += 1200
+        core.pulls = ["pulls from  dc2.corp.example.test  192.0.2.2:636  cannot connect"]
         d.console.ask_servers()
         pump(mut d, mut core)
         let new = d.console.servers
-        assert new.joining(new.others[0]) && new.away().is_empty()
+        assert new.state(new.others[0]) == "Joining" && new.away().is_empty() && d.console.elsewhere_warning().starts_with("dc2 may hear")
+        // One that is heard from is up. When it never asks, something is in its way.
+        core.pulls = ["SYSVOL files of  dc2.corp.example.test  not all copied: the line broke", "pulls from  dc2.corp.example.test  192.0.2.2:636  in step at ${dir.format_time(core.dit.now)}"]
+        d.console.ask_servers()
+        pump(mut d, mut core)
+        let up = d.console.servers
+        assert !up.joining(up.others[0]) && up.state(up.others[0]) == AWAY && d.console.elsewhere_warning().contains("has not taken any changes") && up.others[0].files == "not all copied: the line broke"
+        core.pulls = ["pulls from  dc2.corp.example.test  192.0.2.2:636  cannot connect"]
         core.dit.now += 3000
         d.console.ask_servers()
         pump(mut d, mut core)
         assert !d.console.servers.joining(d.console.servers.others[0]) && d.console.servers.away().len() == 1
         // Everything is well.
         d.console.servers_came(says("in step at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 0 of the updates here", "20261230113420.0Z"))
-        assert d.console.servers_label() == "Servers" && d.console.elsewhere_warning().is_empty() && d.console.servers.others[0].lacks == 0
+        assert d.console.servers_label() == "Servers" && d.console.elsewhere_warning().is_empty() && d.console.servers.others[0].lacks == 0 && d.console.servers.state(d.console.servers.others[0]) == "In step"
+        // One try that did not work, and one answer that was not kept, are no alarm, but it is not in step.
+        d.console.servers_came(says("cannot connect, last heard from at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 2 of the updates here", "20261230113430.0Z"))
+        assert d.console.servers.state(d.console.servers.others[0]) == "No answer just now" && d.console.servers_label() == "Servers" && d.console.elsewhere_warning().starts_with("dc2 may hear")
+        d.console.servers_came(says("in step at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 2 of the updates here  asks but does not take them since 20261230113400.0Z", "20261230113420.0Z"))
+        assert d.console.servers.state(d.console.servers.others[0]) == "Not in step" && d.console.elsewhere_warning().starts_with("dc2 may hear")
         // The line has been cut for ten minutes. The reason can hold anything, also what looks like a time.
         d.console.servers_came(says("refused: in step at 20261230114419.0Z, last heard from at 20261230114419.0Z, last heard from at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 34 of the updates here", "20261230114420.0Z"))
         let n = d.console.servers.others[0].clone()
@@ -3185,6 +3198,9 @@ test "the servers page says who is out of touch, and what that means for somebod
         // One that asks only once an hour, as it says itself, is not late yet.
         d.console.servers_came(says("in step at 20261230114410.0Z", "asked at 20261230113412.0Z  lacked 34 of the updates here  asks every 3600 s", "20261230114420.0Z"))
         assert d.console.servers.away().is_empty()
+        // A number that no setting allows does not count.
+        d.console.servers_came(says("in step at 20261230114410.0Z", "asked at 20261230113412.0Z  lacked 34 of the updates here  asks every 999999999 s", "20261230114420.0Z"))
+        assert d.console.servers.away().len() == 1
         // One that asks again and again and keeps nothing is out of touch as well.
         d.console.servers_came(says("in step at 20261230114410.0Z", "asked at 20261230114412.0Z  lacked 34 of the updates here  asks but does not take them since 20261230113420.0Z  asks every 15 s", "20261230114420.0Z"))
         assert d.console.servers_label() == "Servers: dc2 OUT OF TOUCH" && d.console.elsewhere_warning().contains("for 10 minutes")

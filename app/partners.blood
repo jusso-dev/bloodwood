@@ -271,7 +271,17 @@ pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys
             l.pulls[i].missed()
         }
     }
-    l.core.pulls = l.pulls.filter({ p => !p.retired }).map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}${if p.last.starts_with("in step") || p.heard_at == 0 { "" } else { ", last heard from at ${dir.format_time(p.heard_at)}" }}" })
+    l.core.pulls = l.pulls.filter({ p => !p.retired && !l.files_line(p).is_empty() }).map({ p => l.files_line(p) })
+    l.core.pulls.append_move(l.pulls.filter({ p => !p.retired }).map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}${if p.last.starts_with("in step") || p.heard_at == 0 { "" } else { ", last heard from at ${dir.format_time(p.heard_at)}" }}" }))
+}
+
+/// What is the matter with the files that come from there, or nothing. Most copies take less than a second.
+priv fn Loop.files_line(l: Loop, p: Pull) -> str {
+    if !l.core.dit.past.files_stale && (l.core.dit.has_role(.Pdc) || dir.fold(l.core.pdc_host()) != dir.fold(p.partner.host)) { return "" }
+    let what: str = if !p.files_said.is_empty() { "not all copied: ${dc.one_line(p.files_said)}" }
+        else if p.copying && l.core.dit.now - p.copying_since > 5 { "being copied since ${dir.format_time(p.copying_since)}" }
+        else { return "" }
+    "SYSVOL files of  ${p.partner.host}  $what"
 }
 
 /// The TCP connection is up: start TLS.
@@ -506,8 +516,11 @@ priv fn Loop.ask_files(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std
         c.step = .Copying
         if l.core.files_request() is .Some((list, look)) {
             c.asked_look = look
+            // The changes that have just arrived may have given this server another identity.
+            c.asked_as = l.core.dit.invocation
             c.copies = true
             l.pulls[c.partner].copying = true
+            l.pulls[c.partner].copying_since = l.core.dit.now
             l.pulls[c.partner].busy = false
             if l.pulls[c.partner].again { l.pulls[c.partner].next = l.tick }
             queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: list })

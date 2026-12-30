@@ -113,7 +113,8 @@ struct Taker {
 /// It asks, has everything up to update `has`, and is given everything up to `given`.
 fn Taker.asks(t: Taker, now: i64, has: u64, given: u64) -> Taker {
     let took = t.asked == 0 || has != t.has || t.given <= t.has
-    Taker { since: t.since, fresh: t.fresh, asked: now, has, given, stuck: if took { 0 } else if t.stuck > 0 { t.stuck } else { t.asked } }
+    // One that has joined begins with its first question.
+    Taker { since: if t.fresh && t.asked == 0 { now } else { t.since }, fresh: t.fresh, asked: now, has, given, stuck: if took { 0 } else if t.stuck > 0 { t.stuck } else { t.asked } }
 }
 
 fn Core.taker(c: Core, host: str) -> Taker { c.takers.get_cloned(host) ?? Taker { since: c.started } }

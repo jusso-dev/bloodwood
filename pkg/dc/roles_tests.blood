@@ -346,8 +346,13 @@ test "a server that asks and does not keep what it gets is told apart from one t
         let host = a.other_servers().0[0].clone()
         a.watch_others([host.clone()])
         assert a.taker_line(host) == "has not asked yet, because it is new  known since ${dir.format_time(a.dit.now)}"
+        // It took its time to join. What it knows begins with its first question.
+        a.dit.now += 900
+        let began = a.dit.now
         let _ = b.take_changes(asks_again(mut a, b, machine))?
+        a.dit.now += 5
         let _ = asks_again(mut a, b, machine)
+        assert a.taker_line(host).contains("known since ${dir.format_time(began)}")
         assert a.taker_line(host).contains("lacked 0 of the updates here  known since")
         // Its disk is full: it asks, and asks again for the same.
         a.dit.begin()

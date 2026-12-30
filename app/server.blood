@@ -94,6 +94,7 @@ pub struct Pull {
     files_said: str = ""
     /// Files are being copied from it, over a connection of their own, and it was asked for changes since.
     copying: bool = false
+    copying_since: i64 = 0
     files_next: bool = false
     /// The partner has news. Pull again, even if a pull is under way.
     again: bool = false

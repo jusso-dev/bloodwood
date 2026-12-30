@@ -9,8 +9,8 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 
 - **[Servers](docs/guide/servers.md#how-far-behind-a-server-is) in the console** says when this server last heard from each other one, and whether that one has what was changed here. The foot of the tree says when a server is out of touch. Before you disable somebody, the question says where
   that does not count yet.
-- It also says when a server **asks for changes and cannot keep them**, for example because its disk is full. From the other side that looked like a server in step.
-- `bloodwood repl` says the same, with the lines `gives to` and `now`. When a server cannot be reached, it says since when.
+- It also says when a server **asks for changes and cannot keep them**, for example because its disk is full. From the other side that looked like a server in step. **In step** now stands there only when both directions work.
+- `bloodwood repl` says the same, with the lines `gives to` and `now`. When a server cannot be reached, it says since when. A line `SYSVOL files of` says when files for Group Policy did not all arrive.
 - **Changes do not wait for files any more.** While a server copied large files for Group Policy, it heard of nothing else, so whoever was disabled could still sign in there until the last file had arrived. Now files have a connection of their own.
 - A sign-in that fails because its password is still on the way is tried again at the server with the `pdc` role also when that is far away: up to 6 seconds instead of 3, if that server is there and only the line is slow.
 - **A server can join over a slow line.** Before, `join` gave up after 30 seconds, whatever had arrived. Now it goes on for as long as something comes.

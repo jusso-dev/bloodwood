@@ -17,6 +17,8 @@ pub struct Neighbour {
     /// Since when this server knows of it, and whether it has only just joined.
     pub since: i64 = 0
     pub fresh: bool = false
+    /// What is the matter with the files that come from there, if anything.
+    pub files: str = ""
 }
 
 pub struct Servers {
@@ -44,7 +46,7 @@ priv const JOINS: i64 = 3600
 priv fn patience(every: i64) -> i64 { 3 * every + 60 }
 
 /// Whether it has just joined and has not begun. It fetches the whole directory first, and somebody has to start it.
-pub fn Servers.joining(s: Servers, n: Neighbour) -> bool { n.fresh && n.asked == 0 && s.now - n.since <= JOINS }
+pub fn Servers.joining(s: Servers, n: Neighbour) -> bool { n.fresh && n.asked == 0 && n.heard == 0 && s.now - n.since <= JOINS }
 
 /// This server does not hear from it. What was before this one knew of it does not count, so the wait begins there.
 pub fn Servers.unheard(s: Servers, n: Neighbour) -> bool { !s.joining(n) && s.now - std.num.max(n.heard, n.since) > patience(s.every) }
@@ -57,6 +59,17 @@ pub fn Servers.silent(s: Servers, n: Neighbour) -> bool {
 
 /// The servers that are out of touch in one direction or both.
 pub fn Servers.away(s: Servers) -> Vec<Neighbour> { s.others.filter({ n => s.unheard(n) || s.silent(n) }) }
+
+/// Whether it is not certain that a change here arrives there soon, though it is too early to raise an alarm.
+pub fn Servers.doubtful(s: Servers, n: Neighbour) -> bool { !s.unheard(n) && !s.silent(n) && (n.stuck > 0 || n.asked == 0 || n.heard == 0 || !n.trouble.is_empty()) }
+
+pub const AWAY: str = "OUT OF TOUCH"
+
+/// How a server is doing, in a few words. It is in step only when both directions work.
+pub fn Servers.state(s: Servers, n: Neighbour) -> str {
+    if s.unheard(n) || s.silent(n) { AWAY } else if s.joining(n) { "Joining" } else if n.stuck > 0 { "Not in step" } else if n.heard > 0 && !n.trouble.is_empty() { "No answer just now" }
+    else if s.doubtful(n) { "Not known yet" } else { "In step" }
+}
 
 pub fn Servers.role_words(s: Servers, host: str) -> str {
     let out: Vec<str> = []
@@ -82,12 +95,18 @@ pub fn Console.servers_label(c: Console) -> str {
 /// What it means for somebody who is disabled now, or nothing.
 pub fn Console.elsewhere_warning(c: Console) -> str {
     let away = c.servers.others.filter({ n => c.servers.silent(n) })
-    if away.is_empty() { return "" }
-    let names = std.text.join(away.map({ n => short(n.host) }), ", ")
-    let last: i64 = 0
-    for n in away { last = std.num.max(last, if n.stuck > 0 { n.stuck } else { n.asked }) }
-    "$names ${if away.len() == 1 { "has" } else { "have" }} not taken any changes from here for ${if last == 0 { "a while" } else { for_how_long(c.servers.now - last) }}. Whoever you disable can still sign in there until ${if away.len() == 1 { "it hears" } else { "they hear" }} of this."
+    let unsure = c.servers.others.filter({ n => !c.servers.silent(n) && (n.stuck > 0 || n.asked == 0 || n.heard > 0 && !n.trouble.is_empty()) })
+    let out = ""
+    if !away.is_empty() {
+        let last: i64 = 0
+        for n in away { last = std.num.max(last, if n.stuck > 0 { n.stuck } else { n.asked }) }
+        out = "${names_of(away)} ${if away.len() == 1 { "has" } else { "have" }} not taken any changes from here for ${if last == 0 { "a while" } else { for_how_long(c.servers.now - last) }}. Whoever you disable can still sign in there until ${if away.len() == 1 { "it hears" } else { "they hear" }} of this."
+    }
+    if !unsure.is_empty() { out = "$out${if out.is_empty() { "" } else { " " }}${names_of(unsure)} may hear of this later than usual. Until then whoever you disable can still sign in there. Look at Servers, at the foot of the tree." }
+    out
 }
+
+priv fn names_of(list: Vec<Neighbour>) -> str { std.text.join(list.map({ n => short(n.host) }), ", ") }
 
 pub fn Console.show_servers(mut c: Console) {
     if c.servers.closed { return c.complain("Your account may not see how the servers are doing. That takes an administrator of the domain.") }
@@ -139,6 +158,7 @@ pub fn Console.servers_came(mut c: Console, d: Done) {
     }
     let next = Servers { known: true, roles: c.servers.roles.clone() }
     let pulls: Vec<(str, str)> = []
+    let files: Vec<(str, str)> = []
     for l in dir.bytes_text(d.token).split("\n") {
         let f = l.split("  ")
         if f[0] == "this server" && f.len() > 1 { next.host = f[1].clone() }
@@ -147,13 +167,18 @@ pub fn Console.servers_came(mut c: Console, d: Done) {
             next.every = std.num.parse_i64(f[2].replace("asks every ", "").replace(" s", "")) catch { _ => 0 }
         }
         if f[0] == "pulls from" && f.len() > 3 { pulls.push((std.text.lower(f[1]), std.text.join(f[3..].to_vec(), "  "))) }
+        if f[0] == "SYSVOL files of" && f.len() > 2 { files.push((std.text.lower(f[1]), f[2].clone())) }
         if f[0] == "gives to" && f.len() > 2 {
             let n = Neighbour { host: f[1].clone() }
             for x in f[2..] {
                 if x.starts_with("asked at ") { n.asked = time_in(x) }
                 if x.starts_with("lacked ") { n.lacks = (std.num.parse_i64(x.split(" ")[1]) catch { _ => 0 }).to_u64() }
                 if x.starts_with("asks but ") { n.stuck = time_in(x) }
-                if x.starts_with("asks every ") { n.every = std.num.parse_i64(x.split(" ")[2]) catch { _ => 0 } }
+                // Nothing outside what the setting allows counts, or silence would never mean anything.
+                if x.starts_with("asks every ") {
+                    let e = std.num.parse_i64(x.split(" ")[2]) catch { _ => 0 }
+                    n.every = if e >= 1 && e <= 86400 { e } else { 0 }
+                }
                 if x.starts_with("known since ") { n.since = time_in(x) }
                 if x.ends_with("because it is new") { n.fresh = true }
             }
@@ -162,6 +187,7 @@ pub fn Console.servers_came(mut c: Console, d: Done) {
     }
     for i in 0u64..next.others.len() {
         next.others[i].trouble = "not contacted yet"
+        for p in files { if p.0 == std.text.lower(next.others[i].host) { next.others[i].files = p.1.clone() } }
         for p in pulls { if p.0 == std.text.lower(next.others[i].host) {
             if p.1.starts_with("in step at ") {
                 next.others[i].heard = time_in(p.1)

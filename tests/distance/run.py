@@ -53,6 +53,11 @@ class Side:
         code, said = self.run("ldapwhoami", "-x", "-H", f"ldaps://{self.ip}:10636", "-D", f"{who}@corp.example.test", "-w", password, limit=30)
         return code == 0, time.time() - began, said
 
+    def turns_away(self, who, password):
+        """Whether this server runs and says no. One that does not answer is not one that keeps somebody out."""
+        good, _, said = self.signs_in(who, password)
+        return not good and "Invalid credentials" in said
+
     def settle(self, **settings):
         f = self.home / "bloodwood.conf"
         text = f.read_text()
@@ -268,12 +273,12 @@ def lags(far, count, here, there, label):
         assert good, said
         t = far.until(lambda: there.bw("user", "show", who)[0], 60)
         seen.append(t if t is not None else 60.0)
-        far.until(lambda: there.signs_in(who, FIRST)[0], 30)
+        assert far.until(lambda: there.signs_in(who, FIRST)[0], 30) is not None, f"{who} never came to {there.name}"
         here.bw("user", "password", who, given=SECOND)
         t = far.until(lambda: there.signs_in(who, SECOND)[0], 60, 0.05)
         new.append(t if t is not None else 60.0)
         here.bw("user", "disable", who)
-        t = far.until(lambda: not there.signs_in(who, SECOND)[0], 60, 0.05)
+        t = far.until(lambda: there.turns_away(who, SECOND), 60, 0.05)
         out.append(t if t is not None else 60.0)
     return seen, new, out
 
@@ -289,14 +294,14 @@ def gives(side):
 def files(far, a, b, most):
     """A large file goes over the line for a while. Somebody who is disabled meanwhile must not be able to sign in until it is there."""
     a.bw("user", "add", "early", given=FIRST)
-    far.until(lambda: b.signs_in("early", FIRST)[0], 60)
+    far.check("early can sign in at the other side first", far.until(lambda: b.signs_in("early", FIRST)[0], 60) is not None, b.said())
     scripts = lambda s: s.home / "sysvol/corp.example.test/scripts/large.bin"
     scripts(a).parent.mkdir(parents=True, exist_ok=True)
     before, body = far.sent(a), random.Random(5).randbytes(2_000_000)
     scripts(a).write_bytes(body)
     under_way = far.until(lambda: far.sent(a) - before > 200_000, 90)
     a.bw("user", "disable", "early")
-    t = far.until(lambda: not b.signs_in("early", FIRST)[0], 60, 0.05)
+    t = far.until(lambda: b.turns_away("early", FIRST), 60, 0.05)
     there = scripts(b).exists()
     # The line is shared with the file, so there is twice the time.
     far.check(f"somebody who is disabled while a large file is copied is out on the other side in {t or 0:.1f} s, long before the file is there", under_way is not None and t is not None and t < 2 * most and not there, f"under way {under_way}, out {t}, file there {there}")
@@ -307,7 +312,7 @@ def files(far, a, b, most):
 def full(far, a, b, most):
     """The other server's disk is full: it hears of everything and can keep nothing."""
     a.bw("user", "add", "unlucky", given=FIRST)
-    far.until(lambda: b.signs_in("unlucky", FIRST)[0], 60)
+    far.check("unlucky can sign in at the other side first", far.until(lambda: b.signs_in("unlucky", FIRST)[0], 60) is not None, b.said())
     filler = b.home.parent / "filler"
     with open(filler, "wb", buffering=0) as f:
         try:
@@ -322,10 +327,10 @@ def full(far, a, b, most):
         a.bw("user", "disable", "unlucky")
         t = far.until(lambda: "asks but does not take them since" in gives(a), 90, 1)
         far.check(f"a server whose disk is full is seen from the other side, after {t or 0:.0f} s", t is not None, gives(a) + "\n" + b.said())
-        far.check("and says so itself", "in step" not in repl(b), repl(b))
+        far.check("and says so itself", "failed: " in repl(b), repl(b))
     finally:
         filler.unlink()
-    t = far.until(lambda: not b.signs_in("unlucky", FIRST)[0], 90)
+    t = far.until(lambda: b.turns_away("unlucky", FIRST), 90)
     far.check(f"with room on the disk again it catches up by itself, in {t or 0:.0f} s", t is not None, b.said())
     far.check("and is in step", far.until(lambda: "asks but" not in gives(a) and "in step" in repl(b), 60, 1) is not None, gives(a) + "\n" + repl(b))
 
@@ -392,13 +397,13 @@ def main():
         full(far, a, b, most)
 
         b.bw("user", "add", "leaver", given=FIRST)
-        far.until(lambda: a.signs_in("leaver", FIRST)[0], 60)
+        far.check("leaver can sign in at both sides first", far.until(lambda: a.signs_in("leaver", FIRST)[0], 60) is not None, a.said())
         far.say(f"the line is cut for {how.cut} s")
         far.cut()
         began = time.time()
         a.bw("user", "disable", "leaver")
         days = together(work(max(how.cut - 5, 5), 3))
-        noticed = far.until(lambda: "in step" not in repl(b), how.cut)
+        noticed = far.until(lambda: "last heard from" in repl(b), how.cut)
         far.say(f"dc2 says after {noticed:.0f} s: {repl(b)}" if noticed else f"dc2 STILL SAYS: {repl(b)}")
         if how.cut >= 75:
             far.check("a server says within a minute that it does not hear from the other", noticed is not None and noticed < 60, repl(b))
@@ -407,7 +412,7 @@ def main():
         far.check("without a line the other side cannot know who was disabled", b.signs_in("leaver", FIRST)[0])
         far.slow()
         far.say("the line is back")
-        t = far.until(lambda: not b.signs_in("leaver", FIRST)[0], 300)
+        t = far.until(lambda: b.turns_away("leaver", FIRST), 300)
         far.check(f"somebody who was disabled meanwhile is out on the other side {t or 0:.0f} s after the line is back", t is not None and t < 60, b.said())
         left = []
         def same():
