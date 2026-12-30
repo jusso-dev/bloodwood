@@ -1,8 +1,10 @@
 # The film
 
-[![What Active Directory should have been: play the film](cover.png)](bloodwood.mp4)
+[![What Active Directory should have been: play the film](cover.png)](https://films.middler.io/bloodwood)
 
-[bloodwood.mp4](bloodwood.mp4) is 52 seconds long, with music and no speech. It shows finding somebody, giving them a
+**[Play it at films.middler.io/bloodwood](https://films.middler.io/bloodwood).** The same file is [in this folder](bloodwood.mp4), to download: GitHub does not play it.
+
+It is 52 seconds long, with music and no speech. It shows finding somebody, giving them a
 new name, deleting a department and bringing it back, handing over a job, unlocking an account, Windows Server 2025 in
 the domain, and the sign-in page with passkeys.
 

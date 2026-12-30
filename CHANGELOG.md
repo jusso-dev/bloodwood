@@ -77,7 +77,7 @@ stopped. If somebody has just left, end their sessions in the applications once.
 
 - Web applications hear when somebody signs out or may not go on, and can send people here to sign out:
   `bloodwood app set NAME --sign-out URL --after-sign-out URL`. **On upgrade:** give each application its address.
-- [A film](docs/film/README.md).
+- [A film](https://films.middler.io/bloodwood), and [what is real in it](docs/film/README.md).
 - The console: a new name reaches every field, what one action deleted can be restored together, wrong forms say why, and many
   smaller faults are gone.
 - Upgrades, backups, restores and lost servers are tested, and [the guide](docs/guide/setup.md#back-up) says how. A server
