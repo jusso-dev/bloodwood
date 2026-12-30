@@ -71,7 +71,7 @@ pub struct Site {
     priv led_unsaved: i64 = 0
     /// Why an application could not be told, by its name.
     priv troubles: Map<str, str> = Map.new()
-    /// The address at which an application took such a notice. Since this server's start.
+    /// The address at which an application took such a notice, see [[taker]]. Since this server's start.
     priv takes: Map<str, str> = Map.new()
 }
 

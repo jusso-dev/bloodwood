@@ -2502,7 +2502,7 @@ test "a secret is replaced while people work, and an application is switched off
         does(mut d, mut core, .No)
         d.console.provider_came(Done { purpose: .Provider { gen: 0 }, token: dir.text_bytes("=\thttps://dc1.corp.example.test:10443\ton\tdc1.corp.example.test\n+\twiki\tnew\t1800000000\n") })
         does(mut d, mut core, .StopOldSecret)
-        assert d.console.confirm.lines[0].contains("no old one since")
+        assert d.console.confirm.lines[0].contains("no old one in the last day")
         does(mut d, mut core, .Yes)
         expect_quiet(d)
         assert marks_of(core, "wiki") == ["secret=${hash(second)}"]

@@ -362,7 +362,10 @@ pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, ho
                 match (try c.dit.resolve(dn)) {
                     .Ok(id) => {
                         let doubt = c.address_doubt(id, how)
-                        unless(doubt, try c.dit.delete(v, id, how))
+                        let before: Option<u64> = if c.dit.role_object(.Web) == .Some(id) { c.dit.role_owner(.Web) } else { .None }
+                        let done = unless(doubt, try c.dit.delete(v, id, how))
+                        // The address is taken away from another server, which may be lost.
+                        if before is .Some(dsa) && done.is_ok() && dsa != c.dit.heads.dsa { try c.forget_key(dsa) } else { done }
                     }
                     .Err(f) => .Err(f.clone())
                 }

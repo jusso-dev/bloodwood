@@ -77,7 +77,7 @@ priv struct Notice {
     tries: u64 = 0
     /// Somebody is telling it now.
     busy: bool = false
-    /// The address that did not take it. It is not told again there before that address has taken another one.
+    /// The address that did not take it, although nobody knows yet whether that address is right.
     refused: str = ""
 }
 
@@ -330,18 +330,15 @@ pub fn Core.next_errands(mut c: Core, busy: Vec<str>, most: u64) -> Option<Erran
     let left: Vec<Notice> = []
     let mine: Vec<Notice> = []
     for n in c.site.notices {
-        // Somebody may have set the clock back since.
-        let waits = !n.issuer.is_empty() && !c.leads() || n.next > now && n.next - now <= PAUSES[PAUSES.len() - 1]
+        // A new address is tried at once. And somebody may have set the clock back since.
+        let moved = !n.refused.is_empty() && c.address_for(n) is .Some(u) && u != n.refused
+        let waits = !n.issuer.is_empty() && !c.leads() || !moved && n.next > now && n.next - now <= PAUSES[PAUSES.len() - 1]
         if n.busy || waits || busy.contains(n.app) || (!out.app.is_empty() && n.app != out.app) {
             left.push(n.clone())
             continue
         }
         let .Some(url) = c.address_for(n) else {
             left.push(Notice { next: now + 60, ..n.clone() })
-            continue
-        }
-        if !url.is_empty() && n.refused == url {
-            left.push(n.clone())
             continue
         }
         // Nobody wants to hear of this one any more.
@@ -386,13 +383,12 @@ priv fn Core.notice_token(c: Core, n: Notice, point: Vec<u8>) -> str needs { Tok
 }
 
 /// What became of these notices. One that nobody says anything about is tried again.
-pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<Heard>) {
+pub fn Core.errands_done(mut c: Core, app: str, url: str, sessions: Vec<str>, heard: Vec<Heard>) {
     let left: Vec<Notice> = []
     let trouble: str = ""
     let told = false
-    let url: str = if c.app(app) is .Some(a) { a.sign_out.clone() } else { "" }
-    if heard.any({ h => h is .Yes }) { let _ = c.site.takes.insert(app.clone(), url.clone()) }
-    let good = c.site.takes.get_cloned(app) == .Some(url.clone())
+    // Whom it takes them from counts as well: after a change to the shared address it may take none about the time before.
+    for n in c.site.notices { for i in 0u64..std.num.min(sessions.len(), heard.len()) { if n.busy && n.app == app && sessions[i] == n.session && heard[i] is .Yes { let _ = c.site.takes.insert(taker(n), url.clone()) } } }
     for n in c.site.notices {
         let at: Option<u64> = .None
         if n.busy && n.app == app { for i in 0u64..sessions.len() { if sessions[i] == n.session { at = .Some(i) } } }
@@ -409,13 +405,14 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
             }
             .No { why } => {
                 c.log("the application '$app' did not take the news of a sign-out: $why")
-                if good {
+                if c.site.takes.get_cloned(taker(n)) == .Some(url.clone()) {
                     // It takes others there, so it only does not know this session any more.
                     told = true
                     c.to_save(n.session)
                 } else {
                     trouble = "$why and has not taken any since this server started. Its address for sign-outs may be wrong"
-                    left.push(Notice { busy: false, refused: url.clone(), ..n.clone() })
+                    // It may be put right in the application, so it is tried now and then.
+                    left.push(Notice { busy: false, refused: url.clone(), tries: n.tries + 1, next: c.dit.now + PAUSES[PAUSES.len() - 1], ..n.clone() })
                 }
             }
             .Unsent => left.push(Notice { busy: false, ..n.clone() })
@@ -426,12 +423,18 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
         }
     }
     // What it did not take before the first one that it took is tried once more, and then it counts as above.
-    if good { for i in 0u64..left.len() { if left[i].app == app { left[i].refused = "" } } }
+    for i in 0u64..left.len() { if left[i].app == app && !left[i].refused.is_empty() && c.site.takes.get_cloned(taker(left[i])) == .Some(left[i].refused.clone()) {
+        left[i].refused = ""
+        left[i].next = 0
+    } }
     c.site.notices = left
     // The same line every few minutes would fill the log.
     if !trouble.is_empty() && c.site.troubles.get_cloned(app) != .Some(trouble.clone()) { c.log("the application '$app' cannot be told of a sign-out yet: $trouble. Trying again for seven days") }
     if !trouble.is_empty() { let _ = c.site.troubles.insert(app.clone(), trouble) } else if told { c.no_trouble(app) }
 }
+
+/// An application, and the address here that a notice for it comes from.
+priv fn taker(n: Notice) -> str { "${n.app} ${n.issuer}" }
 
 priv fn record_key(session: str, shared: bool) -> Vec<u8> {
     let k: Vec<u8> = [if shared { SHARED_KEY } else { SESSION_KEY }]
@@ -633,7 +636,7 @@ fn Core.bye(mut c: Core, visit: Option<Visit>, browser: str, p: Bye) -> Answer {
     let go: str = ""
     if !back.is_empty() {
         let known = if app is .Some(a) { a.after.contains(back) } else { false }
-        if app.is_none() { return no(400, "The application did not say which one it is, so this page cannot tell where to take you afterwards. Nobody was signed out here. Open ${c.own_address()}/account to sign out.") }
+        if app.is_none() { return no(400, "The application did not say which one it is, so this page cannot tell where to take you afterwards. Nobody was signed out here. Open ${c.issuer()}/account to sign out.") }
         if !known { return no(400, "${if title.is_empty() { "The application" } else { title }} is not registered for the address that it wants you to go to after signing out.") }
         let state = openid.field(f, "state")
         go = if state.is_empty() { back.clone() } else { openid.with_fields(back, [("state", state)]) }

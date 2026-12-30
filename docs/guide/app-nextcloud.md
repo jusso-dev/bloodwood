@@ -144,7 +144,7 @@ occ config:app:delete user_oidc provider-1-jwksCacheTimestamp
 | `Error` after the sign-in, for one person | They are disabled in Nextcloud: `occ user:enable` |
 | `You do not have permission to log in to this instance` | `--group-restrict-login-to-whitelist=1` is on, and the person is in none of the groups |
 | `No matching key found in JWKS` in the log, `Internal Server Error`, and Bloodwood says `answers with 500` | It has old keys. See [above](#when-another-server-takes-over). Bloodwood tells it of the sign-outs again by itself |
-| Bloodwood says `answers with 400 and has not taken any` | The name at the end of the address for sign-outs is not that of the provider in step 4. Correct it, and Bloodwood tells Nextcloud again |
+| Bloodwood says `answers with 400 and has not taken any` | The name at the end of the address for sign-outs is not that of the provider in step 4. Correct it in the console, and Bloodwood tells Nextcloud again at once. If you correct it in Nextcloud, that takes up to a quarter of an hour |
 | Bloodwood says `HAS NOT HEARD of … sign-out(s)` for another reason | See the table in [Web applications](web-applications.md#when-it-goes-wrong). With a port other than 443, Nextcloud's `trusted_domains` needs the name with it |
 
 Bloodwood is not affiliated with Nextcloud GmbH. Nextcloud is a registered trademark of Nextcloud GmbH.

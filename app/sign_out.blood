@@ -8,6 +8,8 @@ namespace bloodwood
 /// A program that is telling one application.
 pub struct Teller {
     app: str
+    /// Where it goes. The application may have another address by the time it is back.
+    url: str
     /// What it carries, and when it began.
     sessions: Vec<str>
     since: i64
@@ -44,14 +46,14 @@ pub fn Loop.tell_apps(mut l: Loop) needs { std.sys.Process, std.sys.Random } {
                 l.put_teller(i, move t)
                 continue
             }
-            let Teller { child, app, sessions, .. } = move t
+            let Teller { child, app, url, sessions, .. } = move t
             child.abort()
-            l.core.errands_done(app, sessions, [])
+            l.core.errands_done(app, url, sessions, [])
             continue
         }
-        let Teller { child, app, sessions, .. } = move t
+        let Teller { child, app, url, sessions, .. } = move t
         let said: str = if (try child.close()).ok() is .Some(o) { o.stdout.clone() } else { "" }
-        l.core.errands_done(app, sessions, read_heard(said))
+        l.core.errands_done(app, url, sessions, read_heard(said))
     }
     if l.tick < l.tell_at { return }
     let key = l.openid_key.clone()
@@ -73,14 +75,14 @@ pub fn Loop.tell_apps(mut l: Loop) needs { std.sys.Process, std.sys.Random } {
         let at = l.tellers.len()
         for i in 0..l.tellers.len() { if l.tellers[i].is_none() { at = i; break } }
         if at == l.tellers.len() { l.tellers.push(.None) }
-        l.put_teller(at, Teller { app: e.app.clone(), sessions: e.sessions.clone(), since: l.tick, child })
+        l.put_teller(at, Teller { app: e.app.clone(), url: e.url.clone(), sessions: e.sessions.clone(), since: l.tick, child })
     }
 }
 
 /// The system has no room for another program, or this one's file is not there. The notices wait, and so does the
 /// next try, or it would fill the log.
 priv fn Loop.tell_later(mut l: Loop, e: dc.Errands) {
-    l.core.errands_done(e.app, e.sessions, e.sessions.map({ _ => dc.Heard.Later { why: "this server cannot start another program" } }))
+    l.core.errands_done(e.app, e.url, e.sessions, e.sessions.map({ _ => dc.Heard.Later { why: "this server cannot start another program" } }))
     l.tell_at = l.tick + 10
     l.core.log("cannot start ${l.program}, which tells the application '${e.app}' of ${e.tokens.len()} sign-out(s). Trying again in ten seconds")
 }

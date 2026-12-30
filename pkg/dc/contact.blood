@@ -79,7 +79,7 @@ fn Core.published_keys(c: Core, own: Vec<u8>) -> Vec<Vec<u8>> {
 }
 
 /// The entry of a server that has its public key, and what stands there.
-priv fn Core.key_entry(c: Core, dsa: u64) -> Option<(u64, Vec<str>)> {
+fn Core.key_entry(c: Core, dsa: u64) -> Option<(u64, Vec<str>)> {
     let .Some(k) = c.controller_of(dsa) else { return .None }
     let .Some(id) = c.dit.child_named(k.server, ENTRY) else { return .None }
     let .Some(o) = c.dit.get(id) else { return .None }
