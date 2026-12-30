@@ -30,16 +30,17 @@ Music promoted by http://onsound.eu/
 Licence: https://creativecommons.org/licenses/by/3.0/ - shortened and rearranged
 ```
 
-What the track may be used for is not said in one way everywhere:
+What the track may be used for is not said in one way everywhere. On 30 December 2026:
 
 | Where | What it says |
 |---|---|
-| [The artist's SoundCloud](https://soundcloud.com/alexproductionsmusic/powerful-trap-beat-by-alex-productions-no-copyright-music-extreme-car-trap-music-strong) | Creative Commons Attribution, which allows commercial use too |
-| [Chosic](https://www.chosic.com/download-audio/31959/), where this copy comes from | The same, version 3.0 |
+| [The artist's SoundCloud](https://soundcloud.com/alexproductionsmusic/powerful-trap-beat-by-alex-productions-no-copyright-music-extreme-car-trap-music-strong) | Creative Commons Attribution, without a version. That allows commercial use too |
+| [Chosic](https://www.chosic.com/download-audio/31959/), where this copy comes from | Version 3.0 of the same, by what a search engine shows of the page. It could not be opened by a program to check |
+| [Free Music Archive](https://freemusicarchive.org/music/alex-productions/single/powerful-trap-beat-strong/) | Creative Commons Attribution-NonCommercial 4.0, with a note by the artist that allows commercial use on social media and in videos that earn money |
 | [The artist's own site](https://onsound.eu/track/strong/) | Free with the credit on YouTube, the web and social media, commercial use included. [A paid licence](https://onsound.eu/licensing/) for advertising, podcasts, shops, games, radio, television and cinema |
 
-This project follows the narrower one, the artist's own site, and suggests that you do too. If you want to use the film for
-something in its last sentence, ask the artist first.
+This project follows the artist's own site and suggests that you do too. If you want to use the film for something that needs a
+paid licence there, ask the artist first.
 
 The film was made with [Bloodshot](https://github.com/anomalyco/bloodshot), which is written in Blood too.
 
