@@ -27,7 +27,8 @@ priv fn needs_card(mut v: ui.View<admin.Msg>, c: admin.Console, name: str, l: Lo
         strong(mut v, "h", "What the application has to know", l.text, 13.0)
         if c.provider.known && !c.provider.issuer.is_empty() { copy_line(mut v, "issuer", "Issuer, provider or discovery address", "issuer", c.provider.issuer, l) }
         copy_line(mut v, "id", "Client ID", "client ID", name, l)
-        prose(mut v, "how", "It also has to use the authorization code flow with PKCE (S256), and accept ES256 as the signature.", l.muted, INNER - 26.0)
+        let bare = c.has_open && c.open.kind == .App && c.open.entry.name() == name && admin.has_mark(c.open.entry, admin.NO_PKCE)
+        prose(mut v, "how", "It also has to use the authorization code flow${if bare { "" } else { " with PKCE (S256)" }}, and accept ES256 as the signature.", l.muted, INNER - 26.0)
     }
 }
 
