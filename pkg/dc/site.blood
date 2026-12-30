@@ -43,6 +43,13 @@ pub struct Site {
     /// What was given to web applications, by hash: codes and tokens.
     priv codes: Map<str, Code> = Map.new()
     priv tokens: Map<str, Grant> = Map.new()
+    /// The sessions that applications have from here, by the name that they know them by, and the news for them.
+    priv links: Map<str, Link> = Map.new()
+    priv notices: Vec<Notice> = []
+    /// Sessions that still have to be looked at in this round, and when it began: change number and time.
+    priv review: Vec<str> = []
+    priv reviewed: u64 = 0
+    priv reviewed_at: i64 = 0
 }
 
 pub fn Site.new() -> Site { Site { secret: [], visits: Map.new(), counts: Map.new() } }
@@ -149,13 +156,8 @@ priv fn Core.site_step(mut c: Core, q: http.Request) -> Answer needs { Store, Pu
         "/account/passkey" => c.by_passkey(std.json.decode<ByPasskey>(text) catch { _ => return bad }, visit_key(token))
         "/account/app" if c.config.openid => c.ask_for_app(std.json.decode<ForApp>(text) catch { _ => return bad })
         "/account/enter" if c.config.openid => c.enter_app(visit, visit_key(token), std.json.decode<ForApp>(text) catch { _ => return bad })
-        "/account/leave" => {
-            let _ = c.site.visits.remove(visit_key(token))
-            c.end_grants(visit_key(token))
-            let a = c.state(.None)
-            // An empty value that is over at once.
-            Answer { cookie: "; Max-Age=0", ..a }
-        }
+        "/account/bye" if c.config.openid => c.bye(visit, visit_key(token), std.json.decode<Bye>(text) catch { _ => return bad })
+        "/account/leave" => c.leave(visit_key(token))
         _ => {
             let .Some(v) = visit else { return no(403, "Sign in again.") }
             match q.path {
@@ -242,7 +244,7 @@ fn Core.passkeys_of(c: Core, o: dir.Obj) -> Vec<(Vec<u8>, passkey.Stored, passke
 
 priv fn made_id(d: passkey.Data) -> Vec<u8> { if d.made is .Some(m) { m.id.clone() } else { [] } }
 
-priv fn Core.state(c: Core, visit: Option<Visit>) -> Answer {
+fn Core.state(c: Core, visit: Option<Visit>) -> Answer {
     let s = State { domain: c.dit.dns_domain(), signed_in: false, name: "", account: "", by_passkey: false, room: false, passkeys: [] }
     if visit is .Some(v) {
         if c.dit.get(v.account) is .Some(o) {

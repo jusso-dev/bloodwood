@@ -1,0 +1,238 @@
+/// Signing out of web applications.
+///
+/// An application keeps a session of its own after a sign-in, often for hours. The server remembers which
+/// ones it began, and tells the application when one has to end: the person signs out in that browser, or the
+/// account may not go on (OpenID Connect Back-Channel Logout 1.0). An application can also send somebody here to
+/// sign out (OpenID Connect RP-Initiated Logout 1.0).
+///
+/// What a browser asks for ends sessions of that same browser and no others, whatever the request says.
+namespace dc
+
+/// How long an application's session is remembered. Few last longer than a day.
+pub const LINK_LIFE: i64 = 86400
+priv const MOST_LINKS: u64 = 20000
+/// How long a notice may be under way. The standard asks for two minutes at most.
+priv const NOTICE_LIFE: i64 = 120
+/// Notices that wait for an application that cannot be reached, how many of them, and how long.
+priv const MOST_NOTICES: u64 = 5000
+priv const NOTICE_WAIT: i64 = 600
+/// Sessions to look at in one go, once a second.
+priv const AT_A_TIME: u64 = 200
+
+/// A session that an application has because of a sign-in here.
+priv struct Link {
+    app: str
+    app_id: str
+    account: u64
+    /// The account's identifier, as the application knows it. It stays when the account is gone.
+    person: str
+    /// The browser, and how it was signed in.
+    visit: str
+    password: str
+    key: Vec<u8>
+    since: i64
+}
+
+/// An application that has to hear of the end of a session.
+priv struct Notice { app: str, app_id: str, person: str, session: str, at: i64 }
+
+/// Notices for one application, ready to be sent.
+pub struct Errands { pub app: str, pub url: str, pub tokens: Vec<str>, priv taken: Vec<Notice> = [] }
+
+@derive(std.Json)
+priv struct Bye { query: str, sure: bool }
+
+@derive(std.Json)
+priv struct ByeShown { app: str, ask: bool, go: str }
+
+/// The session that an application gets with this sign-in: the one it has from this browser already, or a new
+/// one. Empty when there is no place for more, and then the application is not told of its end.
+fn Core.link(mut c: Core, a: App, g: Grant, person: str) -> str needs { std.sys.Random } {
+    let mine: Vec<(i64, str)> = []
+    for k in c.site.links.keys() {
+        let .Some(l) = c.site.links.get_cloned(k) else { continue }
+        if l.account != g.account { continue }
+        if l.visit == g.visit && l.app_id == a.id {
+            let _ = c.site.links.insert(k.clone(), Link { password: g.password.clone(), key: g.key.clone(), since: c.dit.now, ..l.clone() })
+            return k.clone()
+        }
+        mine.push((l.since, k.clone()))
+    }
+    // Whoever knows a password must not be able to hide a session behind many others.
+    for k in oldest(mine) { c.unlink(k, "they have too many sessions, and this is the oldest") }
+    let now = c.dit.now
+    if c.site.links.len() >= MOST_LINKS { c.site.links.retain({ _, l => now - l.since < LINK_LIFE }) }
+    if c.site.links.len() >= MOST_LINKS {
+        c.log("the application '${a.name}' will not hear when this sign-in ends: there are too many")
+        return ""
+    }
+    let id = url64(std.sys.Random.bytes(16) catch { _ => return "" })
+    let _ = c.site.links.insert(id.clone(), Link { app: a.name.clone(), app_id: a.id.clone(), account: g.account, person: person.clone(), visit: g.visit.clone(), password: g.password.clone(), key: g.key.clone(), since: now })
+    id
+}
+
+/// End one application's session, and put the news for it in the queue.
+priv fn Core.unlink(mut c: Core, session: str, why: str) {
+    let .Some(l) = c.site.links.get_cloned(session) else { return }
+    let _ = c.site.links.remove(session)
+    // An application that is gone has no address any more, and one of the same name is another one.
+    let .Some(a) = c.app(l.app) else { return }
+    if a.id != l.app_id || a.sign_out.is_empty() { return }
+    let who = if c.dit.get(l.account) is .Some(o) { o.text(dir.A_SAM_ACCOUNT_NAME) } else { l.person.clone() }
+    if c.site.notices.len() >= MOST_NOTICES { return c.log("the application '${a.name}' does not hear that '$who' is signed out: too many notices are waiting") }
+    c.log("telling the application '${a.name}' that '$who' is signed out: $why")
+    c.site.notices.push(Notice { app: a.name.clone(), app_id: a.id.clone(), person: l.person.clone(), session: session.clone(), at: c.dit.now })
+}
+
+/// The sessions that applications have from one browser.
+priv fn Core.links_of(c: Core, visit: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in c.site.links.keys() { if c.site.links.get_cloned(k) is .Some(l) { if l.visit == visit { out.push(k.clone()) } } }
+    out
+}
+
+/// Somebody signed in again in the same browser. When it is somebody else, the first one's sessions end.
+fn Core.carry_links(mut c: Core, old: str, next: str, account: u64) {
+    for k in c.links_of(old) {
+        let .Some(l) = c.site.links.get_cloned(k) else { continue }
+        if l.account == account { let _ = c.site.links.insert(k.clone(), Link { visit: next.clone(), ..l.clone() }) } else { c.unlink(k, "somebody else signed in with that browser") }
+    }
+}
+
+/// Why an application's session cannot go on, if so.
+priv fn Core.link_over(c: Core, l: Link) -> Option<str> {
+    let .Some(o) = c.dit.get(l.account) else { return .Some("the account is gone") }
+    if c.dit.sign_in_refusal(o, false) is .Some(_) { return .Some("the account may not sign in any more") }
+    if password_mark(o) != l.password { return .Some("the password has changed, or has to be changed") }
+    if !l.key.is_empty() && !c.passkeys_of(o).any({ k => made_id(k.2) == l.key }) { return .Some("the passkey was removed") }
+    let .Some(a) = c.app(l.app) else { return .None }
+    if a.id == l.app_id && !c.may_use(a, l.account) { return .Some("the account is not in the application's group any more") }
+    .None
+}
+
+/// Look at some of the sessions, and end those that cannot go on. The server calls this once a second. A round
+/// begins when something in the directory has changed, and every minute, because accounts also expire.
+pub fn Core.review_links(mut c: Core) {
+    if !c.config.openid { return }
+    let now = c.dit.now
+    if c.site.review.is_empty() {
+        if c.site.links.is_empty() || (c.site.reviewed == c.dit.usn && now >= c.site.reviewed_at && now - c.site.reviewed_at < 60) { return }
+        c.site.reviewed = c.dit.usn
+        c.site.reviewed_at = now
+        for k in c.site.links.keys() { c.site.review.push(k.clone()) }
+    }
+    for _ in 0u64..AT_A_TIME {
+        let .Some(k) = (try c.site.review.pop()).ok() else { return }
+        let .Some(l) = c.site.links.get_cloned(k) else { continue }
+        let known = if c.app(l.app) is .Some(a) { a.id == l.app_id } else { false }
+        if !known || now - l.since >= LINK_LIFE {
+            let _ = c.site.links.remove(k)
+            continue
+        }
+        if c.link_over(l) is .Some(why) { c.unlink(k, why) }
+    }
+}
+
+/// Where this notice goes now. The application may have another address since, or be gone.
+priv fn Core.address_for(c: Core, n: Notice) -> str { if c.app(n.app) is .Some(a) { if a.id == n.app_id { return a.sign_out.clone() } }; "" }
+
+/// The next notices to send, for one application that is not in `busy`, signed now because they are good for
+/// two minutes only. What is left for it goes to the end of the queue, so that everybody gets a turn.
+pub fn Core.next_errands(mut c: Core, busy: Vec<str>, most: u64) -> Option<Errands> needs { TokenKey, std.sys.Random } {
+    let now = c.dit.now
+    let late: Vec<str> = []
+    for n in c.site.notices { if now - n.at >= NOTICE_WAIT && !late.contains(n.app) { late.push(n.app.clone()) } }
+    if !late.is_empty() {
+        c.site.notices.retain({ n => now - n.at < NOTICE_WAIT })
+        for a in late { c.log("the application '$a' has news of sign-outs that waited for ten minutes, so it was dropped. Sessions there go on until it ends them") }
+    }
+    if c.site.notices.is_empty() { return .None }
+    let point = TokenKey.point()
+    if point.len() != 65 { return .None }
+    let app: str = ""
+    let url: str = ""
+    for n in c.site.notices {
+        if busy.contains(n.app) { continue }
+        url = c.address_for(n)
+        app = n.app.clone()
+        break
+    }
+    if app.is_empty() { return .None }
+    let out = Errands { app: app.clone(), url: url.clone(), tokens: [] }
+    let left: Vec<Notice> = []
+    let later: Vec<Notice> = []
+    for n in c.site.notices {
+        if n.app != app {
+            left.push(n.clone())
+            continue
+        }
+        // Nobody wants to hear of this one any more.
+        if c.address_for(n).is_empty() { continue }
+        if out.tokens.len() >= most || c.address_for(n) != url {
+            later.push(n.clone())
+            continue
+        }
+        let id = std.sys.Random.bytes(16) catch { _ => return .None }
+        let what = openid.Members.new()
+        what.object(openid.SIGNED_OUT, openid.Members.new())
+        let m = openid.Members.new()
+        m.text("iss", c.issuer())
+        m.text("aud", n.app)
+        m.number("iat", now)
+        m.number("exp", now + NOTICE_LIFE)
+        m.text("jti", url64(id))
+        m.text("sub", n.person)
+        m.text("sid", n.session)
+        m.object("events", what)
+        let front = openid.to_sign(point, "logout+jwt", m.done())
+        let seal = TokenKey.seal(std.bytes.of_str(front))
+        if seal.len() != 64 { return .None }
+        out.tokens.push(openid.signed(front, seal))
+        out.taken.push(n.clone())
+    }
+    for n in later { left.push(n.clone()) }
+    c.site.notices = left
+    // The first one had no address any more. The next may have.
+    if out.tokens.is_empty() { return c.next_errands(busy, most) }
+    .Some(out)
+}
+
+/// These could not be handed over. They wait again, as long as they would have.
+pub fn Core.put_back(mut c: Core, e: Errands) { for n in e.taken { c.site.notices.push(n.clone()) } }
+
+/// End everything that this browser has here and in applications.
+fn Core.leave(mut c: Core, browser: str) -> Answer {
+    let _ = c.site.visits.remove(browser)
+    c.end_grants(browser)
+    for k in c.links_of(browser) { c.unlink(k, "they signed out") }
+    let a = c.state(.None)
+    // An empty value that is over at once.
+    Answer { cookie: "; Max-Age=0", ..a }
+}
+
+/// An application sent somebody here to sign out. The person is asked first, unless the application shows that
+/// the session it means is one of this very browser. Any page on the web can send people here.
+fn Core.bye(mut c: Core, visit: Option<Visit>, browser: str, p: Bye) -> Answer {
+    if p.query.len() > 8000 { return no(400, "The request is too long.") }
+    let f = openid.read_form(p.query) catch { openid.Bad { why } => return no(400, "The request cannot be read: $why.") }
+    let hint = openid.hinted_session(openid.field(f, "id_token_hint"))
+    let name = openid.field(f, "client_id")
+    if name.is_empty() { name = hint.0.clone() } else if !hint.0.is_empty() && hint.0 != name { return no(400, "The request names two applications.") }
+    let app = c.app(name)
+    if !name.is_empty() && app.is_none() { return no(400, "There is no application with this client ID.") }
+    let title: str = if app is .Some(a) { a.title.clone() } else { "" }
+    let back = openid.field(f, "post_logout_redirect_uri")
+    let go: str = ""
+    if !back.is_empty() {
+        let known = if app is .Some(a) { a.after.contains(back) } else { false }
+        if !known { return no(400, "${if title.is_empty() { "The application" } else { title }} is not registered for the address that it wants you to go to after signing out.") }
+        let state = openid.field(f, "state")
+        go = if state.is_empty() { back.clone() } else { openid.with_fields(back, [("state", state)]) }
+    }
+    if visit.is_none() && c.links_of(browser).is_empty() { return Answer { status: 200, body: std.json.encode(ByeShown { app: title, ask: false, go }) } }
+    let sure = p.sure
+    if app is .Some(a) { if c.site.links.get_cloned(hint.1) is .Some(l) { if l.visit == browser && l.app_id == a.id { sure = true } } }
+    if !sure { return Answer { status: 200, body: std.json.encode(ByeShown { app: title, ask: true, go: "" }) } }
+    let a = c.leave(browser)
+    Answer { body: std.json.encode(ByeShown { app: title, ask: false, go }), ..a }
+}

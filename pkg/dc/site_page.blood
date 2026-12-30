@@ -37,6 +37,12 @@ priv const PAGE: str = r"<!doctype html>
 </form>
 </section>
 
+<section id='bye' hidden>
+<h1 id='byetitle' tabindex='-1'>Sign out</h1>
+<p id='byetext' class='quiet'></p>
+<div id='byerow' class='row'><button id='stay'>Stay signed in</button><button id='go' class='main'>Sign out</button></div>
+</section>
+
 <section id='inside' hidden>
 <div class='who'><div><h1 id='shown' tabindex='-1'></h1><p id='account' class='quiet'></p></div><button id='leave'>Sign out</button></div>
 <h2>Passkeys</h2>
@@ -155,7 +161,7 @@ async function run(work) {
     // Switching the button off took the focus from it. Put it back, or at the top of what is there now.
     if (!document.activeElement || document.activeElement === document.body) {
       if (from && from !== document.body && from.isConnected && from.offsetParent !== null) from.focus();
-      else (at('inside').hidden ? document.querySelector('#outside h1') : at('shown')).focus();
+      else (!at('bye').hidden ? at('byetitle') : at('inside').hidden ? document.querySelector('#outside h1') : at('shown')).focus();
     }
     document.querySelector('main').setAttribute('aria-busy', 'false');
   }
@@ -243,7 +249,24 @@ async function signedIn(s) {
   }
 }
 
+// An application sent the person here to sign out. The server says whether to ask first, and where to go then.
+async function bye(sure) {
+  const r = await ask('bye', { query: location.search.slice(1), sure });
+  if (r.go) {
+    location.replace(r.go);
+    await new Promise(() => {});
+  }
+  const name = r.app || 'the application that sent you here';
+  document.title = 'Sign out';
+  at('byetitle').textContent = r.ask ? 'Sign out?' : 'You are signed out';
+  at('byetext').textContent = r.ask ? 'This signs you out of ' + name + ', and of everything else that you signed in to from here with this browser.'
+    : 'Applications that can hear of it end your session too. If one still knows you, close the browser.';
+  at('byerow').hidden = !r.ask;
+  at('bye').hidden = false;
+}
+
 function show(s) {
+  at('bye').hidden = true;
   at('outside').hidden = s.signed_in;
   at('inside').hidden = !s.signed_in || !!app;
   at('use').hidden = !able;
@@ -297,12 +320,21 @@ at('add').onsubmit = e => {
   });
 };
 
+at('go').onclick = () => run(() => bye(true));
+at('stay').onclick = () => { location.href = '/account'; };
 at('leave').onclick = () => run(async () => { show(await ask('leave')); });
 
 // Coming back with the browser's button finds the page as it was left: busy.
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 run(async () => {
+  if (location.pathname === '/openid/logout') {
+    try { return await bye(false); } catch (e) {
+      // Whatever is wrong with the request, the way to sign out is there.
+      show(await ask('state'));
+      throw e;
+    }
+  }
   if (location.pathname === '/openid/authorize') {
     app = { query: location.search.slice(1), since: '' };
     if (await forApp()) return;

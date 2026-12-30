@@ -1,0 +1,260 @@
+/// Telling web applications that a session is over.
+///
+/// The server does not do it itself: finding an address by name waits for as long as the system's resolver
+/// likes, and everybody else would wait too. It starts this same program once more for each application that has
+/// to hear something, and hands it the signed notices on standard input. That program may take its time.
+namespace bloodwood
+
+/// A program that is telling one application.
+pub struct Teller {
+    app: str
+    child: std.sys.IoChild
+}
+
+/// How many applications to tell at once, and how many notices one program carries.
+priv const MOST_TELLERS: u64 = 16
+priv const MOST_AT_ONCE: u64 = 16
+/// A notice is good for two minutes. After that nobody has to try any more.
+priv const TELL_NS: u64 = 110_000_000_000
+/// Seconds to wait before each new try.
+priv const PAUSES: [i64; 4] = [2, 8, 20, 45]
+/// How long to wait for a connection, and for an answer.
+priv const CONNECT_S: i64 = 5
+priv const ANSWER_NS: u64 = 10_000_000_000
+
+/// Where this program is, for starting it again.
+pub fn own_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    let name: str = if std.os.argv0_bytes() is .Some(b) { b.to_str() ?? "" } else { "" }
+    if name.is_empty() { return "bloodwood" }
+    if name.contains("/") { return name }
+    std.sys.which(name, .BinaryOnly) ?? name
+}
+
+/// Look after the programs that are at work, and start others for applications that have to hear something.
+pub fn Loop.tell_apps(mut l: Loop) needs { std.sys.Process, std.sys.Random } {
+    let busy: Vec<str> = []
+    for i in 0..l.tellers.len() {
+        let .Some(t) = std.mem.replace(mut l.tellers[i], .None) else { continue }
+        if (try t.child.try_wait()).ok() is .Some(.None) {
+            busy.push(t.app.clone())
+            l.put_teller(i, move t)
+            continue
+        }
+        let Teller { child, .. } = move t
+        let _ = try child.close_exit()
+    }
+    if l.tick < l.tell_at { return }
+    let key = l.openid_key.clone()
+    while busy.len() < MOST_TELLERS {
+        let .Some(e) = (provide { SealWith(key) } { l.core.next_errands(busy, MOST_AT_ONCE) }) else { return }
+        busy.push(e.app.clone())
+        let cmd = std.sys.command(l.program)
+        cmd.args = ["tell-application", "--home", l.home.clone()]
+        let how = std.sys.SpawnOptions.piped()
+        how.stdout = .Null
+        how.stderr = .Inherit
+        let child = std.sys.spawn_io(cmd, how) catch { _ => return l.tell_later(e) }
+        // Less than a pipe holds, so this does not wait.
+        let sent = (try child.write_all(std.bytes.of_str("${e.app}\n${e.url}\n${std.text.join(e.tokens, "\n")}\n"))).is_ok()
+        child.close_stdin()
+        if !sent {
+            child.abort()
+            return l.tell_later(e)
+        }
+        let at = l.tellers.len()
+        for i in 0..l.tellers.len() { if l.tellers[i].is_none() { at = i; break } }
+        if at == l.tellers.len() { l.tellers.push(.None) }
+        l.put_teller(at, Teller { app: e.app.clone(), child })
+    }
+}
+
+/// The system has no room for another program, or this one's file is not there. The notices wait, and so does the
+/// next try, or it would fill the log.
+priv fn Loop.tell_later(mut l: Loop, e: dc.Errands) {
+    l.core.put_back(e)
+    l.tell_at = l.tick + 10
+    l.core.log("cannot start ${l.program}, which tells the application '${e.app}' of ${e.tokens.len()} sign-out(s). Trying again in ten seconds")
+}
+
+priv fn Loop.put_teller(mut l: Loop, i: u64, move t: Teller) needs { std.sys.Process } {
+    if std.mem.replace(mut l.tellers[i], .Some(t)) is .Some(old) {
+        let Teller { child, .. } = move old
+        child.abort()
+    }
+}
+
+/// The server stops, and these with it.
+pub fn close_tellers(move list: Vec<Option<Teller>>) needs { std.sys.Process } {
+    for x in move list {
+        if move x is .Some(t) {
+            let Teller { child, .. } = move t
+            child.abort()
+        }
+    }
+}
+
+/// How one try went.
+priv enum Told {
+    Yes
+    /// The application answered, and trying again would not change its mind.
+    No { why: str }
+    /// It could not take this one now.
+    Later { why: str }
+    /// It could not be reached at all, so the others need not be tried now either.
+    Away { why: str }
+}
+
+/// `bloodwood tell-application`: the server starts this. Standard input has the application, its address and
+/// one notice on each line.
+pub fn tell_application(home: str) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let all = std.sys.Stdio.read_all_bytes(65536) catch { _ => fail failure("Cannot read standard input") }
+    let lines = (all.to_str() catch { _ => fail failure("Standard input is not text") }).split("\n")
+    if lines.len() < 3 || !openid.is_good_sign_out(lines[1]) { fail failure("tell-application is for the server's own use") }
+    let app = safe(lines[0])
+    let until = std.sys.Clock.now() + TELL_NS
+    let said: str = ""
+    let left: Vec<str> = []
+    for i in 2u64..lines.len() { if !lines[i].is_empty() { left.push(lines[i].clone()) } }
+    let round: u64 = 0
+    loop {
+        let again: Vec<str> = []
+        let away = false
+        for t in left {
+            if away || std.sys.Clock.now() >= until {
+                again.push(t.clone())
+                continue
+            }
+            let problem: str = ""
+            match tell_once(home, lines[1], t) {
+                .Yes => note("the application '$app' was told that a session is over")
+                .No { why } => note("the application '$app' did not take the news of a sign-out: $why")
+                .Later { why } => {
+                    problem = why.clone()
+                    again.push(t.clone())
+                }
+                .Away { why } => {
+                    problem = why.clone()
+                    away = true
+                    again.push(t.clone())
+                }
+            }
+            if !problem.is_empty() && problem != said {
+                said = problem
+                note("the application '$app' cannot be told of a sign-out yet: $said")
+            }
+        }
+        left = again
+        if left.is_empty() { return }
+        if round >= PAUSES.len() || std.sys.Clock.now() + PAUSES[round].to_u64() * 1_000_000_000 >= until {
+            note("the application '$app' was NOT told of ${left.len()} sign-out(s). Sessions there go on until it ends them")
+            return
+        }
+        std.sys.Clock.sleep(std.time.seconds(PAUSES[round]))
+        round += 1
+    }
+}
+
+/// A line in the server's own output, in its form.
+priv fn note(line: str) needs { std.sys.Stdio, std.sys.Clock } { std.sys.Stdio.eprintln("${dir.format_time(std.sys.Clock.wall().ns / 1_000_000_000)} ${safe(line)}") }
+
+/// The authorities that may vouch for applications: those in `tls/applications.pem` if that file is there, and
+/// otherwise the system's.
+priv fn application_roots(home: str) -> tls.TrustStore needs { std.sys.Fs, std.sys.TlsRoots } fails { Failure } {
+    let path = "$home/tls/applications.pem"
+    if std.sys.Fs.exists(path) ?? false {
+        let pem = std.sys.Fs.read(path) catch { _ => fail failure("$path cannot be read") }
+        let t = tls.TrustStore.from_pem(pem) catch { _ => fail failure("$path is damaged") }
+        if t.len() == 0 { fail failure("$path has no certificate in it") }
+        return t
+    }
+    tls.TrustStore.system() catch { _ => fail failure("the system's list of authorities cannot be read") }
+}
+
+/// What is wrong with a TLS connection, for somebody who has to put it right.
+priv fn tls_problem(host: str, e: tls.Error) -> str {
+    match e {
+        .Cert { fault, .. } => match fault {
+            .UnknownIssuer => "$host has a certificate from an authority that is not trusted here"
+            .NameMismatch => "the certificate that $host shows is for another name"
+            .Expired => "the certificate of $host has expired"
+            .NotYetValid => "the certificate of $host is not valid yet"
+            _ => "the certificate of $host cannot be accepted ($fault)"
+        }
+        .Alert { .. } | .Protocol { .. } => "$host and this server do not agree on TLS. It has to offer TLS 1.3"
+        _ => "$host ended the connection while TLS was set up"
+    }
+}
+
+/// A connection to the first of these addresses that takes one.
+priv fn first_that_answers(list: Vec<str>, port: u16) -> Option<std.os.Fd> needs { std.sys.Net } {
+    for a in list {
+        let to = std.sys.SocketAddr.parse_ip(a, port) catch { _ => continue }
+        let fd = std.sys.Net.connect(to, .Some(std.os.Timespec { sec: CONNECT_S, nsec: 0 })) catch { _ => continue }
+        return .Some(fd)
+    }
+    .None
+}
+
+priv fn tell_once(home: str, url: str, token: str) -> Told needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, std.sys.Clock } {
+    let (name, port, path) = openid.host_and_port(url)
+    let host = std.text.ascii_lower_str(name)
+    let roots = application_roots(home) catch { Failure { text } => return .Away { why: text } }
+    let found = std.sys.Dns.resolve(host) catch { _ => return .Away { why: "the name $host is not known here" } }
+    let .Some(line) = first_that_answers(found, port) else { return .Away { why: "$host port $port does not answer" } }
+    let _ = try std.sys.Net.set_nonblocking(line, true)
+    let seed: [u8; 32] = [0; 32]
+    let r = std.sys.Random.bytes(32) catch { _ => {
+        std.sys.Net.close_quiet(move line)
+        return .Away { why: "the system has no random bytes" }
+    } }
+    for i in 0u64..32 { seed[i] = r[i] }
+    let until = std.sys.Clock.now() + ANSWER_NS
+    let hs = tls.io.Handshake.client_manual(tls.ClientConfig { server_name: .Dns(host.clone()), roots }, move line, seed, std.sys.Clock.wall())
+    let stream = loop {
+        let next = hs.advance() catch { e => return .Away { why: tls_problem(host, e) } }
+        match move next {
+            .Open { stream } => break stream
+            .Waiting { hs: w } => {
+                if std.sys.Clock.now() > until {
+                    w.close()
+                    return .Away { why: "$host does not answer" }
+                }
+                std.sys.Clock.sleep(std.time.millis(5))
+                hs = w
+            }
+        }
+    }
+    let body = "logout_token=$token"
+    let out = std.bytes.of_str("POST $path HTTP/1.1\r\nHost: $host${if port == 443 { "" } else { ":$port" }}\r\nUser-Agent: Bloodwood\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
+    let sent: u64 = 0
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    let answer: Told = .Later { why: "$host closed the connection without an answer" }
+    loop {
+        if sent < out.len() {
+            let w = stream.write(out.view_of()[sent..])
+            let (next, flow) = move w
+            stream = next
+            if flow is .Moved { n } { sent += n }
+        }
+        let x = stream.read(mut got)
+        let (next, flow) = move x
+        stream = next
+        if http.status_of(got.view_of()) is .Some(status) {
+            answer = if status == 200 || status == 204 { .Yes } else if status >= 500 || status == 429 { .Later { why: "$host answers with $status" } } else { .No { why: "$host answers with $status" } }
+            break
+        }
+        // The first line is all that counts, and it is a short one.
+        if got.len() > 4096 {
+            answer = .No { why: "$host does not speak HTTP" }
+            break
+        }
+        if flow is .Ended | .Failed { .. } { break }
+        if std.sys.Clock.now() > until {
+            answer = .Later { why: "$host does not answer" }
+            break
+        }
+        if flow is .Blocked { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    stream.close()
+    answer
+}

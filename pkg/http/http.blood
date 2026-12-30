@@ -97,6 +97,22 @@ pub fn read(d: [u8], max_body: u64) -> Step {
     .Got { request: r }
 }
 
+/// The status in the first line of a server's answer, once that line is complete.
+pub fn status_of(d: [u8]) -> Option<u32> {
+    let end: u64 = 0
+    while end < d.len() && d[end] != '\n' { end += 1 }
+    if end == d.len() || end < 12 { return .None }
+    let version = d[..9]
+    if version != b"HTTP/1.1 " && version != b"HTTP/1.0 " { return .None }
+    let n: u32 = 0
+    for i in 9u64..12 {
+        if d[i] < '0' || d[i] > '9' { return .None }
+        n = n * 10 + (d[i] - '0').to_u32()
+    }
+    if d[12] != ' ' && d[12] != '\r' && d[12] != '\n' { return .None }
+    .Some(n)
+}
+
 priv fn reason(status: u32) -> str {
     match status {
         200 => "OK"

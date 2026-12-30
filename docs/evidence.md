@@ -49,7 +49,7 @@ client did what.
 | Files and remote calls | Samba `smbclient`, `rpcclient`, `net` and `samba-tool`, Impacket |
 | Web services | Microsoft's WCF client for .NET |
 | Passkeys and the account site | Chromium and Firefox, with simulated authenticators |
-| Web applications | Apache with `mod_auth_openidc`, in both browsers |
+| Web applications, with signing out of them | Apache with `mod_auth_openidc`, in both browsers |
 
 ## Everything else
 

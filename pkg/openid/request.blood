@@ -30,6 +30,29 @@ pub fn is_good_redirect(url: str) -> bool {
     !host.is_empty() && !host.starts_with(".")
 }
 
+/// Whether an application can be told of sign-outs at this address. The server goes there by itself, so it has to
+/// have a name that a certificate can vouch for.
+pub fn is_good_sign_out(url: str) -> bool {
+    if !url.starts_with("https://") || !is_good_redirect(url) { return false }
+    let host = host_and_port(url).0
+    if host.starts_with("[") || host.ends_with(".") || host.contains("..") { return false }
+    for c in std.bytes.of_str(host) { if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { return true } }
+    false
+}
+
+/// The host, the port, and everything after them, of an address that starts with `https://` and is good.
+pub fn host_and_port(url: str) -> (str, u16, str) {
+    let rest: str = url[8..].clone()
+    let end = std.num.min(rest.find("/") ?? rest.len(), rest.find("?") ?? rest.len())
+    let at: str = rest[..end].clone()
+    let path: str = rest[end..].clone()
+    if !path.starts_with("/") { path = "/$path" }
+    if at.starts_with("[") { return (at, 443, path) }
+    let cut = at.find(":") ?? at.len()
+    let port = if cut < at.len() { std.num.parse_i64(at[cut + 1..].clone()) ?? 443 } else { 443 }
+    (at[..cut].clone(), port.to_u16(), path)
+}
+
 /// An address on this very computer without its port. A program there gets another port each time it runs
 /// (RFC 8252 section 7.3).
 priv fn without_port(url: str) -> Option<str> {
@@ -62,6 +85,18 @@ priv fn hinted(token: str) -> str {
     if p.len() != 3 { return "" }
     let raw = std.enc.base64_decode_vec(std.bytes.of_str(p[1]), .UrlNoPad) catch { _ => return "" }
     try { std.json.Cursor.new(raw).field("sub")?.as_str()? } catch { std.json.Bad { .. } => "" }
+}
+
+/// The application and the session that an ID token was made for, as it says. Nobody has checked the token
+/// here either: the session has to be one that this browser has.
+pub fn hinted_session(token: str) -> (str, str) {
+    let none = ("", "")
+    let p = token.split(".")
+    if p.len() != 3 { return none }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(p[1]), .UrlNoPad) catch { _ => return none }
+    let app = try { std.json.Cursor.new(raw).field("aud")?.as_str()? } catch { std.json.Bad { .. } => return none }
+    let session = try { std.json.Cursor.new(raw).field("sid")?.as_str()? } catch { std.json.Bad { .. } => "" }
+    (app, session)
 }
 
 /// A request for a sign-in that keeps to the rules.

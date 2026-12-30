@@ -62,7 +62,7 @@ Everything here has been used by software that Bloodwood did not write.
 | Password sign-in with SPAKE, which gives a listener nothing to try passwords against | MIT Kerberos |
 | Kerberos over HTTPS, for people outside the network (off by default) | MIT Kerberos |
 | Passkeys: a small site where people add them, sign in and remove them (off by default) | Chromium and Firefox, with simulated authenticators |
-| OpenID Connect, so that web applications sign people in with their account (off by default) | Apache `mod_auth_openidc`, Chromium and Firefox |
+| OpenID Connect, so that web applications sign people in with their account, and hear when they sign out or leave (off by default) | Apache `mod_auth_openidc`, Chromium and Firefox |
 | Kerberos armoring (FAST), which hides sign-ins and can be required | MIT Kerberos |
 | Sign-in with certificates, such as those on smart cards (PKINIT), over P-256 or the 2048-bit group | MIT Kerberos, with OpenSSL as the authority |
 | Following changes with DirSync and change notifications | ldap3 |
@@ -94,7 +94,7 @@ access control lists with inheritance, AdminSDHolder protection, Protected
 Users, tombstones, a recycle bin that restores group membership, and schema extension over LDAP.
 
 The [roadmap](ROADMAP.md) lists every Active Directory feature found so far,
-with sources and an honest status for each. Of 6,380 items, about 950 work and
+with sources and an honest status for each. Of 6,382 items, about 950 work and
 have tests, about 620 are partial, 315 are legacy and left out on purpose, and
 **the rest are not started**. The large missing pieces are trusts with Windows domains, replication with Windows servers,
 issuing certificates, and the AD LDS, AD CS, AD FS and AD RMS roles.

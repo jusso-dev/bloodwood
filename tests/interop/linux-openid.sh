@@ -5,18 +5,13 @@
 echo "127.0.0.1 wiki.example.test vault.example.test" >> /etc/hosts
 # Apache asks the server itself, and checks its certificate like the browsers do.
 cp $ca /usr/local/share/ca-certificates/lab.crt && update-ca-certificates > /dev/null 2>&1
-{
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout /tmp/apps-ca.key -out /etc/apps-ca.pem -days 5 -subj "/CN=Test applications" -addext "keyUsage=critical,keyCertSign"
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout /etc/ssl/private/apps.key -out /tmp/apps.csr -subj "/CN=wiki.example.test"
-    printf 'subjectAltName=DNS:wiki.example.test,DNS:vault.example.test\nextendedKeyUsage=serverAuth\n' > /tmp/apps.ext
-    openssl x509 -req -in /tmp/apps.csr -CA /etc/apps-ca.pem -CAkey /tmp/apps-ca.key -days 5 -extfile /tmp/apps.ext -out /etc/ssl/certs/apps.pem
-    chmod 644 /etc/apps-ca.pem
-} > /tmp/made.log 2>&1 || { cat /tmp/made.log; exit 1; }
+cp "/t/work/$O/apps-ca.pem" /etc/apps-ca.pem && cp "/t/work/$O/apps.pem" /etc/ssl/certs/apps.pem && cp "/t/work/$O/apps.key" /etc/ssl/private/apps.key || exit 1
+chmod 644 /etc/apps-ca.pem
 trust apps /etc/apps-ca.pem
 a2enmod -q ssl cgid auth_openidc > /dev/null
 a2dissite -q 000-default > /dev/null
 echo "Listen 9443" > /etc/apache2/ports.conf; echo "Listen 9444" >> /etc/apache2/ports.conf
-mkdir -p /srv/app
+mkdir -p /srv/app /talk; chmod 777 /talk
 cat > /srv/app/who <<'CGI'
 #!/bin/sh
 printf 'Content-Type: text/plain\r\n\r\n'
@@ -28,10 +23,15 @@ cat > /srv/app/sorry <<'CGI'
 printf 'Content-Type: text/plain\r\n\r\n'
 echo "turned away: $REDIRECT_OIDC_ERROR: $REDIRECT_OIDC_ERROR_DESC"
 CGI
-chmod 755 /srv/app/who /srv/app/sorry
+cat > /srv/app/bye <<'CGI'
+#!/bin/sh
+printf 'Content-Type: text/plain\r\n\r\n'
+echo "signed out of the wiki"
+CGI
+chmod 755 /srv/app/who /srv/app/sorry /srv/app/bye
 site() { # name, port, how it sends its secret
     cat <<CONF
-<VirtualHost 127.0.0.1:$2>
+<VirtualHost *:$2>
   ServerName $1.example.test
   SSLEngine on
   SSLCertificateFile /etc/ssl/certs/apps.pem
@@ -49,16 +49,17 @@ site() { # name, port, how it sends its secret
   OIDCPassClaimsAs environment
   ScriptAlias /who /srv/app/who
   ScriptAlias /sorry /srv/app/sorry
+  ScriptAlias /bye /srv/app/bye
   ErrorDocument 500 /sorry
   ErrorDocument 400 /sorry
   <Location />
     AuthType openid-connect
     Require valid-user
   </Location>
-  <Location /sorry>
+  <LocationMatch "^/(sorry|bye)$">
     AuthType None
     Require all granted
-  </Location>
+  </LocationMatch>
 </VirtualHost>
 CONF
 }

@@ -139,6 +139,11 @@ pub struct Loop {
     interval: i64
     /// Signs tokens for web applications. Empty when that is off.
     openid_key: Vec<u8> = []
+    /// Programs that tell applications of sign-outs, and where this program is.
+    tellers: Vec<Option<Teller>> = []
+    program: str = ""
+    /// After one could not be started: when to try again.
+    tell_at: i64 = 0
     /// Pass on Kerberos messages that come over HTTPS.
     relays: bool = false
     /// The change number when policy folders were last checked.
@@ -221,8 +226,8 @@ priv fn Loop.open(mut l: Loop, mut poller: std.sys.Poller, s: Settings, local_pa
 }
 
 /// Serve until SIGINT or SIGTERM.
-pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec<u8>, home: str, machine_password: str, partners: Vec<dc.Partner>, signals: std.sys.SignalWatcher)
-    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals }
+pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServer, secret: Vec<u8>, home: str, machine_password: str, partners: Vec<dc.Partner>, signals: std.sys.SignalWatcher)
+    needs { dc.Store, dc.Files, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Process }
     fails { Failure }
 {
     let ip = std.sys.Ipv4Addr.parse(s.listen) catch { _ => fail failure("listen must be an IPv4 address") }
@@ -238,7 +243,7 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
     }
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
     let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), max_conns: MAX_CONNS, max_asks: 256,
-        pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), secret: secret.clone(), interval: s.replicate_seconds, relays: s.kdc_proxy, openid_key: if s.openid { openid_secret(home)? } else { [] } }
+        pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), secret: secret.clone(), interval: s.replicate_seconds, relays: s.kdc_proxy, program: program.clone(), openid_key: if s.openid { openid_secret(home)? } else { [] } }
     if (try l.open(mut poller, s, local_path)) is .Err(why) {
         l.close(mut poller)
         fail why
@@ -325,6 +330,8 @@ pub fn serve(move core: dc.Core, s: Settings, server: tls.TlsServer, secret: Vec
         if l.tick != l.swept {
             l.swept = l.tick
             l.end_slow_proxies(mut poller)
+            l.core.review_links()
+            if s.openid { l.tell_apps() }
         }
         if l.tick >= next_chore {
             l.sweep(mut poller)
@@ -378,8 +385,9 @@ priv fn write_dns(home: str, mut core: dc.Core) -> bool needs { std.sys.Fs, dc.S
 }
 
 /// Close every socket.
-priv fn Loop.close(move l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
-    let Loop { listeners, datagrams, conns, asks, .. } = move l
+priv fn Loop.close(move l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Process } {
+    let Loop { listeners, datagrams, conns, asks, tellers, .. } = move l
+    close_tellers(move tellers)
     close_asks(move asks)
     for x in move listeners { std.sys.Net.close_quiet(move x.fd) }
     for x in move datagrams { std.sys.Net.close_quiet(move x.fd) }

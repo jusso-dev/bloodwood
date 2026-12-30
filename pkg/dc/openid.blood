@@ -37,6 +37,9 @@ priv struct App {
     secret: str
     /// Only members of one of these groups may use it. None means everybody.
     groups: Vec<sec.Sid>
+    /// Where it wants to hear of sign-outs, and where people may go after one.
+    sign_out: str = ""
+    after: Vec<str> = []
 }
 
 /// What a sign-in gives an application.
@@ -76,7 +79,7 @@ priv struct Onward { go: str }
 
 pub fn is_openid(path: str) -> bool { path.starts_with("/openid/") || path == "/.well-known/openid-configuration" || path == "/.well-known/oauth-authorization-server" }
 
-priv fn Core.issuer(c: Core) -> str { c.config.passkey_origins.get_cloned(0) ?? "" }
+fn Core.issuer(c: Core) -> str { c.config.passkey_origins.get_cloned(0) ?? "" }
 
 priv fn Core.texts(c: Core, o: dir.Obj, attr: str) -> Vec<str> {
     let .Some(a) = c.dit.schema.attr_id(attr) else { return [] }
@@ -84,7 +87,7 @@ priv fn Core.texts(c: Core, o: dir.Obj, attr: str) -> Vec<str> {
 }
 
 /// The application with this client ID.
-priv fn Core.app(c: Core, name: str) -> Option<App> {
+fn Core.app(c: Core, name: str) -> Option<App> {
     if name.is_empty() || name.len() > 64 { return .None }
     let d = c.dit
     let .Some(services) = d.child_named(d.heads.config, "Services") else { return .None }
@@ -100,6 +103,8 @@ priv fn Core.app(c: Core, name: str) -> Option<App> {
     for k in c.texts(o, "keywords") {
         if k == "public" { open = true }
         if k.starts_with("secret=") && k.len() == 71 { a.secret = k[7..].clone() }
+        if k.starts_with("sign-out=") && openid.is_good_sign_out(k[9..].clone()) { a.sign_out = k[9..].clone() }
+        if k.starts_with("after=") && openid.is_good_redirect(k[6..].clone()) { a.after.push(k[6..].clone()) }
         if k.starts_with("group=") {
             // One that cannot be read lets nobody in, rather than everybody.
             a.groups.push((try sec.Sid.parse(k[6..].clone())).ok() ?? sec.Sid.from_parts(0, [0]))
@@ -110,7 +115,7 @@ priv fn Core.app(c: Core, name: str) -> Option<App> {
 }
 
 /// Whether an account may use an application.
-priv fn Core.may_use(c: Core, a: App, account: u64) -> bool {
+fn Core.may_use(c: Core, a: App, account: u64) -> bool {
     if a.groups.is_empty() { return true }
     for g in c.dit.groups_of(account) { if c.dit.get(g) is .Some(o) { if o.sid() is .Some(s) { if a.groups.contains(s) { return true } } } }
     false
@@ -219,6 +224,7 @@ priv fn oldest(list: Vec<(i64, str)>) -> Vec<str> {
 /// Somebody signed in again in the same browser, so signing out there has to end what came before as well.
 /// When it is somebody else, that ends now.
 fn Core.carry_grants(mut c: Core, old: str, next: str, account: u64) {
+    c.carry_links(old, next, account)
     for k in c.site.codes.keys() {
         let .Some(x) = c.site.codes.get_cloned(k) else { continue }
         if x.grant.visit != old { continue }
@@ -264,13 +270,13 @@ pub fn Core.answer_openid(mut c: Core, q: http.Request) -> Vec<u8> needs { Store
             of(200, openid.key_set(p))
         }
         // The account site's page does the rest, and asks what this is about.
-        "/openid/authorize" => {
+        "/openid/authorize" | "/openid/logout" => {
             // An application may also send its request as a form. The page reads it from its address.
             if q.method == "POST" {
                 let text = std.text.from_utf8_slice(q.body) catch { _ => return of(400, "{}") }
                 let f = openid.read_form(text) catch { _ => return of(400, "{}") }
                 let h = guarded("")
-                h.push(("Location", openid.with_fields("/openid/authorize", f)))
+                h.push(("Location", openid.with_fields(q.path, f)))
                 return if q.body.len() > 6000 { of(400, "{}") } else { http.respond_with(303, "", h, []) }
             }
             if q.method != "GET" { return of(405, "{}") }
@@ -307,6 +313,7 @@ priv fn Core.metadata(c: Core) -> str {
     m.text("authorization_endpoint", "$at/openid/authorize")
     m.text("token_endpoint", "$at/openid/token")
     m.text("userinfo_endpoint", "$at/openid/userinfo")
+    m.text("end_session_endpoint", "$at/openid/logout")
     m.text("jwks_uri", "$at/openid/keys")
     m.list("scopes_supported", openid.SCOPES.to_vec())
     m.list("response_types_supported", ["code"])
@@ -317,8 +324,10 @@ priv fn Core.metadata(c: Core) -> str {
     m.list("token_endpoint_auth_methods_supported", ["client_secret_basic", "client_secret_post", "none"])
     m.list("code_challenge_methods_supported", ["S256"])
     m.list("prompt_values_supported", ["none", "login", "select_account"])
-    m.list("claims_supported", ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "at_hash", "name", "given_name", "family_name", "preferred_username", "email", "groups"])
+    m.list("claims_supported", ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "at_hash", "sid", "name", "given_name", "family_name", "preferred_username", "email", "groups"])
     m.flag("authorization_response_iss_parameter_supported", true)
+    m.flag("backchannel_logout_supported", true)
+    m.flag("backchannel_logout_session_supported", true)
     m.flag("claims_parameter_supported", false)
     m.flag("request_parameter_supported", false)
     m.flag("request_uri_parameter_supported", false)
@@ -385,8 +394,11 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
     // How the person signed in (RFC 8176).
     m.list("amr", if x.by_passkey { ["pop", "user"] } else { ["pwd"] })
     m.text("at_hash", openid.half_hash(access))
+    // Which of the person's sessions this is, for when it ends.
+    let session = c.link(a, x.grant, o.guid.text())
+    if !session.is_empty() { m.text("sid", session) }
     c.put_claims(mut m, o, x.grant.scope)
-    let front = openid.to_sign(point, m.done())
+    let front = openid.to_sign(point, "JWT", m.done())
     let seal = TokenKey.seal(std.bytes.of_str(front))
     if seal.len() != 64 { return .Err(sorry) }
     let _ = c.site.tokens.insert(visit_key(access), Grant { until: now + ACCESS_LIFE, ..x.grant.clone() })

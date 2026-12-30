@@ -72,3 +72,11 @@ test "only the port on one's own computer may differ" {
     for x in [("https://wiki.example.test/cb", "https://wiki.example.test:8443/cb"), ("http://127.0.0.1/cb", "http://127.0.0.1:1/other"), ("http://127.0.0.1/cb", "http://127.0.0.1:70000/cb"), ("http://127.0.0.1/cb", "http://127.0.0.1:x/cb"), ("http://127.0.0.1/cb", "http://127.0.0.1.evil.test/cb"),
         ("http://127.0.0.1/cb", "http://127.0.0.1:1@evil.test/cb"), ("http://localhost/cb", "http://localhost:1/cb"), ("http://127.0.0.1/cb", "http://[::1]/cb"), ("", "")] { assert !may_go_back(x.0, x.1) }
 }
+
+test "an application hears of sign-outs only at a named address over TLS" {
+    for good in ["https://wiki.example.test/cb?logout=backchannel", "https://wiki:8443", "https://10-0-0-1.example.test/x"] { assert is_good_sign_out(good) }
+    for bad in ["http://wiki.example.test/x", "http://127.0.0.1/x", "https://10.0.0.1/x", "https://[::1]/x", "https://wiki.example.test./x", "https://wiki..test/", "https://a b/", "https://wiki/#x", "https://ann@wiki/", ""] { assert !is_good_sign_out(bad) }
+    assert host_and_port("https://Wiki.example.test:8443/cb?logout=1") == ("Wiki.example.test", 8443, "/cb?logout=1")
+    assert host_and_port("https://wiki?x=1") == ("wiki", 443, "/?x=1")
+    assert hinted_session("a.b") == ("", "") && hinted_session("e30.e30.x") == ("", "")
+}

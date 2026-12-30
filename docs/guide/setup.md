@@ -130,6 +130,7 @@ Clients expect the standard ports: 53, 88, 135, 389, 445, 464, 636, 3268, 3269 a
 | `tls/ca.pem` | The authority that clients trust. This one file may be given to anybody |
 | `openid.key` | The key that signs tokens for web applications, made when `openid` is first on |
 | `tls/server.pem`, `tls/server.key` | The certificate for TLS and Kerberos, and its key. You can put your own there. See [certificates](../certificates.md#the-servers-own-certificate) |
+| `tls/applications.pem` | Put it there yourself, if web applications have an authority of their own. See [Signing out](web-applications.md#signing-out) |
 | `partners` | On a server that joined: whom it joined through, and that server's authority |
 | `home.id` | Which folder is this server's own, so that it notices when it runs from a copy. Changing the rights or the owner of `secrets.key` makes it think so too. That loses nothing, but with several servers it does not act in its roles, and makes no accounts, until it has reached the others |
 | `sysvol.before-…` | Policy files with changes that no other server had, set aside before [newer ones replaced them](servers.md#policy-files-after-that). Delete it when you have looked at it |

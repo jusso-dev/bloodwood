@@ -48,9 +48,13 @@ Administer a running server:
   passkey   list NAME | remove NAME ID | remove NAME all
             People add passkeys themselves, at the account site (passkeys = true).
   app       list | add NAME URL... [--title TEXT] [--group GROUP] [--public]
+            [--sign-out URL] [--after-sign-out URL]
+            set NAME [--sign-out URL|none] [--after-sign-out URL|none]
             secret NAME | delete NAME
             Web applications that sign people in here (openid = true). URL is an address that the
             application takes people back at. --public is for programs that cannot keep a secret.
+            The server tells the application at --sign-out when a session has to end, and people may
+            go on to --after-sign-out when they have signed out.
   roles                          Show which server holds each operations master role.
             take ROLE... [--seize]
             Move roles to this server: schema, naming, pdc, rid, infrastructure, or all.
@@ -238,7 +242,7 @@ priv fn init(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs,
 }
 
 priv fn run(home: str)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Process }
     fails { Failure }
 {
     let text = std.sys.Fs.read_text("$home/bloodwood.conf") catch { _ => fail failure("Cannot read $home/bloodwood.conf. Run 'bloodwood init' first") }
@@ -282,7 +286,7 @@ priv fn run(home: str)
             if own.certificate.is_empty() { core.log("the certificate in tls is not one for a KDC on P-256, so nobody can sign in with a certificate at this server") }
             let watcher = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
             defer { watcher.close() ?? () }
-            provide { DiskStore(shared), SysvolFiles("$home/sysvol") } { serve(move core, s, server, own.secret, home, machine, partners, watcher)? }
+            provide { DiskStore(shared), SysvolFiles("$home/sysvol") } { serve(move core, s, own_path(), server, own.secret, home, machine, partners, watcher)? }
         }
     }
     std.sync.Shared.release_mutex_with(move shared) { move d => d.close() }
@@ -290,7 +294,7 @@ priv fn run(home: str)
 }
 
 pub fn main() -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Dns, std.sys.TlsRoots }
 {
     try {
         let a = Args.parse(std.os.args())?
@@ -308,6 +312,8 @@ pub fn main() -> u8
                 if r is .Err(f) { fail f.clone() }
             }
             "serve" => run(home)?
+            // The server starts this one.
+            "tell-application" => tell_application(home)?
             "join" => {
                 let before: Option<Before> = .None
                 let r = try join(a, home, mut before)

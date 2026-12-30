@@ -49,10 +49,13 @@ The first command prints a secret, **once**. Copy it now. The directory only kee
 | The addresses | One or more. They start with `https://`, or with `http://127.0.0.1`, `http://[::1]` or `http://localhost` for a program on the person's own computer. The application has to use one of them exactly, letter for letter. Only with `127.0.0.1` and `[::1]` may the port differ, because such programs get another one each time |
 | `--title` | What people see on the sign-in page. Without it they see the client ID |
 | `--group staff` | Only members of this group may use the application, directly or through other groups |
+| `--sign-out` | Where the application wants to hear that a session is over. See [Signing out](#signing-out) |
+| `--after-sign-out` | Where people may go when they have signed out. One address, letter for letter |
 | `--public` | For a program on a person's computer, which cannot keep a secret. It gets none |
 
 `bloodwood app secret wiki` makes a new secret, and the old one stops working. `bloodwood app delete wiki`
-removes the application. To change its addresses, delete it and add it again. While `openid` is off, `app add` works and
+removes the application. To change the addresses that it takes people back at, delete it and add it again.
+Its sessions from before then no longer hear of sign-outs. The two addresses for signing out change with `bloodwood app set`. While `openid` is off, `app add` works and
 reminds you to turn it on.
 
 ## Set up the application
@@ -123,8 +126,52 @@ application's group, the application is deleted, the passkey that was used is re
 the account site in the same browser. A change that was made at another server counts once it has been replicated. A
 [lockout](passwords.md) ends nothing that is there already.
 
-**The application's own session goes on** until the application ends it. Bloodwood does not tell applications that somebody has
-signed out or left.
+**The application's own session goes on** until the application ends it. Give it an address for [signing out](#signing-out), so
+that it hears when somebody has signed out or left.
+
+## Signing out
+
+An application keeps a session of its own after a sign-in, often for hours. Tell Bloodwood where the application wants to
+hear that a session is over, and it says so within seconds:
+
+```sh
+bloodwood app set wiki --sign-out 'https://wiki.example.test/oauth2/callback?logout=backchannel' --after-sign-out https://wiki.example.test/bye
+bloodwood app list
+```
+
+The application's documentation calls the first address the **back-channel logout** URL. The one above is that of
+`mod_auth_openidc`: its redirect URI with `?logout=backchannel` after it. `none` instead of an address takes it away.
+
+| What happens | What applications hear |
+|---|---|
+| Somebody presses **Sign out** at the account site, or an application sends them there to sign out | Every application that they signed in to since they opened that browser, and in the last day. Other browsers and devices go on |
+| Somebody else signs in with the same browser | The same, for the one before |
+| An administrator switches the account off, deletes it, or has it change its password at the next sign-in. Or it expires, its hours for signing in end, or its password changes | Every application the person signed in to at this server, from any browser. This includes a password that people change themselves. A lockout ends nothing |
+| The passkey that somebody signed in with is removed | The sessions that it began |
+| The person leaves the application's group | That application |
+
+A change that was made at another server counts once it has been replicated.
+
+**The server has to reach the application** at that address, by name and with TLS 1.3. The certificate has to come from an
+authority that the server's computer trusts. When applications have an authority of their own, put its certificate in
+`tls/applications.pem` in the server's home, as PEM. Then only the authorities in that file count for this. The server reads it
+each time, so it need not start again.
+
+The server's output has a line for each: `was told that a session is over`, or why not. It tries again for about a minute and
+a half. After that it says `was NOT told`, and the application's session goes on until the application ends it.
+
+### Sign out from the application
+
+Applications find the address for this by themselves (`end_session_endpoint` in the discovery document). The browser goes to
+Bloodwood, is signed out of everything it signed in to from there, and comes back to `--after-sign-out`.
+
+With `mod_auth_openidc`, link to the redirect URI with `?logout=` and that address, encoded:
+`https://wiki.example.test/oauth2/callback?logout=https%3A%2F%2Fwiki.example.test%2Fbye`.
+
+When the application does not say which session it means, Bloodwood asks the person first, because any page on the web can hold
+such a link:
+
+![The question that somebody sees who follows a link to sign out: Sign out? This signs you out of Team Wiki, and of everything else](../assets/site/sign-out.png)
 
 ## How it is kept safe
 
@@ -136,11 +183,15 @@ signed out or left.
   pretend to be anybody to every application, so guard it like the rest of that folder. To replace it, stop the
   server, delete the file and start again. An application that remembers keys for a while refuses sign-ins until it asks
   for them again.
+- A request to sign out only ends sessions of the browser that it comes from, whatever it says. The browser goes on to a
+  registered address, or stays.
+- A notice of a sign-out is signed with the same key, is of a kind of its own that cannot pass for a sign-in, and is good for two
+  minutes. The server sends it only over TLS, to a certificate for the right name, and follows no redirects.
 - An application's entry that somebody has damaged lets nobody in.
 - The old ways that hand out tokens through the browser or take the password in the application are not there.
 
 **Whoever may write to the applications in the directory** (`CN=OpenID Connect,CN=Services` in the configuration)
-can send people's sign-ins to an address of their own. By default those are Domain Admins, Enterprise Admins and
+can send people's sign-ins to an address of their own, and have the server connect to an address over TLS. By default those are Domain Admins, Enterprise Admins and
 the server itself.
 
 ## Limits
@@ -154,7 +205,13 @@ the server itself.
   nobody can sign in to the application.
 - No refresh tokens, so an application that needs a new access token sends the person's browser again. During the
   ten minutes at the account site that happens without a question.
-- No sign-out for all applications at once, no tokens for calling other services, and no RS256.
+- **The server forgets who is signed in to which application when it stops**, and after a day. Sessions from before
+  then do not end when somebody signs out or an account is switched off. So let applications end theirs after some hours as well.
+- One account can have 50 such sessions at a server. With one more the oldest ends.
+- An application only hears from the server that people signed in at.
+- Applications that only know front-channel logout, with frames in the browser, hear nothing. Browsers block most of that by now.
+- For somebody in hundreds of groups the application's link for signing out may get too long. The account site's own button works.
+- No tokens for calling other services, and no RS256.
 - There is no page in the console for this yet.
 
 ## When it goes wrong
@@ -172,6 +229,12 @@ the server itself.
 | The application says `access_denied` | The person is not in the application's group. `mod_auth_openidc` shows a message about `target_link_uri` instead. The server's output has the reason |
 | The application does not accept the token | It has to accept ES256, its clock has to be right, and its issuer has to be exactly the address in the discovery document |
 | `That took too long` | The page was open for more than five minutes. Start again at the application |
+| `cannot be told of a sign-out yet: … an authority that is not trusted here` | See [Signing out](#signing-out) for `tls/applications.pem` |
+| `… is for another name` | The application's certificate has to have the name in `--sign-out` |
+| `… do not agree on TLS` | The application's web server has to offer TLS 1.3 |
+| `cannot be told of a sign-out yet: the name … is not known here` or `does not answer` | The server's computer cannot find or reach the application. Try `curl` with the address from there |
+| `did not take the news of a sign-out: … answers with 400` | The application does not accept it. Its clock and its issuer have to be right, and it has to accept ES256. An application that has started again since the sign-in may not know the session any more |
+| `… is not registered for the address that it wants you to go to after signing out` | Register it with `bloodwood app set wiki --after-sign-out`, letter for letter |
 | The server does not start: `openid = true needs passkeys = true` | Turn both on |
 
 ## What changes on upgrade
@@ -179,4 +242,6 @@ the server itself.
 Nothing, until you turn it on. The server then makes `openid.key`, and the first `bloodwood app add` makes the
 container for applications. The schema does not change. Turning the setting off keeps the applications.
 
-**Roadmap:** [modern additions](../roadmap/modern.md), NEW-010 to NEW-020.
+Applications from before sign-outs were passed on work as they did. Give them their addresses with `bloodwood app set`.
+
+**Roadmap:** [modern additions](../roadmap/modern.md), NEW-010 to NEW-020, NEW-039 and NEW-040.

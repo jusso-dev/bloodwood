@@ -32,6 +32,8 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 | NEW-018 | Token exchange | Trades a Kerberos ticket or token for one with a narrower purpose. | [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693) | not started |  |
 | NEW-019 | Step-up sign-in | Asks for a stronger or fresher sign-in when an application needs it. | [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470) | partial | `prompt=login` and `max_age` work, and `amr` says how somebody signed in. No `acr_values` |
 | NEW-020 | Token introspection | Tells a service whether a token still counts. | [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) | not started |  |
+| NEW-039 | Back-channel logout | Tells applications when somebody signs out, or when an account is switched off. | [OpenID Connect Back-Channel Logout 1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html) | client-tested | Apache `mod_auth_openidc`. Forgotten when the server stops. See [the guide](../guide/web-applications.md#signing-out) |
+| NEW-040 | Sign-out from an application | Lets an application sign a person out everywhere, and asks them when it is not clear who wants that. | [OpenID Connect RP-Initiated Logout 1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0.html) | client-tested | The same |
 
 ## Other systems and workloads
 

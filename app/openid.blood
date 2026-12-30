@@ -49,6 +49,20 @@ priv fn new_secret() -> (str, str) needs { std.sys.Random } fails { Failure } {
     (secret, "secret=${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(secret)))}")
 }
 
+/// What an application says about signing out: where it wants to hear of it, and where people go then.
+priv fn sign_out_marks(a: Args) -> Vec<(str, str)> fails { Failure } {
+    let out: Vec<(str, str)> = []
+    if a.option("sign-out") is .Some(u) {
+        if u != "none" && !openid.is_good_sign_out(u) { fail failure("'$u' is no address to tell of sign-outs. It has to start with https:// and a name, not a number, and have no '#' and no spaces") }
+        out.push(("sign-out=", u))
+    }
+    if a.option("after-sign-out") is .Some(u) {
+        if u != "none" && !openid.is_good_redirect(u) { fail failure("'$u' is no address to go to after signing out. The same rules count as for the address to go back to") }
+        out.push(("after=", u))
+    }
+    out
+}
+
 pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio, std.sys.Random } fails { Failure } {
     let at = folder(p)
     let kind = equal("serviceClassName", dc.APP_KIND)
@@ -59,6 +73,7 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
             let marks = r.values("keywords").map({ v => dir.bytes_text(v) })
             say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: delete it and add it again)" }}")
             for v in r.values("serviceBindingInformation") { say("    back to  ${safe(dir.bytes_text(v))}") }
+            for m in marks { if m.starts_with("sign-out=") { say("    hears of sign-outs at  ${safe(m[9..].clone())}") } else if m.starts_with("after=") { say("    after a sign-out to  ${safe(m[6..].clone())}") } }
             for m in marks {
                 if !m.starts_with("group=") { continue }
                 let sid: str = m[6..].clone()
@@ -86,6 +101,7 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
                 if !row.values("objectClass").any({ v => dir.bytes_text(v) == "group" }) { fail failure("'$g' is not a group") }
                 marks.push("group=${(sec.Sid { b: row.values("objectSid")[0].clone() }).text()}")
             }
+            for m in sign_out_marks(a)? { if m.1 != "none" { marks.push("${m.0}${m.1}") } }
             let secret = new_secret()?
             marks.push(if a.option("public").is_some() { "public" } else { secret.1.clone() })
             if c.find("CN=Services,${p.config}", 1, equal("cn", dc.APP_FOLDER), ["cn"], [])?.is_empty() {
@@ -109,11 +125,25 @@ pub fn Client.applications(mut c: Client, p: Place, verb: str, a: Args) needs { 
             say("The old secret does not work any more")
             say("The new one, which is not shown again: ${secret.0}")
         }
+        "set" => {
+            let new = sign_out_marks(a)?
+            if new.is_empty() { fail failure("Say what to change: --sign-out or --after-sign-out, with an address or 'none'") }
+            let r = c.find(at, 1, equal("cn", name), ["keywords"], [])?
+            if r.len() != 1 { fail failure("There is no application called '$name'") }
+            let marks: Vec<str> = []
+            for v in r[0].values("keywords") {
+                let m = dir.bytes_text(v)
+                if !new.any({ n => m.starts_with(n.0) }) { marks.push(m) }
+            }
+            for n in new { if n.1 != "none" { marks.push("${n.0}${n.1}") } }
+            c.modify(dn, [dir.Mod { kind: .Replace, attr: "keywords", values: marks.map({ m => dir.text_bytes(m) }) }])?
+            say("Changed $name")
+        }
         "delete" => {
             if c.find("CN=Services,${p.config}", 2, dir.Filter.And([kind, equal("cn", name)]), ["cn"], [])?.is_empty() { fail failure("There is no application called '$name'") }
             c.call(.Delete { dn }, [])?
             say("Deleted $name")
         }
-        _ => fail failure("app takes list, add, secret or delete")
+        _ => fail failure("app takes list, add, set, secret or delete")
     }
 }

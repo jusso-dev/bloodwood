@@ -233,6 +233,16 @@ is public. One with neither that nor a secret counts as damaged.
 The program keeps the key that signs tokens and offers it as `TokenKey`. It is not the key for TLS and Kerberos,
 so nothing that was signed for one purpose is good for another.
 
+`pkg/dc/sign_out.blood` remembers which sessions applications have because of a sign-in here: a random name for each, which
+the application learns in its ID token, with the browser and the account behind it. That is kept in memory only. Once a second it
+looks at some of them again (`Core.review_links`), in rounds that begin when the directory has changed or a minute is over. What
+a browser asks for can only end sessions of that same browser, so nothing depends on whether a request's token is genuine.
+
+`app/sign_out.blood` tells the applications. Finding an address by name waits for as long as the system's resolver likes, and the
+server has one thread. So it starts its own program again as `tell-application` for each application that has to hear something,
+sixteen at most, hands it the signed notices on standard input, and collects it when it is done. That program connects, checks
+the certificate, and tries again for a while.
+
 ## File sharing and remote procedure calls (`pkg/dc/smb_session.blood`, `rpc_*.blood`)
 
 An SMB session is bytes in and bytes out, like an LDAP one. It signs clients in

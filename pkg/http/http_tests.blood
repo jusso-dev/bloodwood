@@ -50,3 +50,8 @@ test "a response says how long it is and that it is the last" {
     let text = std.text.from_utf8_slice(respond(200, "text/plain", b"hi")) ?? ""
     assert text.starts_with("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n") && text.contains("Connection: close\r\n") && text.ends_with("\r\n\r\nhi")
 }
+
+test "the status of an answer is read once its first line is complete" {
+    assert status_of(b"HTTP/1.1 200 OK\r\n") == .Some(200) && status_of(b"HTTP/1.0 204\r\nServer: x") == .Some(204) && status_of(b"HTTP/1.1 503\n") == .Some(503)
+    for bad in ["", "HTTP/1.1 200 OK", "HTTP/2 200\r\n12345", "HTTP/1.1 2x0 OK\r\n", "HTTP/1.1 2000\r\n", "nonsense\r\nHTTP/1.1 200 OK\r\n"] { assert status_of(std.bytes.of_str(bad)).is_none() }
+}

@@ -365,3 +365,194 @@ test "the provider describes itself, and only when it is on" {
         assert b.send(mut c, "/account/app", "{\"query\":\"\",\"since\":\"\"}").0 == "403"
     }
 }
+
+priv const HEARS: str = "https://wiki.example.test/cb?logout=backchannel"
+priv const APPS: str = "CN=$APP_FOLDER,CN=Services,CN=Configuration,DC=corp,DC=example,DC=test"
+
+/// A lab whose wiki hears of sign-outs, and lets people go on to a page of its own after one.
+priv fn hearing_lab() -> Core needs { std.sys.Random, std.sys.Fs } fails { dir.Fault, std.sys.IoError, std.Malformed } {
+    let c = app_lab()?
+    change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=$HEARS"), dir.text_bytes("after=https://wiki.example.test/bye")])?
+    c
+}
+
+/// Sign in to the wiki with a browser that has signed in here. Returns the ID token.
+priv fn to_wiki(mut b: Browser, mut c: Core) -> str needs { Store, TokenKey, PublicKeys, std.sys.Random } {
+    in_json(token_request(mut c, trade_form(from_url(go_on(mut b, mut c, query("wiki", "")).1, "code"), ""), "wiki:s3cret%3A%25").1, "id_token")
+}
+
+/// The claims of everything that is waiting to be sent.
+priv fn news(mut c: Core) -> Vec<str> needs { TokenKey, std.sys.Random } {
+    let out: Vec<str> = []
+    while c.next_errands([], 3) is .Some(e) {
+        assert e.app == "wiki" && e.url == HEARS && e.tokens.len() > 0 && e.tokens.len() <= 3
+        for t in e.tokens {
+            assert dir.bytes_text(from_url64(t.split(".")[0])).contains("\"typ\":\"logout+jwt\"")
+            out.push(claims_of(t))
+        }
+    }
+    out
+}
+
+priv fn bye(mut b: Browser, mut c: Core, q: str, sure: bool) -> (str, str) needs { Store, PublicKeys, std.sys.Random } {
+    b.send(mut c, "/account/bye", "{\"query\":${std.json.encode(q.clone())},\"sure\":$sure}")
+}
+
+test "applications hear of a sign-out, each about its own session" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let first = claims_of(to_wiki(mut b, mut c))
+        let session = in_json(first, "sid")
+        assert session.len() == 22 && news(mut c).is_empty()
+        // Coming again from the same browser is the same session, also after a new sign-in here.
+        assert in_json(claims_of(to_wiki(mut b, mut c)), "sid") == session
+        assert b.send(mut c, "/account/password", ANN).0 == "200" && in_json(claims_of(to_wiki(mut b, mut c)), "sid") == session
+        // The same person elsewhere has another one, and goes on.
+        let other = Browser {}
+        assert other.send(mut c, "/account/password", ANN).0 == "200"
+        let elsewhere = in_json(claims_of(to_wiki(mut other, mut c)), "sid")
+        assert elsewhere != session
+        // Long after the visit here is over the browser can still sign out of everything.
+        c.dit.now += VISIT_LIFE * 6
+        assert b.send(mut c, "/account/leave", "{}").0 == "200"
+        let n = news(mut c)
+        assert n.len() == 1 && in_json(n[0], "sid") == session && in_json(n[0], "sub") == in_json(first, "sub") && in_json(n[0], "aud") == "wiki" && in_json(n[0], "iss") == SITE
+        assert n[0].contains("\"events\":{\"http://schemas.openid.net/event/backchannel-logout\":{}}") && !n[0].contains("nonce") && in_json(n[0], "jti").len() == 22
+        assert b.send(mut c, "/account/leave", "{}").0 == "200" && news(mut c).is_empty()
+        // Somebody else at a browser ends what the one before had there.
+        assert other.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        let m = news(mut c)
+        assert m.len() == 1 && in_json(m[0], "sid") == elsewhere
+    }
+}
+
+test "nobody can hide a session behind many others" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        let first: str = ""
+        for i in 0u64..MOST_EACH + 1 {
+            let b = Browser {}
+            assert b.send(mut c, "/account/password", ANN).0 == "200"
+            let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
+            if i == 0 { first = session }
+            c.dit.now += 1
+        }
+        let n = news(mut c)
+        assert n.len() == 1 && in_json(n[0], "sid") == first && c.site.links.len() == MOST_EACH
+    }
+}
+
+test "applications hear when an account may not go on" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        for what in ["nothing", "password", "disabled", "deleted", "group", "application", "a day"] {
+            let c = hearing_lab()?
+            let b = Browser {}
+            assert b.send(mut c, "/account/password", ANN).0 == "200"
+            let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
+            c.review_links()
+            assert news(mut c).is_empty()
+            match what {
+                "password" => change(mut c, ANN_DN, "unicodePwd", [crypt.utf16le("\"Blue-Gum-Sap-2028\"")])?
+                "disabled" => change(mut c, ANN_DN, "userAccountControl", [b"514"])?
+                "deleted" => {
+                    c.dit.begin()
+                    c.dit.delete(dir.Viewer.system(), c.dit.resolve(ANN_DN)?, dir.How {})?
+                    let _ = c.dit.commit()
+                }
+                "group" => change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=$HEARS"), dir.text_bytes("group=S-1-5-32-544")])?
+                "application" => {
+                    c.dit.begin()
+                    c.dit.delete(dir.Viewer.system(), c.dit.resolve("CN=wiki,$APPS")?, dir.How {})?
+                    let _ = c.dit.commit()
+                }
+                "a day" => c.dit.now += LINK_LIFE
+                _ => c.dit.now += 60
+            }
+            c.review_links()
+            let n = news(mut c)
+            if what is "nothing" | "application" | "a day" { assert n.is_empty() } else { assert n.len() == 1 && in_json(n[0], "sid") == session }
+            assert c.site.links.len() == (if what == "nothing" { 1u64 } else { 0u64 })
+        }
+    }
+}
+
+test "an application can send somebody to sign out, but only its own session goes without asking" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        let to = "&post_logout_redirect_uri=${openid.encode("https://wiki.example.test/bye")}&state=a%26b"
+        let b = Browser {}
+        // Nobody is signed in: there is nothing to end, and the browser goes on.
+        assert in_json(bye(mut b, mut c, "client_id=wiki$to", false).1, "go") == "https://wiki.example.test/bye?state=a%26b"
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let token = to_wiki(mut b, mut c)
+        // Any page can send a browser here. Without the token of this browser's own session the person decides.
+        let thief = Browser {}
+        assert thief.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        let foreign = to_wiki(mut thief, mut c)
+        for q in ["", "client_id=wiki$to", "id_token_hint=$foreign$to", "id_token_hint=nonsense", "client_id=wiki&id_token_hint=e30.e30.x"] {
+            let r = bye(mut b, mut c, q, false)
+            assert r.0 == "200" && r.1.contains("\"ask\":true") && in_json(r.1, "go").is_empty() && news(mut c).is_empty()
+        }
+        // Somebody who got hold of the token ends nothing from another browser, not even when they say yes.
+        assert bye(mut thief, mut c, "id_token_hint=$token$to", true).0 == "200"
+        let n = news(mut c)
+        assert n.len() == 1 && in_json(n[0], "sid") == in_json(claims_of(foreign), "sid")
+        // Nor does the browser go to an address that nobody registered, and then nothing ends either.
+        for bad in ["client_id=wiki&post_logout_redirect_uri=https%3A%2F%2Fevil.example.test%2F", "client_id=tool$to", "post_logout_redirect_uri=https%3A%2F%2Fwiki.example.test%2Fbye", "client_id=nobody", "client_id=tool&id_token_hint=$token", "client_id=wiki&client_id=tool"] {
+            assert bye(mut b, mut c, bad, true).0 == "400" && news(mut c).is_empty()
+        }
+        assert in_json(b.send(mut c, "/account/state", "{}").1, "account") == "ann"
+        // Its own session goes at once.
+        let r = bye(mut b, mut c, "id_token_hint=$token$to", false)
+        assert in_json(r.1, "go") == "https://wiki.example.test/bye?state=a%26b" && news(mut c).len() == 1
+        assert in_json(b.send(mut c, "/account/state", "{}").1, "account").is_empty()
+        // And with a yes everything goes, whatever the browser came with.
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let _ = to_wiki(mut b, mut c)
+        assert bye(mut b, mut c, "", true).1.contains("\"ask\":false") && news(mut c).len() == 1
+    }
+}
+
+test "notices for an application that is away wait, but not for ever, and hold up nobody else" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        for _ in 0u64..5 {
+            let b = Browser {}
+            assert b.send(mut c, "/account/password", ANN).0 == "200"
+            let _ = to_wiki(mut b, mut c)
+        }
+        change(mut c, ANN_DN, "userAccountControl", [b"514"])?
+        c.review_links()
+        // One program is at work for it already.
+        assert c.next_errands(["wiki"], 3).is_none() && c.site.notices.len() == 5
+        let .Some(e) = c.next_errands([], 3) else { assert false; return }
+        assert e.tokens.len() == 3 && c.site.notices.len() == 2
+        // It could not be handed over. Nothing is lost, and nothing waits longer for it.
+        c.put_back(e)
+        assert c.site.notices.len() == 5
+        // Another application gets its turn meanwhile, and what is left of the first waits behind it.
+        change(mut c, "CN=tool,$APPS", "keywords", [b"public", dir.text_bytes("sign-out=https://tool.example.test/out")])?
+        let t = Browser {}
+        assert t.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        assert token_request(mut c, trade_form(from_url(go_on(mut t, mut c, query("tool", "")).1, "code"), "&client_id=tool"), "").0 == "200"
+        assert t.send(mut c, "/account/leave", "{}").0 == "200"
+        let .Some(x) = c.next_errands([], 3) else { assert false; return }
+        assert x.app == "wiki" && x.tokens.len() == 3
+        let .Some(y) = c.next_errands([], 3) else { assert false; return }
+        assert y.app == "tool" && y.url == "https://tool.example.test/out" && y.tokens.len() == 1
+        // A better address counts at once for what is waiting, and without one nobody is told.
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=https://new.example.test/out")])?
+        let .Some(z) = c.next_errands([], 1) else { assert false; return }
+        assert z.url == "https://new.example.test/out" && c.site.notices.len() == 1
+        c.dit.now += NOTICE_WAIT
+        assert c.next_errands([], 3).is_none() && c.site.notices.is_empty() && c.logged("waited for ten minutes")
+        // An application without an address hears nothing, and one with a bad address neither.
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=http://wiki.example.test/x")])?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", SIGN_IN).0 == "200"
+        assert !in_json(claims_of(to_wiki(mut b, mut c)), "sid").is_empty()
+        assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.notices.is_empty() && c.site.links.is_empty()
+    }
+}

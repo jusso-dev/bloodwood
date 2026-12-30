@@ -17,6 +17,8 @@ pub fn Members.text(mut m: Members, name: str, v: str) { m.put(name, quoted(v)) 
 pub fn Members.number(mut m: Members, name: str, v: i64) { m.put(name, "$v") }
 pub fn Members.flag(mut m: Members, name: str, v: bool) { m.put(name, if v { "true" } else { "false" }) }
 pub fn Members.list(mut m: Members, name: str, v: Vec<str>) { m.put(name, "[${std.text.join(v.map({ x => quoted(x) }), ",")}]") }
+/// Another object as a member.
+pub fn Members.object(mut m: Members, name: str, v: Members) { m.put(name, v.done()) }
 pub fn Members.done(m: Members) -> str { if m.out.is_empty() { "{}" } else { "${m.out}}" } }
 
 priv fn url64(b: [u8]) -> str { std.enc.base64_str(b, .UrlNoPad) }
@@ -45,11 +47,14 @@ pub fn key_set(point: [u8]) -> str requires point.len() == 65 {
     "{\"keys\":[${k.done()}]}"
 }
 
-/// What has to be signed for a token.
-pub fn to_sign(point: [u8], claims: str) -> str requires point.len() == 65 {
+/// The event in a token that tells an application of a sign-out (OpenID Connect Back-Channel Logout 1.0).
+pub const SIGNED_OUT: str = "http://schemas.openid.net/event/backchannel-logout"
+
+/// What has to be signed for a token of one kind, so that no other kind can pass for it.
+pub fn to_sign(point: [u8], kind: str, claims: str) -> str requires point.len() == 65 {
     let h = Members {}
     h.text("alg", "ES256")
-    h.text("typ", "JWT")
+    h.text("typ", kind)
     h.text("kid", key_id(point))
     "${url64(std.bytes.of_str(h.done()))}.${url64(std.bytes.of_str(claims))}"
 }
