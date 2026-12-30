@@ -232,6 +232,12 @@ pub struct Console {
     /// The server as applications see it, what it knows of their sessions, and the names of groups by identifier.
     pub provider: Provider = .{}
     pub app_news: Vec<AppNews> = []
+    /// Who is signed in to the open application, or where the open person is.
+    pub sessions: Sessions = .{}
+    priv sessions_gen: u64 = 0
+    /// When to ask for them again, and how often.
+    priv sessions_due: u64 = 0
+    priv sessions_left: u64 = 0
     pub app_groups: Map<str, str>
     /// Whether the folder for applications is there.
     priv app_folder: bool = false
@@ -505,6 +511,9 @@ pub fn Console.close_object(mut c: Console) {
     c.access_gen = c.gen
     c.linked = Policies {}
     c.links_gen = c.gen
+    c.sessions = Sessions {}
+    c.sessions_gen = c.gen
+    c.sessions_left = 0
     // A form that chooses from that list has nothing left to choose from.
     if c.has_sheet && c.sheet.kind == .LinkPolicy { c.drop_sheet() }
 }

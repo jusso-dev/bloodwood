@@ -36,6 +36,31 @@ pub struct AppNews {
     pub why: str
 }
 
+/// One session that an application has from the server, or whose end it has not heard of.
+pub struct AppSession {
+    pub app: str
+    pub account: str
+    pub name: str
+    pub person: str
+    pub since: i64
+    pub open: bool
+    /// Why the application has not heard of its end.
+    pub why: str
+}
+
+/// The answer about one application or one person.
+pub struct Sessions {
+    /// The question that it answers. Empty while there is no answer.
+    pub about: str = ""
+    pub host: str = ""
+    pub rows: Vec<AppSession> = []
+    pub more: u64 = 0
+}
+
+/// How often an open page asks again, so that it shows how a sign-out gets through, and how long it goes on with that.
+priv const SESSIONS_MS: u64 = 5000
+priv const SESSIONS_TIMES: u64 = 12
+
 /// A secret that was just made. It is on the screen until the person is done with it, and nowhere else.
 pub struct Given {
     pub name: str = ""
@@ -112,7 +137,7 @@ pub fn Console.apps_came(mut c: Console, d: Done) {
     if d.code != 0 && d.code != dir.NO_SUCH_OBJECT { c.apps.problem = refusal("read the applications", d.code, d.text) }
     let want: Vec<dir.Filter> = []
     for e in c.apps_next { for m in e.texts(MARKS) { if m.starts_with("group=") && want.len() < 200 { if (try sec.Sid.parse(m[6..].clone())).ok() is .Some(s) { want.push(.Equal { attr: "objectSid", value: s.b.clone() }) } } } }
-    c.draw_apps()
+    c.draw_apps(true)
     if want.is_empty() { return }
     c.link.search(.AppGroups { gen: c.apps_gen }, Search { base: c.domain_dn.clone(), scope: SUBTREE, filter: .Or(move want), attrs: ["objectClass", "name", "objectSid"], paged: true })
 }
@@ -133,15 +158,17 @@ pub fn Console.app_users(c: Console, e: Entry) -> str {
     if names.is_empty() { "Everybody" } else { std.text.join(names, ", ") }
 }
 
-priv fn Console.draw_apps(mut c: Console) {
+/// `fresh` when the list has been read again, and not only what is known about the ones in it.
+priv fn Console.draw_apps(mut c: Console, fresh: bool = false) {
     c.apps.empty_for_reload()
     // The keyboard goes on from the one that is open, such as one that was just added.
-    if c.has_open && c.open.kind != .Domain { c.apps.held = c.open.dn.clone() }
+    if fresh && c.has_open && c.open.kind != .Domain { c.apps.held = c.open.dn.clone() }
     for e in c.apps_next {
         let title = app_title(e)
         let who = c.app_users(e)
         let status = app_status(e)
         // News that was only just put in the queue is no trouble.
+        if status == .Plain && !has_mark(e, "sign-out=") { status = .Deaf }
         if (status == .Plain || status == .OldSecret) && c.app_news.any({ n => n.name == e.name() && n.waiting != "0" && !n.why.is_empty() }) { status = .NotTold }
         c.apps.rows.push(Row { dn: e.dn.clone(), kind: .App, account: e.name(), detail: who.clone(), status, key_name: folded(title), key_account: folded(e.name()), key_detail: folded(who), name: title })
     }
@@ -170,6 +197,65 @@ pub fn Console.news_of(c: Console, name: str) -> Option<AppNews> {
     for n in c.app_news { if n.name == name { return .Some(n.clone()) } }
     .None
 }
+
+/// What to ask the server about the open object. Nothing for other kinds, and for servers that would not know.
+priv fn Console.sessions_question(c: Console) -> str {
+    if !c.has_open || !c.open.loaded || !c.provider.known { return "" }
+    let e = c.open.entry
+    if c.open.kind == .App { return "app\t${e.name()}" }
+    if c.open.kind != .User || !e.has("objectGUID") { return "" }
+    let g = sec.Guid.from_bytes(e.values("objectGUID")[0]) catch { _ => return "" }
+    "person\t${g.text()}"
+}
+
+pub fn Console.look_at_sessions(mut c: Console) {
+    let q = c.sessions_question()
+    if c.sessions.about != q { c.sessions = Sessions {} }
+    c.sessions_left = 0
+    if q.is_empty() { return }
+    c.sessions_left = SESSIONS_TIMES
+    c.ask_sessions(q)
+}
+
+priv fn Console.ask_sessions(mut c: Console, q: str) {
+    c.gen += 1
+    c.sessions_gen = c.gen
+    c.sessions_due = c.now_ms + SESSIONS_MS
+    c.link.send(.Sessions { gen: c.gen }, .Extended { oid: OP_APPS.clone(), value: dir.text_bytes(q) }, [])
+    // The reason why an application cannot be told is in the other answer.
+    if c.open.kind == .App { c.ask_provider() }
+}
+
+pub fn Console.ask_sessions_again(mut c: Console) {
+    c.sessions_left -= 1
+    let q = c.sessions_question()
+    if q.is_empty() { c.sessions_left = 0 } else { c.ask_sessions(q) }
+}
+
+pub fn Console.sessions_came(mut c: Console, d: Done) {
+    let got = Sessions {}
+    if d.code == 0 {
+        for l in dir.bytes_text(d.token).split("\n") {
+            let f = l.split("\t")
+            if f[0] == "sessions" && f.len() == 2 {
+                got.about = c.sessions_question()
+                got.host = f[1].clone()
+            } else if f[0] == "more" && f.len() == 2 { got.more = std.num.parse_u64(f[1]) catch { _ => 0 } }
+            else if f.len() == 7 { got.rows.push(AppSession { app: f[0].clone(), account: f[1].clone(), name: f[2].clone(), person: f[3].clone(), since: std.num.parse_i64(f[4]) catch { _ => 0 }, open: f[5] == "open", why: f[6].clone() }) }
+        }
+    }
+    // A server from before this answers something else, and asking again would not help.
+    if got.about.is_empty() { c.sessions_left = 0 }
+    c.sessions = got
+}
+
+/// Who somebody is, or that nobody knows any more.
+pub fn AppSession.who(s: AppSession) -> str {
+    if s.account.is_empty() { "somebody whose account is gone" } else if s.name.is_empty() || s.name == s.account { shown(s.account) } else { "${shown(s.name)} (${shown(s.account)})" }
+}
+
+/// Whether an application of the list has an address for sign-outs.
+pub fn Console.hears(c: Console, dn: str) -> bool { c.apps_next.any({ e => same_dn(e.dn, dn) && has_mark(e, "sign-out=") }) || (c.has_open && same_dn(c.open.dn, dn) && has_mark(c.open.entry, "sign-out=")) }
 
 // Adding one.
 
@@ -234,6 +320,8 @@ pub fn Console.new_app_steps(mut c: Console) -> Result<Vec<Step>, str> {
     let back = c.sheet.address.trim().clone()
     if back.is_empty() { return .Err("Type the address that the application takes people back at. Its own documentation calls that the redirect URI or callback URL.") }
     for why in [back_problem(back), hears_problem(c.sheet.hears.trim())] { if !why.is_empty() { return .Err(why.clone()) } }
+    // Otherwise a group that somebody typed would count for nothing, and everybody could use it.
+    if c.sheet.chosen.is_empty() && !c.sheet.query.trim().is_empty() { return .Err("You typed a group but did not choose one. Choose it from the list, or empty the box if everybody may use this.") }
     let marks: Vec<str> = []
     for g in c.sheet.chosen {
         if g.sid.is_empty() { return .Err("The server did not say what identifies ${shown(g.name)}, so it cannot be the group that may use this.") }

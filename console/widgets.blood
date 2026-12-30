@@ -195,7 +195,7 @@ pub fn status_color(s: admin.Status, l: Look) -> ui.Color {
         .Disabled => l.muted
         .Locked | .Damaged | .NotTold => l.bad
         .Expired | .MustChange | .Off | .OldSecret => l.warn
-        .Plain => l.muted
+        .Plain | .Deaf => l.muted
     }
 }
 

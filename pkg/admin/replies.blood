@@ -38,6 +38,7 @@ priv fn Console.take(mut c: Console, d: Done) {
         .Apps { gen } => if gen == c.apps_gen { c.apps_came(d) }
         .AppGroups { gen } => if gen == c.apps_gen { c.app_groups_came(d) }
         .Provider { gen } => if gen == c.provider_gen { c.provider_came(d) }
+        .Sessions { gen } => if gen == c.sessions_gen { c.sessions_came(d) }
         .Tree { gen } => if gen == c.tree_gen { c.grew(d) }
         .Listing { gen } => if gen == c.list_gen { c.listed(d) }
         .Found { gen } => if gen == c.found_gen { c.searched(d) }
@@ -123,6 +124,7 @@ priv fn Console.arrived(mut c: Console, d: Done) {
         base: "CN=Partitions,${c.config_dn}", scope: BASE, filter: everything(), attrs: ["msDS-EnabledFeature"],
     })
     c.load_policies()
+    c.ask_provider()
     if c.folder.is_empty() {
         c.folder = domain.clone()
         let _ = c.opened.insert(std.text.lower(domain))
@@ -230,6 +232,7 @@ priv fn Console.opened_object(mut c: Console, d: Done) {
     if c.has_open && c.open.loaded && !gone {
         if c.open.page == .Access { c.load_access() } else { c.access.loaded = false }
         if c.open.page == .Policies { c.load_links() } else { c.linked.loaded = false }
+        c.look_at_sessions()
     }
     if reload_groups { c.load_groups() }
     if reload_members { c.load_members() }

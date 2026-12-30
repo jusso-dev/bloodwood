@@ -2825,3 +2825,67 @@ test "a domain administrator restores applications, and nothing else of the conf
         assert back == 0
     }
 }
+
+/// A session of somebody in an application, as the server keeps it.
+priv fn session_of(core: dc.Core, id: str, app: str, account_dn: str, over: str) -> (Vec<u8>, Vec<u8>) fails { dir.Fault } {
+    let .Some(a) = core.dit.get(core.dit.resolve("CN=$app,$APPS_AT")?) else { return ([], []) }
+    let .Some(o) = core.dit.get(core.dit.resolve(account_dn)?) else { return ([], []) }
+    let key: Vec<u8> = [dc.SESSION_KEY]
+    key.push_str(id)
+    (key, dir.text_bytes("{\"app\":\"$app\",\"app_id\":\"${a.guid.text()}\",\"person\":\"${o.guid.text()}\",\"visit\":\"v\",\"password\":\"p\",\"key\":\"\",\"since\":1798600000,\"ended\":0,\"over\":\"$over\"}"))
+}
+
+test "the pages say who is signed in where, and go on asking for a while" {
+    provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
+        let core = lab()?
+        let d = admin_desk(mut core)
+        does(mut d, mut core, .OpenFolder("CN=Users,$DOMAIN"))
+        new_person(mut d, mut core, "Morgan", "Reid", OTHER_PW)
+        let _ = new_application(mut d, mut core, "Wiki", "https://wiki.example.test/cb")
+        submit(mut d, mut core)
+        let morgan = "CN=Morgan Reid,CN=Users,$DOMAIN"
+        // One without an address for sign-outs is marked in the list, but it works.
+        assert d.console.apps.rows[0].status == .Deaf && d.console.open.entry.status() == .Plain && d.console.sessions.rows.is_empty() && !d.console.sessions.about.is_empty()
+        let _ = core.load_links([session_of(core, "s1", "wiki", morgan, "")?, session_of(core, "s2", "wiki", morgan, "they signed out")?])
+        // The page finds out by itself.
+        for _ in 0u64..6 { later(mut d, mut core) }
+        assert d.console.sessions.rows.len() == 2 && d.console.sessions.rows[0].who() == "Morgan Reid (morgan.reid)"
+        assert d.console.news_of("wiki") is .Some(n) && n.sessions == "1" && n.waiting == "1" && n.why.contains("no address")
+        assert d.console.sessions.rows.any({ r => !r.open && r.why.contains("no address") })
+        // The keyboard stays where it is while the page asks.
+        let _ = new_application(mut d, mut core, "Rosters", "https://rosters.example.test/cb")
+        submit(mut d, mut core)
+        does(mut d, mut core, .Open(row_at(d, "Rosters")))
+        does(mut d, mut core, .CursorLast)
+        let at = d.console.apps.cursor
+        assert at != row_at(d, "Rosters")
+        for _ in 0u64..12 { later(mut d, mut core) }
+        assert d.console.apps.cursor == at
+        // The person's page has the same.
+        does(mut d, mut core, .OpenDn(morgan.clone()))
+        assert d.console.open.kind == .User && d.console.sessions.rows.len() == 2 && d.console.sessions.about.starts_with("person\t")
+        // It stops after a minute.
+        for _ in 0u64..70 { later(mut d, mut core) }
+        let asked = d.console.gen
+        for _ in 0u64..20 { later(mut d, mut core) }
+        assert d.console.gen == asked
+        does(mut d, mut core, .CloseObject)
+        assert d.console.sessions.about.is_empty()
+        // Whoever is no administrator is not told, and is not asked about again and again.
+        let e = open_desk(mut core, "morgan.reid@corp.example.test", OTHER_PW)
+        does(mut e, mut core, .OpenDn(morgan))
+        assert e.console.open.loaded && !e.console.provider.known && e.console.sessions.about.is_empty()
+        // A group that was typed and not chosen is not passed over.
+        d.console.chance = Vec.filled(32, 6)
+        does(mut d, mut core, .ShowApps)
+        does(mut d, mut core, .NewApp)
+        does(mut d, mut core, .Type { which: .Name, text: "Rota" })
+        does(mut d, mut core, .Type { which: .Back, text: "https://rota.example.test/cb" })
+        does(mut d, mut core, .Type { which: .Picker, text: "Operations" })
+        submit(mut d, mut core)
+        assert d.console.sheet.kind == .NewApp && d.console.sheet.problem.contains("did not choose one") && marks_of(core, "rota").is_empty()
+        does(mut d, mut core, .Type { which: .Picker, text: "" })
+        submit(mut d, mut core)
+        assert d.console.sheet.kind == .ShowSecret
+    }
+}

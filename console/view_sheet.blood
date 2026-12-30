@@ -258,7 +258,7 @@ pub fn sheet_pane(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
             .ShowSecret => given_secret(mut v, c, s, l)
             .AppGroup => {
                 who_line(mut v, s, l)
-                prose(mut v, "tip", "Only the members of this group may use it then, also those who are in it through other groups. Whoever is signed in there and is not in it is signed out.", l.muted, INNER)
+                prose(mut v, "tip", "Only the members of this group may use it then, also those who are in it through other groups. ${if admin.has_mark(c.open.entry, "sign-out=") { "Whoever is signed in there and is not in it is signed out." } else { "Whoever is signed in there and is not in it stays signed in until the application ends it, because it has no address for sign-outs." }}", l.muted, INNER)
                 picker(mut v, s, "Search groups", l)
             }
             .ApplyPolicy => {

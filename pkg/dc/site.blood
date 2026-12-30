@@ -56,6 +56,8 @@ pub struct Site {
     /// Records that nobody can read, to be removed, and when old ones were last looked for.
     priv unreadable: Vec<Vec<u8>> = []
     priv aged_at: i64 = 0
+    /// When a request that led nowhere was last written down, for each application, and for all that do not exist.
+    priv strays: Map<str, i64> = Map.new()
     /// Why an application could not be told, by its name.
     priv troubles: Map<str, str> = Map.new()
 }

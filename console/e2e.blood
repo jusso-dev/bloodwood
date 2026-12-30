@@ -105,7 +105,14 @@ priv fn lists(d: Day, name: str) -> bool { line_of(d, name) != 999_999 }
 priv fn field(mut d: Day, attr: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     for i in 0u64..d.c.open.draft.fields.len() {
         if d.c.open.draft.fields[i].attr == attr {
-            click(mut d, pane().child(console.page_key(d.c)).index(i).child("input").child("in"))
+            let at = pane().child(console.page_key(d.c)).index(i).child("input").child("in")
+            // It may be further down than the window shows.
+            for _ in 0u64..12 {
+                let .Some(r) = d.r.w.rect_of(at) else { break }
+                if r.y + r.h < 740.0 { break }
+                send(mut d, .Wheel { x: 1050.0, y: 600.0, dy: 200.0 })
+            }
+            click(mut d, at)
             return
         }
     }
@@ -595,8 +602,18 @@ priv fn applications(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net,
     click(mut d, body().child("center").child("head").child("newapp"))
     type_text(mut d, "Team Wiki")
     expect(mut d, "the client ID follows the name", d.c.sheet.account == "team-wiki")
+    click(mut d, form().child("find").child("in"))
+    type_text(mut d, "Finance")
     click(mut d, form().child("back").child("box").child("in"))
-    type_text(mut d, "http://wiki.example.test/callbak")
+    type_text(mut d, "https://wiki.example.test/x")
+    click(mut d, submit_button())
+    expect(mut d, "a group that was typed but not chosen is not passed over", d.c.has_sheet && d.c.sheet.problem.contains("did not choose one"))
+    click(mut d, form().child("find").child("in"))
+    retype(mut d, "")
+    press(mut d, .Backspace)
+    expect(mut d, "the box for the group is empty again", d.c.sheet.query.is_empty())
+    click(mut d, form().child("back").child("box").child("in"))
+    retype(mut d, "http://wiki.example.test/callbak")
     press(mut d, .Enter)
     expect(mut d, "an address that others could listen on is refused, with the reason", d.c.has_sheet && d.c.sheet.problem.contains("Anybody on the way"))
     retype(mut d, "https://wiki.example.test/callbak")
@@ -619,6 +636,12 @@ priv fn applications(mut d: Day) needs { ui.WindowHost, std.sys.Fs, std.sys.Net,
     type_text(mut d, "https://wiki.example.test/callback?logout=backchannel")
     command(mut d, 's')
     expect(mut d, "it gets an address for sign-outs", has_mark(d, "sign-out=https://wiki.example.test/callback?logout=backchannel"))
+
+    expect(mut d, "nobody is signed in there yet, and the page says so", d.c.sessions.about == "app\tteam-wiki" && d.c.sessions.rows.is_empty())
+    field(mut d, "description")
+    type_text(mut d, "Asha looks after it")
+    command(mut d, 's')
+    expect(mut d, "and notes for the next administrator", d.c.open.entry.text("description") == "Asha looks after it")
 
     // Somebody has seen the secret.
     click(mut d, app_page(d).child("secret").child("new"))

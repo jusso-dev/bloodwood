@@ -184,7 +184,10 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
         }
         _ if oid == OP_APPS => {
             if !v.is_admin() { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only an administrator may see this") }
-            dir.text_bytes(c.app_status())
+            // Without a question it is about all applications.
+            if value.is_empty() { dir.text_bytes(c.app_status()) }
+            else if c.app_sessions(dir.bytes_text(value)) is .Some(list) { dir.text_bytes(list) }
+            else { fail bad }
         }
         _ if oid == OP_STATUS => {
             if !v.is_admin() { fail refuse(dir.INSUFFICIENT_ACCESS, 0x5, "Only an administrator may see this") }

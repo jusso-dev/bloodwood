@@ -53,6 +53,7 @@ Administer a running server:
             [--sign-out URL|none] [--after-sign-out URL|none]
             secret NAME [--keep-old | --stop-old]
             enable NAME | disable NAME | delete NAME
+            sessions NAME | sessions --user USER
             Web applications that sign people in here (openid = true). URL is an address that the
             application takes people back at. --public is for programs that cannot keep a secret.
             The server tells the application at --sign-out when a session has to end, and people may

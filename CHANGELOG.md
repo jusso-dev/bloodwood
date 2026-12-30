@@ -3,6 +3,23 @@
 What is new, what was wrong, and **what you have to do** when you put a newer version in place. There are no releases yet, so
 the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) says how, and to make a backup first.
 
+## After commit `1385fe2` of 30 December 2026
+
+**Who is signed in where.** Somebody who had only the guide spent a trial week with the console and three web applications. This is what came of it.
+
+- A person's **Account** page in the console lists the web applications they are signed in to, and the page of an application names who is there.
+  `bloodwood app sessions` does the same. The guide has steps for when [somebody leaves](docs/guide/accounts.md#somebody-leaves).
+- When somebody signs out or is disabled, and an application has no address to hear of it, the server no longer forgets that. The console says that the
+  person may still be signed in there, and the application is told if it gets an address within seven days. Before, the console said that nobody was signed in.
+- **A group that is typed but not chosen is refused** in the form for a new application. Before, the application was open to everybody. The form for a password policy does the same.
+- Somebody who may not use an application reads that at Bloodwood, and is not sent back to an error of the application.
+- The server writes down the address that an application asked for when it is not a registered one.
+- An application can have notes, such as who looks after it. The list shows **Hears no sign-outs** for an application that is in use without an address for them.
+- Whoever leaves while an application is deleted is no longer shown as signed in there. The application is told when it is restored.
+- The questions before you disable, delete or limit something say what happens to people who are signed in.
+
+**On upgrade:** nothing to do.
+
 ## After commit `268421f` of 30 December 2026
 
 **The console looks after web applications.**

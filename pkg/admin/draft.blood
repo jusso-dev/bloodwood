@@ -239,6 +239,7 @@ priv fn layout(kind: Kind) -> Vec<(Page, str, str, Editor)> {
             spec(.Application, "displayName", "Name that people see"),
             spec(.Application, HEARS_AT, "Hears of sign-outs at (back-channel logout)"),
             spec(.Application, GOES_TO, "After signing out people may go to (post-logout redirect URI)"),
+            spec(.Application, "description", "Notes, such as who looks after it. Everybody with an account can read them"),
         ]
         _ => [spec(.General, "description", "Description")]
     }

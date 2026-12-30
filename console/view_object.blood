@@ -107,6 +107,7 @@ priv fn account_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     if o.kind == .User { value_line(mut v, "ends", "Password has to be changed by", expiry_of(o), l) }
     which_policy(mut v, c, l)
     value_line(mut v, "lastlogon", "Last sign-in", time_of(o, "lastLogon"), l)
+    if o.kind == .User { person_sessions(mut v, c, l) }
 }
 
 priv fn expiry_of(o: admin.Inspector) -> str {

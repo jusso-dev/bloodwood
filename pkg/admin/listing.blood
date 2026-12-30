@@ -257,7 +257,7 @@ priv fn status_rank(s: Status) -> u64 {
         .Expired => 2
         .MustChange | .Off | .OldSecret => 3
         .Enabled => 4
-        .Plain => 5
+        .Plain | .Deaf => 5
     }
 }
 

@@ -67,9 +67,7 @@ try:
     if member:
         check("the next application asks for nothing", at_app("vault") and f"user={user}\n" in body())
     else:
-        # The reason is in the server's log. This module shows another one, because it takes the "iss" that RFC 9207
-        # asks for in a refusal for the start of a sign-in.
-        check("an application for a group turns others away", until(lambda: "turned away: " in body()) and "user=" not in body())
+        check("an application for a group turns others away, and the server says so", until(lambda: "You may not use The Vault." in text("#problem")) and js("return location.origin;") == site and "user=" not in body())
 
     # Signed out at the server, and with a passkey the next time.
     go()

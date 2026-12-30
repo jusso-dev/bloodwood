@@ -18,6 +18,15 @@ priv const LINKS_EACH: u64 = 200
 priv const NOTICE_LIFE: i64 = 120
 /// Notices that wait for one application at most.
 priv const MOST_NOTICES: u64 = 5000
+/// Sessions that have ended here while the application has no address to hear of it: how many are kept for an application, and
+/// how many of them for one account. They are told if it gets an address within the seven days.
+priv const MOST_UNHEARD: u64 = 1000
+priv const UNHEARD_EACH: u64 = 20
+/// Why an application hears nothing.
+priv const NO_ADDRESS: str = "it has no address for sign-outs"
+priv const NOT_THERE: str = "it was deleted or its entry is damaged"
+/// Lines in one answer about who is signed in.
+priv const MOST_SHOWN: u64 = 500
 /// Seconds before each new try, and before every one after those.
 priv const PAUSES: [i64; 5] = [5, 15, 60, 300, 900]
 /// Sessions to look at in one go, once a second, and to save in one batch. With very many it is a tenth of them, so
@@ -39,7 +48,7 @@ priv struct Link {
     password: str
     key: Vec<u8>
     since: i64
-    /// Why it has ended, if there was no room for the notice yet. Then `since` is when that was.
+    /// Why it has ended, if there was no room for the notice yet, or no address to send it to. Then `since` is when that was.
     over: str = ""
 }
 
@@ -120,7 +129,16 @@ priv fn Core.unlink(mut c: Core, session: str, why: str) {
     let .Some(l) = c.site.links.get_cloned(session) else { return }
     let who = if c.dit.get(l.account) is .Some(o) { o.text(dir.A_SAM_ACCOUNT_NAME) } else { l.person.clone() }
     // One that is not there now may come back from the recycle bin. Another one of the same name does not count.
-    if c.app(l.app) is .Some(a) { if a.id != l.app_id || a.sign_out.is_empty() { return c.forget_link(session) } }
+    let there = c.app(l.app)
+    if there is .Some(a) { if a.id != l.app_id { return c.forget_link(session) } }
+    let deaf: str = if there is .Some(a) { if a.sign_out.is_empty() { NO_ADDRESS } else { "" } } else { NOT_THERE }
+    if !deaf.is_empty() {
+        // The person may be in there still. So it is not forgotten, and administrators can see it.
+        if !l.over.is_empty() { return }
+        c.log("'$who' is signed out, but the application '${l.app}' cannot hear of it, because $deaf: $why")
+        let _ = c.site.links.insert(session.clone(), Link { over: why.clone(), since: c.dit.now, ..l.clone() })
+        return c.to_save(session)
+    }
     let n: u64 = 0
     for x in c.site.notices { if x.app_id == l.app_id { n += 1 } }
     if n >= MOST_NOTICES {
@@ -134,7 +152,7 @@ priv fn Core.unlink(mut c: Core, session: str, why: str) {
     }
     c.forget_link(session)
     c.log("telling the application '${l.app}' that '$who' is signed out: $why")
-    c.site.notices.push(Notice { app: l.app.clone(), app_id: l.app_id.clone(), person: l.person.clone(), session: session.clone(), at: c.dit.now })
+    c.site.notices.push(Notice { app: l.app.clone(), app_id: l.app_id.clone(), person: l.person.clone(), session: session.clone(), at: if l.over.is_empty() { c.dit.now } else { l.since } })
 }
 
 /// The sessions that applications have from one browser.
@@ -158,11 +176,17 @@ fn Core.carry_links(mut c: Core, old: str, next: str, account: u64) {
 /// Why an application's session cannot go on, if so.
 priv fn Core.link_over(c: Core, l: Link, a: App) -> Option<str> {
     if a.off { return .Some("the application is switched off") }
+    if c.person_over(l) is .Some(why) { return .Some(why) }
+    if !c.may_use(a, l.account) { return .Some("the account is not in the application's group any more") }
+    .None
+}
+
+/// Why this person's sessions cannot go on in any application, if so.
+priv fn Core.person_over(c: Core, l: Link) -> Option<str> {
     let .Some(o) = c.dit.get(l.account) else { return .Some("the account is gone") }
     if c.dit.sign_in_refusal(o, false) is .Some(_) { return .Some("the account may not sign in any more") }
     if password_mark(o) != l.password { return .Some("the password has changed, or has to be changed") }
     if !l.key.is_empty() && !c.passkeys_of(o).any({ k => made_id(k.2) == l.key }) { return .Some("the passkey was removed") }
-    if !c.may_use(a, l.account) { return .Some("the account is not in the application's group any more") }
     .None
 }
 
@@ -177,7 +201,8 @@ priv fn Core.forget_old_links(mut c: Core) {
     c.site.links.for_each { k, l =>
         if now - l.since >= LINK_LIFE {
             old.push(k.clone())
-            if !l.over.is_empty() && !late.contains(l.app) { late.push(l.app.clone()) }
+            let deaf = if c.app(l.app) is .Some(a) { a.sign_out.is_empty() } else { false }
+            if !l.over.is_empty() && !deaf && !late.contains(l.app) { late.push(l.app.clone()) }
         }
     }
     for k in old { c.forget_link(k) }
@@ -197,6 +222,38 @@ priv fn Core.forget_old_links(mut c: Core) {
 /// Forget why an application could not be told, unless something still waits for that reason.
 priv fn Core.no_trouble(mut c: Core, app: str) { if !c.site.notices.any({ n => n.app == app && n.tries > 0 }) { let _ = c.site.troubles.remove(app) } }
 
+/// Keep the newest of the sessions that applications without an address could not hear the end of. Nobody can fill the
+/// server with them.
+priv fn Core.thin_unheard(mut c: Core) {
+    let ended: Vec<(str, i64, str)> = []
+    c.site.links.for_each { k, l => if !l.over.is_empty() { ended.push(("${l.app_id} ${l.person}", l.since, k.clone())) } }
+    if ended.len() <= UNHEARD_EACH { return }
+    // First the ones that a person has too many of, so that they do not count against anybody else.
+    let left: Vec<(str, i64, str)> = []
+    for x in c.too_many(ended, UNHEARD_EACH) { left.push((x.0.split(" ")[0].clone(), x.1, x.2.clone())) }
+    let _ = c.too_many(left, MOST_UNHEARD)
+}
+
+/// Forget the oldest where more than `most` have the same name, unless they only wait for room. Returns the others.
+priv fn Core.too_many(mut c: Core, list: Vec<(str, i64, str)>, most: u64) -> Vec<(str, i64, str)> {
+    let l = list.clone()
+    l.sort_by({ a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } })
+    let left: Vec<(str, i64, str)> = []
+    let n: u64 = 0
+    for i in 0u64..l.len() {
+        n = if i > 0 && l[i].0 == l[i - 1].0 { n + 1 } else { 1 }
+        if n > most {
+            let hears = if c.site.links.get_cloned(l[i].2) is .Some(x) { if c.app(x.app) is .Some(a) { !a.sign_out.is_empty() } else { false } } else { false }
+            if !hears {
+                c.forget_link(l[i].2)
+                continue
+            }
+        }
+        left.push(l[i].clone())
+    }
+    left
+}
+
 /// Look at some of the sessions, and end those that cannot go on. The server calls this once a second. A round
 /// begins when something in the directory has changed, and every minute, because accounts also expire.
 pub fn Core.review_links(mut c: Core) {
@@ -207,6 +264,7 @@ pub fn Core.review_links(mut c: Core) {
         if c.site.links.is_empty() || (c.site.reviewed == c.dit.usn && now >= c.site.reviewed_at && now - c.site.reviewed_at < 60) { return }
         c.site.reviewed = c.dit.usn
         c.site.reviewed_at = now
+        c.thin_unheard()
         for k in c.site.links.keys() { c.site.review.push(k.clone()) }
     }
     for _ in 0u64..std.num.max(AT_A_TIME, c.site.links.len() / 10) {
@@ -216,17 +274,20 @@ pub fn Core.review_links(mut c: Core) {
             c.unlink(k, l.over)
             continue
         }
-        // While an application is in the recycle bin its sessions wait with it.
-        let .Some(a) = c.app(l.app) else { continue }
+        // While an application is in the recycle bin its sessions wait with it. Whoever may not go on is told of later.
+        let .Some(a) = c.app(l.app) else {
+            if c.person_over(l) is .Some(why) { c.unlink(k, why) }
+            continue
+        }
         if a.id != l.app_id { c.forget_link(k) } else if c.link_over(l, a) is .Some(why) { c.unlink(k, why) }
     }
 }
 
-/// Where this notice goes now: the application may have another address since, or none any more. Nothing when the
-/// application is not there, which may be a mistake that somebody puts right.
+/// Where this notice goes now: the application may have another address since. Nothing when it has none, or is not there,
+/// because somebody may put that right. Empty when another application has taken its place.
 priv fn Core.address_for(c: Core, n: Notice) -> Option<str> {
     let .Some(a) = c.app(n.app) else { return .None }
-    .Some(if a.id == n.app_id { a.sign_out.clone() } else { "" })
+    if a.id != n.app_id { .Some("") } else if a.sign_out.is_empty() { .None } else { .Some(a.sign_out) }
 }
 
 /// The next notices to send, for one application that is not in `busy`, signed now because they are good for
@@ -406,9 +467,50 @@ fn Core.app_status(c: Core) -> str {
     let out: str = "=\t${c.issuer()}\t${if c.config.openid && c.config.passkeys { "on" } else { "off" }}\t${c.host_name()}\n"
     for a in names {
         let w = waiting.get_cloned(a) ?? 0
-        out.push("$a\t${open.get_cloned(a) ?? 0}\t$w\t${if w > 0 { c.site.troubles.get_cloned(a) ?? "" } else { "" }}\n")
+        out.push("$a\t${open.get_cloned(a) ?? 0}\t$w\t${if w == 0 { "" } else { c.why_unheard(a) }}\n")
     }
     out
+}
+
+/// Why an application has not heard of something yet. Empty when it is only a matter of seconds.
+priv fn Core.why_unheard(c: Core, app: str) -> str {
+    let .Some(a) = c.app(app) else { return NOT_THERE.clone() }
+    if a.sign_out.is_empty() { NO_ADDRESS.clone() } else { one_field(c.site.troubles.get_cloned(app) ?? "") }
+}
+
+/// Text for one field of a line.
+priv fn one_field(s: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s) { out.push(if b < 0x20 || b == 0x7f { '?' } else { b }) }
+    dir.bytes_text(out)
+}
+
+/// Who is signed in to one application, or where one person is. `ask` is `app` or `person`, a tab, and the client ID or the
+/// `objectGUID`. After a first line that names this server there is one line for each session: first those whose end the
+/// application has not heard of, and the newest first. The client ID, the account, the person's name, the `objectGUID`, since when, `open` or
+/// `ended`, and why it has not heard.
+/// The last line may say how many more there are. For an administrator.
+fn Core.app_sessions(c: Core, ask: str) -> Option<str> {
+    let f = ask.split("\t")
+    if f.len() != 2 || (f[0] != "app" && f[0] != "person") { return .None }
+    let by_app = f[0] == "app"
+    let rows: Vec<(i64, str, str, bool)> = []
+    c.site.links.for_each { _, l => if (if by_app { l.app == f[1] } else { l.person == f[1] }) { rows.push((l.since, l.app.clone(), l.person.clone(), l.over.is_empty())) } }
+    for n in c.site.notices { if (if by_app { n.app == f[1] } else { n.person == f[1] }) { rows.push((n.at, n.app.clone(), n.person.clone(), false)) } }
+    rows.sort_by({ a, b => if a.3 != b.3 { if b.3 { .Less } else { .Greater } } else { b.0.cmp(a.0) } })
+    let out: str = "sessions\t${c.host_name()}\n"
+    for i in 0u64..std.num.min(rows.len(), MOST_SHOWN) {
+        let r = rows[i].clone()
+        let account: str = ""
+        let name: str = ""
+        if (try sec.Guid.parse(r.2)).ok() is .Some(g) { if c.dit.get(c.dit.by_guid(g) ?? 0) is .Some(o) {
+            account = one_field(o.text(dir.A_SAM_ACCOUNT_NAME))
+            name = one_field(c.texts(o, "displayName").get_cloned(0) ?? "")
+        } }
+        out.push("${r.1}\t$account\t$name\t${r.2}\t${r.0}\t${if r.3 { "open\t" } else { "ended\t${c.why_unheard(r.1)}" }}\n")
+    }
+    if rows.len() > MOST_SHOWN { out.push("more\t${rows.len() - MOST_SHOWN}\n") }
+    .Some(out)
 }
 
 /// End everything that this browser has here and in applications.
@@ -444,6 +546,8 @@ fn Core.bye(mut c: Core, visit: Option<Visit>, browser: str, p: Bye) -> Answer {
     let sure = p.sure
     if app is .Some(a) { if c.site.links.get_cloned(hint.1) is .Some(l) { if l.visit == browser && l.app_id == a.id { sure = true } } }
     if !sure { return Answer { status: 200, body: std.json.encode(ByeShown { app: title, ask: true, go: "" }) } }
+    // The application that sent them has ended its own session. One that cannot hear of it does not have to.
+    if app is .Some(a) { if a.sign_out.is_empty() { if c.site.links.get_cloned(hint.1) is .Some(l) { if l.visit == browser && l.app_id == a.id { c.forget_link(hint.1) } } } }
     let a = c.leave(browser)
     Answer { body: std.json.encode(ByeShown { app: title, ask: false, go }), ..a }
 }

@@ -624,7 +624,7 @@ priv fn Console.escape(mut c: Console) {
     else if c.notice.is_some() { c.notice = .None }
 }
 
-pub const SECRET_GOES: str = "Press Escape again if you have the secret. Nobody can show it again."
+pub const SECRET_GOES: str = "This closes the page. Do it again if you have the secret. Nobody can show it again."
 pub const PRESS_AGAIN: str = "Press Escape again to discard what you typed."
 
 /// A secret is on its way to the directory. Without the form nobody would ever see it.

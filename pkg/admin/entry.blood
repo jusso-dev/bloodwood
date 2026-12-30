@@ -106,6 +106,8 @@ pub enum Status {
     Plain, Enabled, Disabled, Locked, Expired, MustChange
     /// Of web applications: switched off, unusable, away while there is news for it, or with an old secret that works.
     Off, Damaged, NotTold, OldSecret
+    /// It has no address for sign-outs.
+    Deaf
 }
 
 /// Whether an account can sign in. Objects that are not accounts are `.Plain`.
@@ -135,6 +137,7 @@ pub fn Status.label(s: Status) -> str {
         .Damaged => "Damaged"
         .NotTold => "Cannot be told"
         .OldSecret => "Old secret works"
+        .Deaf => "Hears no sign-outs"
     }
 }
 

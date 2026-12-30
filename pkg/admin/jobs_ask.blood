@@ -164,6 +164,8 @@ pub fn Console.switch_accounts(mut c: Console, enable: bool) {
     let title = "Disable ${several(rows, "accounts")}?"
     let lines = named(rows)
     lines.push("Disabled accounts cannot sign in.")
+    let people = rows.filter({ r => r.kind == .User }).len()
+    if c.provider.on && people > 0 { lines.push("Web applications are told that ${if people == 1 { "this person is" } else { "these people are" }} signed out, if they have an address for that.${if c.sessions.about.is_empty() { "" } else { " The end of the Account page shows which have not heard of it." }}") }
     c.question(Confirm { title, lines, verb: "Disable", steps, done_text: "Disabled ${several(rows, "accounts")}" })
 }
 
@@ -179,9 +181,9 @@ pub fn Console.ask_delete(mut c: Console) {
     }
     let lines = named(rows)
     if rows.any({ r => r.kind == .Policy }) { lines.push("Whoever a policy is set on follows the next one that reaches them, or else the domain's.") }
-    if rows.any({ r => r.kind == .App }) { lines.push("Nobody can sign in to it from then on. If this is only for a while, switch it off instead.") }
+    if rows.any({ r => r.kind == .App }) { lines.push("Nobody can sign in to it from then on, but whoever is signed in there stays signed in until the application ends it. ${if rows.all({ r => c.hears(r.dn) }) { "To sign them out, or if" } else { "If" }} this is only for a while, switch it off instead.") }
     if !c.recycle_bin && rows.any({ r => r.kind == .App }) { lines.push("The recycle bin is off, so an application cannot be brought back. It would have to be added again, with a new secret.") }
-    else { lines.push(if c.recycle_bin { "They can be restored from the recycle bin." } else { "The recycle bin is off, so a restored object comes back without its groups or most of its details." }) }
+    else { lines.push(if c.recycle_bin { "${if rows.len() == 1 { "It" } else { "They" }} can be restored from the recycle bin." } else { "The recycle bin is off, so a restored object comes back without its groups or most of its details." }) }
     c.question(Confirm { title: "Delete ${several(rows, kinds(rows))}?", lines, verb: if rows.len() == 1 { "Delete" } else { "Delete ${several(rows, kinds(rows))}" }, steps, done_text: "Deleted ${several(rows, "objects")}", after: if folders > 0 { .ReloadTree } else { .Reload }, counting: folders > 0, folders })
     // A folder takes what is inside it, so say how much that is before asking.
     if folders > 0 {
@@ -454,7 +456,11 @@ priv fn sheet_problem(s: Sheet, fresh: Option<Vec<u8>>) -> str {
         .Move => if s.parent.is_empty() { "Choose where to move to." } else { "" }
         .AddMembers | .AddToGroup => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .PickPerson | .CheckAccess => ""
-        .NewPolicy => if s.name.trim().is_empty() { "Type the policy's name." } else { "" }
+        .NewPolicy => {
+            if s.name.trim().is_empty() { "Type the policy's name." }
+            else if s.chosen.is_empty() && !s.query.trim().is_empty() { "You typed whom to set it on but did not choose anybody. Choose from the list, or empty the box." }
+            else { "" }
+        }
         .ApplyPolicy | .LinkPolicy => if s.chosen.is_empty() { "Choose at least one." } else { "" }
         .Delegate => if s.chosen.is_empty() { "Choose who gets it." } else if s.jobs.is_empty() { "Tick at least one job." } else { "" }
         .EditAttribute => {

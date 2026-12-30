@@ -341,7 +341,17 @@ run(async () => {
     if (app.silent) return onward();
     const s = await ask('state');
     if (s.signed_in && !app.anew) {
-      try { return await onward(); } catch (e) { if (e.status !== 403) throw e; }
+      try { return await onward(); } catch (e) {
+        if (e.status !== 403) throw e;
+        // Whoever may not go on has to know why. Being asked to sign in again explains itself.
+        if (e.message !== 'Sign in again.') {
+          show({ signed_in: false });
+          let leaving = false;
+          try { leaving = await forApp(); } catch (x) { /* The first problem is the one to show. */ }
+          if (!leaving) throw e;
+          return;
+        }
+      }
     }
     show({ signed_in: false });
     return;

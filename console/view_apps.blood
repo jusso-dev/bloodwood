@@ -31,6 +31,66 @@ priv fn needs_card(mut v: ui.View<admin.Msg>, c: admin.Console, name: str, l: Lo
     }
 }
 
+/// Lines on a page. The command line has all of them.
+priv const SESSIONS_SHOWN: u64 = 8
+
+/// Who has a session there, and who may still have one although it has ended here.
+priv fn signed_in_there(mut v: ui.View<admin.Msg>, c: admin.Console, name: str, l: Look) {
+    let host = admin.shown(c.provider.host)
+    let news = c.news_of(name) ?? admin.AppNews { name: "", sessions: "0", waiting: "0", why: "" }
+    v.col("sessions", ui.Box { gap: 5.0 }) { mut v =>
+        if news.sessions == "0" { prose(mut v, "none", "Nobody is signed in there from $host, as far as it knows.", l.muted, INNER) }
+        else { prose(mut v, "some", "${news.sessions} ${if news.sessions == "1" { "session" } else { "sessions" }} there ${if news.sessions == "1" { "is" } else { "are" }} open from $host, as far as it knows.", l.muted, INNER) }
+        who_is_there(mut v, "open", c.sessions, true, news.sessions, l)
+        if news.waiting == "0" { return }
+        let deaf = !admin.has_mark(c.open.entry, "sign-out=")
+        let why: str = if news.why.is_empty() { "" } else { ": ${admin.shown(news.why)}" }
+        prose(mut v, "waiting", "It has not heard of ${news.waiting} ${if news.waiting == "1" { "sign-out, so that person" } else { "sign-outs, so those people" }} may still be signed in there$why. ${if deaf { "Give it one below, and it is told. Otherwise end the sessions in the application." } else { "The server goes on trying for seven days." }}", if news.why.is_empty() { l.muted } else { l.bad }, INNER)
+        who_is_there(mut v, "ended", c.sessions, false, news.waiting, l)
+    }
+}
+
+priv fn who_is_there(mut v: ui.View<admin.Msg>, key: str, s: admin.Sessions, open: bool, all: str, l: Look) {
+    let rows = s.rows.filter({ r => r.open == open })
+    if rows.is_empty() { return }
+    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+        for i in 0u64..std.num.min(rows.len(), SESSIONS_SHOWN) { v.row_ix(i, row_box()) { mut v =>
+            let t = fit(mut v, rows[i].who(), INNER - 190.0, 12.5)
+            say(mut v, "who", t, l.text, 12.5)
+            gap(mut v, "far")
+            say(mut v, "since", "${if open { "since" } else { "ended" }} ${admin.time_text(rows[i].since)}", l.muted, 11.5)
+        } }
+        // The answer has only so many lines, so the number comes from the server's count.
+        let n = std.num.max(std.num.parse_u64(all) catch { _ => 0 }, rows.len())
+        if n > SESSIONS_SHOWN { say(mut v, "more", "and ${n - SESSIONS_SHOWN} more", l.muted, 11.5) }
+    }
+}
+
+/// Where a person is signed in with this account.
+pub fn person_sessions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
+    let s = c.sessions
+    if s.about.is_empty() { return }
+    let host = admin.shown(s.host)
+    let card = box_of(mut v, l)
+    v.col("websessions", ui.Box { gap: 6.0, pad: ui.Insets.xy(12.0, 10.0), style: card }) { mut v =>
+        strong(mut v, "h", "Web applications", l.text, 13.0)
+        if s.rows.is_empty() { prose(mut v, "none", "Not signed in to any from $host, as far as it knows.", l.muted, INNER - 26.0) }
+        for i in 0u64..std.num.min(s.rows.len(), 2 * SESSIONS_SHOWN) { v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
+            let r = s.rows[i]
+            v.row("line", row_box()) { mut v =>
+                let t = fit(mut v, admin.shown(r.app), INNER - 210.0, 12.5)
+                say(mut v, "app", t, l.text, 12.5)
+                gap(mut v, "far")
+                say(mut v, "since", "${if r.open { "signed in" } else { "ended" }} ${admin.time_text(r.since)}", l.muted, 11.5)
+            }
+            if !r.open { prose(mut v, "deaf", "It has not heard of that, so this person may still be signed in there${if r.why.is_empty() { "" } else { ": ${admin.shown(r.why)}" }}.", l.bad, INNER - 26.0) }
+        } }
+        let left = s.rows.len() - std.num.min(s.rows.len(), 2 * SESSIONS_SHOWN) + s.more
+        if left > 0 { say(mut v, "more", "and $left more", l.muted, 11.5) }
+        if !s.rows.is_empty() { prose(mut v, "own", "Other servers know of their own sessions only.", l.muted, INNER - 26.0) }
+    }
+}
+
 pub fn application_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     let e = c.open.entry
     let name = e.name()
@@ -41,11 +101,8 @@ pub fn application_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     else if c.provider.known && !c.provider.on { prose(mut v, "provider-off", "Nobody can sign in to web applications at ${admin.shown(c.provider.host)} yet. Set passkeys = true and openid = true in its bloodwood.conf, and start it again.", l.warn, INNER) }
     else if status == .Off { prose(mut v, "off", "Switched off. Nobody can sign in to it.", l.warn, INNER) }
     else if !list.is_empty() { say(mut v, "on", "Switched on. ${if admin.has_mark(e, "group=") { "The people below" } else { "Everybody" }} can sign in to it.", l.text, 13.0) }
-    let news = c.news_of(name) ?? admin.AppNews { name: "", sessions: "0", waiting: "0", why: "" }
-    if c.provider.known {
-        say(mut v, "sessions", if news.sessions == "0" { "No session there is open from ${admin.shown(c.provider.host)}." } else { "${news.sessions} ${if news.sessions == "1" { "session" } else { "sessions" }} there ${if news.sessions == "1" { "is" } else { "are" }} open from ${admin.shown(c.provider.host)}, as far as it knows." }, l.muted, 12.0)
-        if news.waiting != "0" { prose(mut v, "waiting", "It has not heard of ${news.waiting} ${if news.waiting == "1" { "sign-out" } else { "sign-outs" }} yet, so those people may still be signed in there${if news.why.is_empty() { "" } else { ": ${admin.shown(news.why)}" }}. The server goes on trying for seven days.", if news.why.is_empty() { l.muted } else { l.bad }, INNER) }
-    }
+    if c.provider.known { signed_in_there(mut v, c, name, l) }
+    if !admin.has_mark(e, "sign-out=") && !(c.news_of(name) is .Some(n) && n.waiting != "0") { prose(mut v, "deaf", "It has no address for sign-outs. So it does not hear when somebody signs out here, or leaves, and they stay signed in there until it ends that itself.", l.warn, INNER) }
     needs_card(mut v, c, name, l)
     // The secret.
     v.col("secret", ui.Box { gap: 6.0 }) { mut v =>

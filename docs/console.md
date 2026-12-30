@@ -134,7 +134,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Sign-in name, expiry, options | **Account** tab | **Account** page | No logon hours or "Log On To". The server follows logon hours that another program set. A date is typed, like `2027-03-31` |
 | Reset a password | Right-click, **Reset Password** | **Reset password** | It can unlock at the same time, if you may unlock. If not, it says that the account stays locked |
 | Unlock | **Account** tab, tick **Unlock account** | **Unlock**, on the object or above the list | The list shows who is locked out |
-| Enable, disable | Right-click | **Enable**, **Disable** | |
+| Enable, disable | Right-click | **Enable**, **Disable** | When [somebody leaves](guide/accounts.md#somebody-leaves), the end of the **Account** page shows where they are still signed in |
 | Profile, home folder, sessions, dial-in | **Profile**, **Sessions**, **Dial-in** and other tabs | Attributes page | No pages of their own |
 
 **Groups, computers and folders**
@@ -167,6 +167,7 @@ beside the list, on pages where the property sheet has tabs. This is where each 
 | Group Policy links | Group Policy Management | [**Group Policy** page](guide/group-policy.md#links-in-the-console) of the domain or a unit | Links only: no making or editing of policies, no sites, no filters |
 | Password policies, the domain's and fine-grained | Administrative Center, and the Default Domain Policy | [**Password policies**](guide/passwords.md#in-the-console), at the foot of the tree | |
 | Web applications | AD FS Management, **Application Groups** | [**Web applications**](guide/web-applications.md#add-an-application), at the foot of the tree | OpenID Connect only |
+| Who is signed in to a web application, and where a person is | Not there | The application's page, and the end of the **Account** page | For administrators. What one server knows |
 | Which policy counts for somebody | Administrative Center, **View resultant password settings** | The end of the **Account** page, with the reasons | |
 
 **Several at once.** Tick rows with Space, ⌘-click, ⇧-click or ⌘A, then use the buttons above the
@@ -284,7 +285,7 @@ The end-to-end run also tries a certificate from another authority, a wrong serv
 connection, an answer that never arrives, a name with a hidden character and an account with few
 rights. On an Apple M-series machine, a folder of 10,000 objects loaded and drew in under a second.
 
-The pictures are made by `console.shots.main`, which runs the console against that lab and saves what
+The pictures are made by `console.shots.main` (except for the two with people signed in to web applications, which come from a trial with real ones), which runs the console against that lab and saves what
 it drew, without opening a window.
 
 ## Known limits

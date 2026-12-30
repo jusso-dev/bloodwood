@@ -50,6 +50,7 @@ pub enum Purpose {
     Apps { gen: u64 }
     AppGroups { gen: u64 }
     Provider { gen: u64 }
+    Sessions { gen: u64 }
     Step { job: u64 }
 }
 

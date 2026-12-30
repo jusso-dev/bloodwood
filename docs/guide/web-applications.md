@@ -11,6 +11,8 @@ in the console which ones there are, without their sessions. After that everybod
 user account that may sign in can use them, unless an application is for one group only. Computer accounts
 cannot.
 
+Has somebody left? See [Somebody leaves](accounts.md#somebody-leaves).
+
 ![The page that somebody sees who comes from an application: Sign in to Team Wiki](../assets/site/application.png)
 
 ## Turn it on
@@ -44,7 +46,8 @@ You need the address that the application takes people back at. Its own document
 1. Type the name that people see. The **client ID** is made from it, and you can change it now but not later.
 2. Type the address that it takes people back at, and the one for [sign-outs](#signing-out) if it can hear of them.
 3. Leave **It runs on a server and can keep a secret** ticked, except for a program that runs on people's own computers.
-4. Choose a group if not everybody may use it, and press **Add**.
+4. If not everybody may use it, type the beginning of a group's name and **click the group in the list**. It then stands under
+   **Chosen**. Press **Add**.
 
 The next page shows the secret, **once**. Copy it into the application's settings together with the two other values, and
 press **Done**. The directory only keeps a hash of it, so nobody can show it again. If you lose it, [make a new
@@ -84,6 +87,7 @@ The first command prints the secret, once.
 | Limit it to a group | **Only a group…** | `bloodwood app set wiki --group staff` |
 | Open it to everybody again | **Let everybody…** | `bloodwood app set wiki --group everybody` |
 | Addresses for signing out | The two boxes at the end, then **Save** | `bloodwood app set wiki --sign-out … --after-sign-out …`, or `none` in place of an address |
+| Write down who looks after it, and what it is for. Everybody with an account can read that | **Notes**, then **Save** | `bloodwood set "CN=wiki,CN=OpenID Connect,CN=Services,CN=Configuration,DC=corp,DC=example,DC=test" "description=Asha looks after it"` |
 | Switch it off for a while | **Switch off…**, beside **Delete** | `bloodwood app disable wiki`, and `enable` |
 | A new secret | **New secret…** | `bloodwood app secret wiki`, see below |
 | Remove it | **Delete** | `bloodwood app delete wiki` |
@@ -120,9 +124,10 @@ from a person's browser. So there is time for the first way, but not for weeks.
 ### You take over from somebody who left no notes
 
 1. **Which applications are there?** The list has all of them, with who may use each.
-2. **Which are in use?** The page says how many sessions are open there, as far as this server knows: those that began here in the
-   last seven days, and that nobody has ended here. None can also mean that people sign in to it at another server, so look at each.
-3. **Whose is it?** The addresses say where it runs.
+2. **Which are in use, and by whom?** The page names who is signed in, and since when, as far as this server knows: sessions that began here in the
+   last seven days, and that nobody has ended here. It shows the newest eight. `bloodwood app sessions wiki` lists up to 500.
+   Nobody can also mean that people sign in to it at another server, so look at each.
+3. **Whose is it?** The addresses say where it runs, and **Notes** says more if somebody has written it down. Do so yourself for the next one.
 4. **What does it need?** The issuer and the client ID are on the page. The secret is not kept anywhere here. If you do not find it in the
    application's own settings, [make a new one](#replace-a-secret-while-people-work).
 5. **Not sure whether anybody needs it?** Switch it off instead of deleting it, and wait. Switching it on again brings everything back.
@@ -224,6 +229,11 @@ bloodwood app set wiki --sign-out 'https://wiki.example.test/oauth2/callback?log
 bloodwood app list
 ```
 
+**An application without such an address** hears nothing. The console's list says **Hears no sign-outs**. When somebody signs out or
+leaves, they may go on working there until the application ends that by itself. The server keeps in mind who that is for seven days, up to
+1000 sign-outs for one application and 20 for one person there. The application's page names the newest eight, and `bloodwood app sessions` up to 500. If you give it an address in that time, it is told of them.
+When people sign out in the application itself, and it [sends them here for that](#sign-out-from-the-application), nothing is kept, because it knows.
+
 The application's documentation calls the first address the **back-channel logout** URL. The one above is that of
 `mod_auth_openidc`: its redirect URI with `?logout=backchannel` after it. `none` instead of an address takes it away.
 
@@ -249,8 +259,15 @@ goes on until the application ends it.
 
 ### Who is signed in, and what is waiting
 
+**In the console** the page of an application names who is signed in there, and whose sign-out it has not heard of. The end of a person's **Account** page
+says the same for the person. Both look again every five seconds for a minute, so you can watch a sign-out get through.
+
+![The page of an application without an address for sign-outs: who is signed in, and one person whose sign-out it has not heard of](../assets/console/application-sessions.png)
+
 ```sh
 bloodwood app list
+bloodwood app sessions wiki
+bloodwood app sessions --user administrator
 ```
 
 Under each application the list says how many sessions it has from this server, and what has not reached it:
@@ -263,6 +280,9 @@ wiki  Team Wiki
     hears of sign-outs at  https://wiki.example.test/oauth2/callback?logout=backchannel
 ```
 
+`app sessions` has a line for each session: the application, the account, and when the person signed in. For one that has ended here while the application does not know, it says
+`ENDED … BUT THE APPLICATION HAS NOT HEARD OF IT`, and why. Those come first.
+
 Any administrator may see it. A session counts from the sign-in, or from the last time that the person came back from the same
 browser, for seven days. The server cannot know when an application has ended one by itself.
 
@@ -273,6 +293,7 @@ browser, for seven days. The server cannot know when an application has ended on
 | The server stops, is killed, or its computer restarts | Everybody. It keeps the sessions and the waiting sign-outs in `db/`, and goes on after the start. An account that was switched off at another server meanwhile is noticed then |
 | The server is upgraded from commit `46b87a5` of 30 December 2026, or an older one | Whoever signs in to an application after the upgrade. The older version forgot sessions when it stopped |
 | A backup or a snapshot is put back | Whoever was signed in when it was made. The server does not know who came after that, and says so when it notices. End those sessions in the applications, or wait until they end |
+| `openid` is set to `false` for a while | Nobody meanwhile. The server looks at the sessions again when it is `true` |
 | The application is removed by mistake, and [restored](accounts.md#the-recycle-bin) | Everybody, up to seven days after their sign-in |
 | **The server is gone for good**, and there are others | **Nobody.** Each server has its own address and key, and applications take no notice of another one. The others do not know these sessions either. End the sessions in the applications. If you have a backup of the lost server and have **not** [removed it](servers.md#a-server-that-is-gone-for-good) from the domain yet, you can put that back instead. See [Several servers](servers.md#a-server-that-is-gone-for-good) |
 
@@ -335,10 +356,10 @@ the server itself.
 | What you see | Do this |
 |---|---|
 | `There is no application with this client ID` | The client ID has a typing error, or capitals, or was not added at this forest |
-| `… is not registered for the address that it wants you to go back to` | The address in the application differs from the registered one, perhaps by a `/` at the end. The application's page in the console shows it, and so does `bloodwood app list`. **Change…** there corrects it |
+| `… is not registered for the address that it wants you to go back to` | The address in the application differs from the registered one, perhaps by a `/` at the end. The server's output says which one the application asked for: `an application could not start a sign-in: … redirect_uri '…'`, at most once in ten seconds for each application. Compare it with **Takes people back at** on the application's page, letter for letter. **Change…** there corrects it |
 | `The request cannot be read` | The link is damaged, or has a field twice |
 | The application says `PKCE is needed` or `invalid_request` | Switch PKCE on in the application, with `S256` |
-| The application says `invalid_client` | The secret or the client ID is wrong, or an application that was added as one without a secret sends one. **New secret…** on its page, or `bloodwood app secret`, makes a new one |
+| The application says `invalid_client`, or only that something went wrong after the sign-in, such as `Error in handling response type`. The server's output says `the application 'wiki' sent a wrong secret` | The secret or the client ID is wrong, or an application that was added as one without a secret sends one. **New secret…** on its page, or `bloodwood app secret`, makes a new one |
 | `Sign in again` | The application wants a new sign-in, or the ten minutes are over |
 | `Too many people are signing in` | The server holds 20,000 sign-ins to applications at a time. Try again in a minute |
 | `… is switched off at the moment. Ask an administrator.` | It was switched off on purpose. **Switch on** in the console, or `bloodwood app enable` |
@@ -346,7 +367,10 @@ the server itself.
 | **Old secret works** in the console's list | Somebody has replaced its secret and not yet [stopped the old one](#replace-a-secret-while-people-work) |
 | **Cannot be told** in the console's list | It has not heard of a sign-out. Its page says why |
 | The console says that nobody can sign in at this server yet | The two settings at the [top of this page](#turn-it-on) are off there |
-| The application says `access_denied` | The person is not in the application's group. `mod_auth_openidc` shows a message about `target_link_uri` instead. The server's output has the reason |
+| `You may not use …` | The person is not in the group that may use the application. If they should be, add them to it. The server's output says who it was |
+| The application says `access_denied` | The same, for an application that asked without showing anything (`prompt=none`) |
+| "You typed a group but did not choose one." | Click the group in the list below the box, so that it stands under **Chosen**. Or empty the box, and everybody may use the application |
+| **Hears no sign-outs** in the console's list. One that is switched off, or has an old secret, shows that instead | It has no address for [signing out](#signing-out). It works, but whoever leaves may stay signed in there |
 | The application does not accept the token | It has to accept ES256, its clock has to be right, and its issuer has to be exactly the address in the discovery document |
 | `That took too long` | The page was open for more than five minutes. Start again at the application |
 | `cannot be told of a sign-out yet: … an authority that is not trusted here` | See [Signing out](#signing-out) for `tls/applications.pem` |
@@ -377,5 +401,8 @@ leaves the records alone.
 An application can be switched off, and can have an old secret beside the new one, from the version after commit `268421f` on. **Upgrade every
 server before you use the two.** An older one does not know them: it goes on signing people in to an application that is switched off, and refuses the
 old secret.
+
+From the version after commit `1385fe2` on, somebody who may not use an application is told so by Bloodwood and does not go back to the application. The console and
+`bloodwood app sessions` say who is signed in where, if the server has that version as well. Sign-outs that an application without an address could not hear of are kept from then on, not those from before.
 
 **Roadmap:** [modern additions](../roadmap/modern.md), NEW-010 to NEW-020, NEW-039 and NEW-040.

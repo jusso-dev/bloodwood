@@ -58,6 +58,7 @@ client did what.
 |---|---|
 | The rules inside each package | `blood test`: over 280 tests, some with random input. One puts three servers back to old states at random and checks that nothing is lost |
 | The console | `tests/console/e2e.sh`: a day of a service desk by clicks and keys, and a web application from adding it to getting it back, drawn off screen, on macOS |
+| A week as a new administrator | By hand, once, on 30 December 2026: an AI agent that knew Microsoft's tools and had only the guide and the console. It connected two applications, corrected a wrong address, replaced a leaked secret while people worked, took over an application without notes, undid a deletion and dealt with somebody who left, with Apache and Chromium. All of it worked. What was wrong or confusing was put right afterwards, and the worst cases were tried again. **No person has done this yet** |
 | The steps in the guide | `tests/docs/run.py` runs those that need no other machine |
 | Windows Server 2025 as a member | By hand, once, on commit `3ed9d2f` of 28 December 2026. See [the report](windows-test.md). **Not repeated since** |
 

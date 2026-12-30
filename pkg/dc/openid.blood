@@ -85,7 +85,7 @@ pub fn is_openid(path: str) -> bool { path.starts_with("/openid/") || path == "/
 
 fn Core.issuer(c: Core) -> str { c.config.passkey_origins.get_cloned(0) ?? "" }
 
-priv fn Core.texts(c: Core, o: dir.Obj, attr: str) -> Vec<str> {
+fn Core.texts(c: Core, o: dir.Obj, attr: str) -> Vec<str> {
     let .Some(a) = c.dit.schema.attr_id(attr) else { return [] }
     o.values(a).map({ v => dir.bytes_text(v) })
 }
@@ -151,11 +151,34 @@ priv fn Core.back(c: Core, f: Vec<(str, str)>, more: Vec<(str, str)>) -> Answer 
 
 priv fn Core.back_with(c: Core, f: Vec<(str, str)>, r: openid.Refusal) -> Answer { c.back(f, [("error", r.code.clone()), ("error_description", r.text.clone())]) }
 
+/// The beginning of something that came from outside, for the log: nothing that could end the quotation, or steer a terminal.
+priv fn in_quotes(s: str, most: u64) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s) { if out.len() < most { out.push(if b < 0x20 || b >= 0x7f || b == '\'' { '?' } else { b }) } }
+    "'${dir.bytes_text(out)}'${if s.len() > most { " and more" } else { "" }}"
+}
+
+/// Write down what an application asked for in vain, so that a wrong address can be compared with the right one. It is not
+/// shown on the page, where whoever made the link could use it to say something. Anybody can cause this, so it is written
+/// once in ten seconds for each application, and as often for all that do not exist.
+priv fn Core.note_stray(mut c: Core, query: str, why: str) {
+    let now = c.dit.now
+    let f = openid.read_form(if query.len() > 8000 { "" } else { query }) catch { _ => [] }
+    let id = openid.field(f, "client_id")
+    let known: str = if c.app(id).is_some() { id.clone() } else { "" }
+    if c.site.strays.get_cloned(known) is .Some(at) { if now >= at && now - at < 10 { return } }
+    let _ = c.site.strays.insert(known, now)
+    c.log("an application could not start a sign-in: $why It said client_id ${in_quotes(id, 64)} and redirect_uri ${in_quotes(openid.field(f, "redirect_uri"), 300)}")
+}
+
 /// The page was opened for an application. Say which, or send the browser back at once.
 fn Core.ask_for_app(mut c: Core, p: ForApp) -> Answer needs { std.sys.Random } {
     let (a, f) = match c.app_request(p.query) {
         .Ok(x) => x.clone()
-        .Err(why) => return no(400, why)
+        .Err(why) => {
+            c.note_stray(p.query, why)
+            return no(400, why)
+        }
     }
     match openid.read_ask(f) {
         .Err(r) => c.back_with(f, r)
@@ -189,6 +212,8 @@ fn Core.enter_app(mut c: Core, visit: Option<Visit>, visit_name: str, p: ForApp)
     let who = o.text(dir.A_SAM_ACCOUNT_NAME)
     if !c.may_use(a, v.account) {
         c.log("'$who' may not use the application '${a.name}'")
+        // Said here, because applications make little of it. One that asked for silence is told instead.
+        if !ask.silent { return no(403, "You may not use ${a.title}. If you should, ask your administrator.") }
         return c.back(f, [("error", "access_denied"), ("error_description", "This account may not use the application")])
     }
     c.forget_grants(v.account)

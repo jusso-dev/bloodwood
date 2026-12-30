@@ -163,7 +163,12 @@ test "groups, passwords and accounts count until the end" {
         let c = app_lab()?
         let b = Browser {}
         assert b.send(mut c, "/account/password", ANN).0 == "200"
-        for app in ["vault", "broken"] { assert from_url(go_on(mut b, mut c, query(app, "")).1, "error") == "access_denied" }
+        // The person is told here. An application that asked for silence is told instead.
+        for app in ["vault", "broken"] {
+            let r = go_on(mut b, mut c, query(app, ""))
+            assert r.0 == "403" && r.1.starts_with("You may not use The $app.")
+            assert from_url(go_on(mut b, mut c, query(app, "&prompt=none")).1, "error") == "access_denied"
+        }
         let admin = Browser {}
         assert admin.send(mut c, "/account/password", SIGN_IN).0 == "200"
         assert !from_url(go_on(mut admin, mut c, query("vault", "")).1, "code").is_empty()
@@ -592,7 +597,145 @@ test "notices for an application that is away wait, but not for ever, and hold u
         let b = Browser {}
         assert b.send(mut c, "/account/password", SIGN_IN).0 == "200"
         assert !in_json(claims_of(to_wiki(mut b, mut c)), "sid").is_empty()
-        assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.notices.is_empty() && c.site.links.is_empty()
+        assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.site.notices.is_empty()
+        // That is not forgotten, and it is told once it has an address.
+        assert c.app_status().contains("\nwiki\t0\t1\tit has no address for sign-outs\n") && c.logged("cannot hear of it, because it has no address")
+        c.review_links()
+        assert c.next_errands([], 3).is_none()
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=$HEARS")])?
+        c.review_links()
+        assert news(mut c).len() == 1 && c.site.links.is_empty()
+        // One that loses its address while something is waiting for it keeps that.
+        let d = Browser {}
+        assert d.send(mut c, "/account/password", SIGN_IN).0 == "200" && !to_wiki(mut d, mut c).is_empty() && d.send(mut c, "/account/leave", "{}").0 == "200"
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}")])?
+        assert c.next_errands([], 3).is_none() && c.site.notices.len() == 1
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), dir.text_bytes("sign-out=$HEARS")])?
+        c.dit.now += 60
+        assert news(mut c).len() == 1
+    }
+}
+
+test "sign-outs that an application cannot hear of do not fill the server" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200" && !to_wiki(mut b, mut c).is_empty()
+        let .Some(l) = c.site.links.get_cloned(c.site.links.keys()[0]) else { assert false; return }
+        for i in 0u64..UNHEARD_EACH + 5 { let _ = c.site.links.insert("ann$i", Link { over: "they signed out", since: c.dit.now + i.to_i64(), ..l.clone() }) }
+        c.review_links()
+        // The newest stay, and the one that is open.
+        assert c.site.links.len() == UNHEARD_EACH + 1 && c.site.links.get_cloned("ann4").is_none() && c.site.links.get_cloned("ann5").is_some()
+        // What one person has too many of does not push out anybody else.
+        for i in 0u64..MOST_UNHEARD - UNHEARD_EACH { let _ = c.site.links.insert("other$i", Link { over: "they signed out", person: "p$i", ..l.clone() }) }
+        for i in 0u64..500 { let _ = c.site.links.insert("more$i", Link { over: "they signed out", since: c.dit.now + 200, ..l.clone() }) }
+        c.dit.now += 60
+        c.review_links()
+        assert c.site.links.len() == MOST_UNHEARD + 1 && c.site.links.get_cloned("other0").is_some()
+        for i in 0u64..50 { let _ = c.site.links.insert("last$i", Link { over: "they signed out", person: "q$i", since: c.dit.now + 300, ..l.clone() }) }
+        // With this many, one round takes ten seconds.
+        for _ in 0u64..11 { c.review_links() }
+        c.dit.now += 60
+        c.review_links()
+        assert c.site.links.len() == MOST_UNHEARD + 1 && c.site.links.get_cloned("last0").is_some() && c.app_status().contains("\nwiki\t1\t$MOST_UNHEARD\t")
+    }
+}
+
+test "an administrator sees who is signed in where" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let person = in_json(claims_of(to_wiki(mut b, mut c)), "sub")
+        let at = c.dit.now
+        let head = "sessions\tdc1.corp.example.test\n"
+        let .Some(there) = c.app_sessions("app\twiki") else { assert false; return }
+        assert there.starts_with("${head}wiki\tann\t") && there.ends_with("\t$person\t$at\topen\t\n") && c.app_sessions("person\t$person") == .Some(there)
+        assert c.app_sessions("app\ttool") == .Some(head.clone()) && c.app_sessions("person\tx") == .Some(head.clone()) && c.app_sessions("who").is_none() && c.app_sessions("group\twiki").is_none()
+        assert b.send(mut c, "/account/leave", "{}").0 == "200"
+        let .Some(gone) = c.app_sessions("app\twiki") else { assert false; return }
+        assert gone.ends_with("\t$person\t$at\tended\tit has no address for sign-outs\n")
+        // The account is still named when it has been deleted, and there are never more than so many lines.
+        c.dit.begin()
+        c.dit.delete(dir.Viewer.system(), c.dit.resolve(ANN_DN)?, dir.How {})?
+        let _ = c.dit.commit()
+        let .Some(l) = c.site.links.get_cloned(c.site.links.keys()[0]) else { assert false; return }
+        // The one that has ended comes first, however many newer ones there are.
+        for i in 0u64..MOST_SHOWN { let _ = c.site.links.insert("x$i", Link { over: "", since: at + 5, ..l.clone() }) }
+        let .Some(many) = c.app_sessions("app\twiki") else { assert false; return }
+        assert many.split("\n").len() == MOST_SHOWN + 3 && many.ends_with("more\t1\n") && many.starts_with("${head}wiki\tann\t") && many.split("\n")[1].contains("\tended\t") && many.split("\n")[2].contains("\topen\t")
+    }
+}
+
+test "whoever leaves while an application is deleted is not shown as signed in, and it is told when it is back" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        c.dit.begin()
+        c.dit.enable_feature("CN=Partitions,CN=Configuration,DC=corp,DC=example,DC=test:766ddcd8-acd0-445e-f3b9-a7f9b6744f2a")?
+        let _ = c.dit.commit()
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let session = in_json(claims_of(to_wiki(mut b, mut c)), "sid")
+        c.dit.begin()
+        let id = c.dit.resolve("CN=wiki,$APPS")?
+        c.dit.delete(dir.Viewer.system(), id, dir.How {})?
+        let _ = c.dit.commit()
+        c.review_links()
+        assert c.app_sessions("app\twiki") is .Some(x) && x.contains("\topen\t")
+        change(mut c, ANN_DN, "userAccountControl", [b"514"])?
+        let left = c.dit.now
+        c.review_links()
+        assert c.app_sessions("app\twiki") is .Some(y) && y.contains("\t$left\tended\tit was deleted") && c.site.notices.is_empty()
+        // Looking again changes nothing, neither the time nor the log.
+        let lines = c.events.len()
+        c.dit.now += 60
+        c.review_links()
+        c.dit.now += 60
+        c.review_links()
+        assert c.events.len() == lines && c.app_sessions("app\twiki") is .Some(z) && z.contains("\t$left\tended")
+        c.dit.begin()
+        c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, dir.Mod { kind: .Replace, attr: "distinguishedName", values: [dir.text_bytes("CN=wiki,$APPS")] }], dir.How { show_deleted: true })?
+        let _ = c.dit.commit()
+        c.review_links()
+        assert c.site.notices.len() == 1 && c.site.notices[0].at == left
+        let n = news(mut c)
+        assert n.len() == 1 && in_json(n[0], "sid") == session
+    }
+}
+
+test "an application that sends somebody to sign out needs no address to hear of it" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        assert b.send(mut c, "/account/password", ANN).0 == "200"
+        let token = to_wiki(mut b, mut c)
+        assert c.site.links.len() == 1 && bye(mut b, mut c, "id_token_hint=$token", false).0 == "200" && c.site.links.is_empty()
+        // Without the token nobody knows whether it has ended its own.
+        assert b.send(mut c, "/account/password", ANN).0 == "200" && !to_wiki(mut b, mut c).is_empty()
+        assert bye(mut b, mut c, "client_id=wiki", true).0 == "200" && c.app_status().contains("\nwiki\t0\t1\t")
+    }
+}
+
+test "what an application asked for in vain is written down, but not without end" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = app_lab()?
+        let b = Browser {}
+        let bad = query("wiki", "").replace(openid.encode(BACK), openid.encode("https://wiki.example.test/calbak\nx"))
+        let r = go_on(mut b, mut c, bad)
+        assert r.0 == "400" && !r.1.contains("calbak") && c.logged("client_id 'wiki' and redirect_uri 'https://wiki.example.test/calbak?x'")
+        let lines = c.events.len()
+        for _ in 0u64..5 { let _ = go_on(mut b, mut c, bad) }
+        assert c.events.len() == lines
+        // Somebody who makes up names does not keep the line of a real one out.
+        let _ = go_on(mut b, mut c, "client_id=made-up&redirect_uri=x%27%C2%9By")
+        assert c.events.len() == lines + 1 && c.logged("client_id 'made-up' and redirect_uri 'x???y'")
+        let _ = go_on(mut b, mut c, "client_id=another")
+        assert c.events.len() == lines + 1
+        c.dit.now += 10
+        let _ = go_on(mut b, mut c, bad)
+        lines = c.events.len()
+        let _ = go_on(mut b, mut c, "client_id=nobody&redirect_uri=${"x".repeat(5000)}")
+        assert c.events.len() == lines + 1 && c.events[lines].len() < 600 && c.logged("client_id 'nobody'")
     }
 }
 
@@ -724,11 +867,11 @@ test "an application that was removed by mistake finds its sessions again" {
         let _ = c.dit.commit()
         c.review_links()
         // Somebody signs out while it is away.
-        assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.next_errands([], 3).is_none() && c.site.links.len() == 1 && c.site.notices.len() == 1
+        assert b.send(mut c, "/account/leave", "{}").0 == "200" && c.next_errands([], 3).is_none() && c.site.links.len() == 2 && c.app_status().contains("\nwiki\t1\t1\tit was deleted")
         c.dit.begin()
         c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Delete, attr: "isDeleted", values: [] }, dir.Mod { kind: .Replace, attr: "distinguishedName", values: [dir.text_bytes("CN=wiki,$APPS")] }], dir.How { show_deleted: true })?
         let _ = c.dit.commit()
-        c.dit.now += 60
+        c.review_links()
         let n = news(mut c)
         assert n.len() == 1 && in_json(n[0], "sid") == one
         assert o.send(mut c, "/account/leave", "{}").0 == "200"
