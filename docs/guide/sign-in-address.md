@@ -20,7 +20,7 @@ the foot of the tree, then **Shared address…**. The commands run on that serve
 
 ## Prepare it on a quiet day
 
-You need two servers of [one domain](servers.md#add-a-server). Do all of this **before** you lose one. After that it is too late for steps 2 and 5.
+You need two servers of [one domain](servers.md#add-a-server). Do all of this **before** you lose one. After that it is too late for steps 2, 4 and 6.
 
 1. **Turn it on at both servers**, in each `bloodwood.conf`, and start them again. See [Turn it on](web-applications.md#turn-it-on).
 
@@ -57,14 +57,18 @@ You need two servers of [one domain](servers.md#add-a-server). Do all of this **
 
    It can be any name below the domain, but not the domain itself and not the name of a server. It answers `is looked after by this server` and `can look after it`.
 
-4. **Ask the other server** whether it could take over. Sign in to it with the console and press **Shared address…**. It has to offer **Have dc2… look after
+4. **Give the other server the same `tls/applications.pem`**, if you [use one](web-applications.md#signing-out). It is not passed on. Without it people can sign in after a
+   takeover, but applications hear of no sign-outs.
+
+5. **Ask the other server** whether it could take over. Sign in to it with the console and press **Shared address…**. It has to offer **Have dc2… look after
    it…**. If it says **cannot take over**, it says why. Put that right today.
 
    ![The same page at the second server: who looks after the address, how old the copy of the sessions is, and the button to take over](../assets/console/shared-address.png)
 
-   On the command line `bloodwood app address` says `This server, dc2…, can look after it`, or `CANNOT LOOK AFTER IT` and why.
+   On the command line `bloodwood app address` says `This server, dc2…, can look after it`, or `CANNOT LOOK AFTER IT` and why. `BUT NOT EVERYTHING WOULD WORK` means that the
+   file from step 4 is missing, or is not the same at both.
 
-5. **Set up each application** with the new address as its issuer, and give it what it needs to trust **both** servers:
+6. **Set up each application** with the new address as its issuer, and give it what it needs to trust **both** servers:
 
    | It needs | Why |
    |---|---|
@@ -72,9 +76,13 @@ You need two servers of [one domain](servers.md#add-a-server). Do all of this **
    | The `tls/ca.pem` of **both** servers, as trusted authorities. One file can hold them one after the other | Each server has its own certificate. With an authority of your own, that one is enough |
    | Nothing else | Client ID and secret are in the directory, so every server knows them |
 
-   Copy `tls/applications.pem` to the other server as well, if you [use it](web-applications.md#signing-out). It is not passed on.
+   **Until you have done this, the application still depends on one server**, whatever the console shows under **What the application has to know**. When the last sign-in came by a
+   server's own address, the application's page and `bloodwood app list` at that server say so.
 
-6. **Try it.** [Move the address](#move-it-on-purpose) to the other server, sign in to each application, and move it back. An application that
+   **Then end the old sessions in the application**, for example by starting it again. Sessions from before the change belong to the old address: only the first
+   server knows them, and the application may not take its word for them any more.
+
+7. **Try it.** [Move the address](#move-it-on-purpose) to the other server, sign in to each application, and move it back. An application that
    fails here would have failed on the bad day.
 
 **The name in DNS:** if `id.corp.example.test` is in a zone of this domain, the server in charge leads it to itself, within seconds after a move.
@@ -87,7 +95,7 @@ Applications that still have a server's own address go on as before. Both work s
 
 **First make sure that the lost one is really off, and stays off.** Then, at a server that is left:
 
-**In the console:** sign in to that server. Type its name and its own `ca.pem` in the console's first window. Press **Web applications**, **Shared address…**, and
+**In the console:** sign in to that server. If the console says **Not connected**, type the other server's name, its port and its own `ca.pem` right there. Press **Web applications**, **Shared address…**, and
 **Have dc2… look after it…**. The console asks the lost server first. When that does not answer, it asks you:
 
 ![The question whether the server that looks after the address is lost, before another takes over](../assets/console/take-address.png)
@@ -127,6 +135,19 @@ it goes on with 12 sessions of web applications and 1 sign-outs that wait, as th
 If that time is long before the loss, the two servers had not spoken for a while. If it says `IT KNOWS NO SESSIONS`, it never had a copy, for example
 because `openid` was off there. In both cases end the sessions of people who have left in the applications themselves.
 
+### Will it come back?
+
+You need not know that to take over the address. The [other roles](servers.md#operations-master-roles) of the lost server can wait, for days if need be:
+
+| Without the holder of | This does not work | This goes on |
+|---|---|---|
+| `rid` | A server cannot get more numbers for new accounts when its own are used up. It fetches 500 at a time | Everything else, and new accounts until then |
+| `pdc` | Changes to Group Policy files do not reach the other servers | Sign-ins and password changes |
+| `schema`, `naming` | Changes to the schema and to the list of domains | Everything else |
+
+- **It will be back** in hours or days: leave them where they are. When it starts, it goes on by itself.
+- **It will not be back**, or you cannot wait: [take all roles, and remove the server](servers.md#a-server-that-is-gone-for-good). After that it must never start again.
+
 ## The lost server comes back
 
 Somebody finds it, repairs it and starts it. That is no accident: it keeps quiet at the address until it has heard from another server,
@@ -161,7 +182,7 @@ applications notice nothing. Run the same command on the first server to move it
 | You want to | Do this |
 |---|---|
 | Undo a takeover, because the first server was fine after all | Start the first server, wait until **Shared address…** or `bloodwood app address` there says that `dc2` looks after it, and [move it](#move-it-on-purpose) back. The console's page looks by itself for two minutes, and after that when you press ⌘R |
-| Another address | Type it in **Shared address…** and press **Change the address**, or `bloodwood app address https://sso.corp.example.test`. Then every application needs the new one, and every certificate has to name it |
+| Another address | Type it in **Shared address…** and press **Change the address**, or `bloodwood app address https://sso.corp.example.test`. Then every application needs the new one, and every certificate has to name it. While applications have sessions by the old one it refuses, because they would take no notice of what ends those. Choose a time when few people work, or add `--anyway` and end the old sessions in the applications |
 | No shared address any more | Set the applications up with a server's own address **first**, and wait until people have signed in anew. Then **Give the address up…**, or `bloodwood app address none`. Do this at the server in charge. While applications still have sessions by the address, it refuses, because nobody could end them afterwards. `--anyway` does it all the same |
 | Know who is in charge | The line under **Web applications** in the console (unless `openid` is off at the server that you are signed in to), `bloodwood app address`, `bloodwood roles` or `bloodwood server list`, on any server |
 
@@ -200,6 +221,9 @@ applications notice nothing. Run the same command on the first server to move it
 | `CANNOT LOOK AFTER IT: passkeys and openid are not both true` | [Step 1](#prepare-it-on-a-quiet-day), and start it again |
 | After a takeover one application says that the certificate or the authority is not trusted | It only has the first server's `ca.pem`. Give it the second one's too |
 | After a takeover one application says that a signature or a key is wrong | It has kept the first server's key. Most fetch the new one by themselves. Otherwise start the application again |
+| `BUT NOT EVERYTHING WOULD WORK: tls/applications.pem is missing here` | [Step 4](#prepare-it-on-a-quiet-day). The server looks at the file once a minute |
+| The page of an application, or `app list`, says that the last sign-in came by the server's own address | [Step 6](#prepare-it-on-a-quiet-day) is still to be done there |
+| `did not take the news of a sign-out: … answers with 400`, at the server that was in charge before | A session from before the application had the shared address. End it in the application |
 | After a takeover people sign in, but applications hear of no sign-outs | `tls/applications.pem` is missing at the new server, or it cannot reach them. `bloodwood app list` says why |
 | `the name … leads to …, which is no server of this domain`, or `has other records in DNS than addresses` | Somebody has set that record. Change it yourself, or delete it, and the server writes its own |
 | `repl` does not say `in step` since both servers have new certificates | See the way out in [step 2](#prepare-it-on-a-quiet-day) |

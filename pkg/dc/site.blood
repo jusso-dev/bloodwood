@@ -65,6 +65,7 @@ pub struct Site {
     /// The shared address while this server looks after it, and what was last said about its name in DNS.
     priv led: str = ""
     priv dns_said: str = ""
+    priv led_unsaved: bool = false
     /// Why an application could not be told, by its name.
     priv troubles: Map<str, str> = Map.new()
 }
@@ -311,6 +312,22 @@ priv fn Core.by_password(mut c: Core, p: ByPassword, old: str) -> Answer needs {
     }
 }
 
+/// The same for the log, which may say more.
+priv fn refusal_log(why: dir.Refusal) -> str {
+    match why {
+        .NoSuchUser => "there is no such account"
+        .BadPassword => "the password is wrong"
+        .Hours => "not at this time of the day"
+        .Workstation => "not from this computer"
+        .PasswordExpired => "the password has expired"
+        .Disabled => "the account is disabled"
+        .AccountExpired => "the account has expired"
+        .MustChange => "the password has to be changed first"
+        .LockedOut => "the account is locked"
+        .CardOnly => "the account needs a certificate"
+    }
+}
+
 priv fn refusal_words(why: dir.Refusal) -> str {
     match why {
         .LockedOut => "This account is locked for now, because of too many wrong passwords."
@@ -390,9 +407,9 @@ priv fn Core.check_passkey(mut c: Core, p: ByPasskey) -> Result<u64, (str, str)>
     // From here on this is somebody who has the passkey.
     if !c.first_use("passkey ${std.enc.hex_str(asked)}") { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: the same answer came twice", "")) }
     if k.2.may_sync() && !c.config.synced_passkeys { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: shared passkeys are not taken any more", "Passkeys that several devices share are not accepted here any more.")) }
-    if c.is_shut_out(o) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: ${dir.Refusal.LockedOut}", refusal_words(.LockedOut))) }
+    if c.is_shut_out(o) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: ${refusal_log(.LockedOut)}", refusal_words(.LockedOut))) }
     if !c.is_person(o) { return .Err(("'${o.text(dir.A_SAM_ACCOUNT_NAME)}' is not a person's account", "")) }
-    if c.dit.sign_in_refusal(o, false) is .Some(why) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: $why", refusal_words(why))) }
+    if c.dit.sign_in_refusal(o, false) is .Some(why) { return .Err(("${o.text(dir.A_SAM_ACCOUNT_NAME)}: ${refusal_log(why)}", refusal_words(why))) }
     // A count that does not grow means that there are two of a passkey that cannot be copied.
     let name = std.enc.hex_str(id)
     let before = c.site.counts.get_cloned(name) ?? k.2.count

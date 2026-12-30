@@ -190,7 +190,7 @@ pub fn Loop.fetch_role(mut l: Loop, mut poller: std.sys.Poller, slot: u64, age: 
         return
     }
     // It may well be alive, so this is no reason to seize the role.
-    l.settled.push((slot, age, .Some(dc.role_kept("$host holds the ${role.name()} role, and this server does not know how to reach it. Seize the role on a server that does"))))
+    l.settled.push((slot, age, .Some(dc.role_kept("$host holds the ${role.words()} role, and this server does not know how to reach it. Seize the role on a server that does"))))
 }
 
 /// Nobody answered at one address of a role's holder. Try the other, or give up.
@@ -199,7 +199,7 @@ priv fn Loop.no_contact(mut l: Loop, i: u64, slot: u64, age: u64, role: dir.Role
         l.wanted.push((slot, age, role, true))
         return
     }
-    let why = "Cannot connect to ${l.pulls[i].partner.host}, which holds the ${role.name()} role"
+    let why = "Cannot connect to ${l.pulls[i].partner.host}, which holds the ${role.words()} role"
     // An address that is not one says nothing about the server.
     let sound = (try std.sys.SocketAddr.parse(l.pulls[i].partner.address)).is_ok()
     l.settled.push((slot, age, .Some(if sound { dc.role_lost(why) } else { dc.role_kept(why) })))
@@ -501,7 +501,7 @@ priv fn Loop.ask_files(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std
 }
 
 /// The server that looks after the shared address of web applications passes on their sessions.
-priv fn Loop.ask_sessions(l: Loop, mut c: Conn) {
+priv fn Loop.ask_sessions(mut l: Loop, mut c: Conn) {
     c.step = .CopyingSessions
     queue(mut c, 7, .Extended { oid: dc.OP_SESSIONS, value: l.core.sessions_request() })
 }
@@ -570,7 +570,7 @@ pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
             l.no_contact(c.partner, e.slot, e.age, e.role, e.second)
         } else {
             // A holder that takes the connection is alive, however slow it is.
-            l.settled.push((e.slot, e.age, .Some(dc.role_kept("$host, which holds the ${e.role.name()} role, did not answer"))))
+            l.settled.push((e.slot, e.age, .Some(dc.role_kept("$host, which holds the ${e.role.words()} role, did not answer"))))
         }
         return
     }

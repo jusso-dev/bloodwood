@@ -86,7 +86,7 @@ pub fn person_sessions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         } }
         let left = s.rows.len() - std.num.min(s.rows.len(), 2 * SESSIONS_SHOWN) + s.more
         if left > 0 { say(mut v, "more", "and $left more", l.muted, 11.5) }
-        if !s.rows.is_empty() { prose(mut v, "own", "Other servers know of their own sessions only.", l.muted, INNER - 26.0) }
+        if !s.rows.is_empty() { prose(mut v, "own", if c.provider.shared.is_empty() { "Other servers know of their own sessions only." } else { "Sessions by the shared address are known at every server that may take over, others only where they began." }, l.muted, INNER - 26.0) }
     }
 }
 
@@ -102,6 +102,7 @@ pub fn application_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     else if !list.is_empty() { say(mut v, "on", "Switched on. ${if admin.has_mark(e, "group=") { "The people below" } else { "Everybody" }} can sign in to it.", l.text, 13.0) }
     if c.provider.known { signed_in_there(mut v, c, name, l) }
     if !admin.has_mark(e, "sign-out=") && !(c.news_of(name) is .Some(n) && n.waiting != "0") { prose(mut v, "deaf", "It has no address for sign-outs. So it does not hear when somebody signs out here, or leaves, and they stay signed in there until it ends that itself.", l.warn, INNER) }
+    if c.provider.by_own.contains(name) { prose(mut v, "byown", "The last sign-in to it came by the address of ${admin.shown(c.provider.host)} itself. Set it up with the shared address below, or it stops when that server is lost.", l.warn, INNER) }
     needs_card(mut v, c, name, l)
     // The secret.
     v.col("secret", ui.Box { gap: 6.0 }) { mut v =>
@@ -207,6 +208,7 @@ pub fn address_form(mut v: ui.View<admin.Msg>, c: admin.Console, s: admin.Sheet,
         if p.state == "there" { prose(mut v, "copy", c.copy_words(), if p.copied_at == 0 { l.warn } else { l.muted }, INNER) }
         for i in 0u64..p.problems.len() { v.col_ix(i, ui.Box {}) { mut v => prose(mut v, "p", "${if p.state == "here" { "Nobody can sign in there yet" } else { "$host cannot take over" }}: ${admin.shown(p.problems[i])}.", l.bad, INNER) } }
         if p.state != "here" && p.problems.is_empty() { button(mut v, "take", "Have $host look after it…", .Main, l, .TakeAddress) }
+        for i in 0u64..p.warnings.len() { v.col_ix(100 + i, ui.Box {}) { mut v => prose(mut v, "w", "${admin.shown(p.warnings[i])}.", l.warn, INNER) } }
         if c.stopped_watching() { prose(mut v, "old", "This page has stopped looking for changes. Press ⌘R to look again.", l.warn, INNER) }
         if p.state == "here" { prose(mut v, "other", "To move it, sign in to the other server with this console, and open this page there.", l.muted, INNER) }
     }

@@ -90,7 +90,7 @@ add ten.
 
 1. **Disable** the account, rather than delete it: `bloodwood user disable ann`. From then on nobody can sign in with it, and it gets no new
    Kerberos tickets. Its groups, its mail address and what it owns stay as they are, for whoever takes over.
-2. **Look where the person is still signed in.** At the end of the **Account** page in the console, **Web applications** lists them.
+2. **Look where the person is still signed in.** (**Last sign-in** will not tell you: each server only notes the sign-ins that it has seen itself.) At the end of the **Account** page in the console, **Web applications** lists them.
    Those that can [hear of sign-outs](web-applications.md#signing-out) go from the list within a minute, usually in seconds.
    Where it says **It has not heard of that**, the person may still be working. It also says why. Put that right on the application's page, or end the session in the application.
 
@@ -100,7 +100,9 @@ add ten.
    bloodwood app sessions --user ann
    ```
 
-   Each server only knows the sessions that began there. With several servers, ask each: sign in to it with the console, or run the command there.
+   With a [shared address](sign-in-address.md), every server that may take over knows all sessions by that address, so asking one is enough, also when another
+   is lost. Sessions by a server's own address are only known at that server. If applications use such addresses, ask each server: sign in to it with
+   the console, or run the command there.
 3. **What goes on for a while:** a file server or another service that the person was using does not ask again. A connection that is open stays open,
    and a ticket that the person has already is good until it ends, at most `ticket_hours`, which is 10 hours unless you changed it. If that is too long,
    end the person's sessions at that service, or take away the computer.

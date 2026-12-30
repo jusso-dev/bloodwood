@@ -59,7 +59,7 @@ priv fn unsaved(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
 priv fn lost(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
     panel(mut v, "lost", l) { mut v =>
         strong(mut v, "title", "Not connected", l.text, 16.0)
-        paragraph(mut v, 0, "Sign in again to carry on. What you typed in forms and fields is kept.", l.muted, 12.5)
+        paragraph(mut v, 0, "Sign in again to carry on, at this server or at another one: type its name, its port and the file with its certificate authority. What you typed in forms and fields is kept.", l.muted, 12.5)
         // What went well before that has nothing to do with it.
         if c.notice is .Some(n) { if n.bad { paragraph(mut v, 1, n.text, l.warn, 12.5) } }
         sign_in_form(mut v, c, l)

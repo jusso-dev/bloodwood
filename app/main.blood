@@ -56,7 +56,7 @@ Administer a running server:
             secret NAME [--keep-old | --stop-old]
             enable NAME | disable NAME | delete NAME
             sessions NAME | sessions --user USER
-            address [URL | none [--anyway]]
+            address [URL | none] [--anyway]
             Web applications that sign people in here (openid = true). URL is an address that the
             application takes people back at. --public is for programs that cannot keep a secret.
             The server tells the application at --sign-out when a session has to end, and people may
@@ -275,9 +275,14 @@ priv fn new_certificate(home: str, a: Args) needs { std.sys.Fs, std.sys.Random, 
     let _ = try std.sys.Fs.remove_tree(next)
     if (try std.sys.Fs.create_dir_mode(next, 0o700)).is_err() { fail failure("Cannot make $next") }
     make_certificates(next, host, now, also)?
-    for e in std.sys.Fs.list("$home/tls") ?? [] {
-        if e.name == "server.key" || e.name == "server.pem" || e.name == "ca.pem" || e.kind is .Dir { continue }
-        let body = std.sys.Fs.read("$home/tls/${e.name}") catch { _ => continue }
+    // Whatever else is there comes along. Without applications.pem, for example, applications would hear of no sign-outs.
+    for e in std.sys.Fs.list("$home/tls") catch { _ => fail failure("Cannot look into $home/tls. Nothing was changed") } {
+        if e.name == "server.key" || e.name == "server.pem" || e.name == "ca.pem" { continue }
+        if e.kind is .Dir {
+            if !copy_tree("$home/tls/${e.name}", "$next/tls/${e.name}") { fail failure("Cannot copy $home/tls/${e.name}. Nothing was changed") }
+            continue
+        }
+        let body = std.sys.Fs.read("$home/tls/${e.name}") catch { _ => fail failure("Cannot read $home/tls/${e.name}. Nothing was changed") }
         std.sys.Fs.write("$next/tls/${e.name}", body) catch { _ => fail failure("Cannot write $next/tls/${e.name}") }
     }
     std.sys.Fs.rename("$home/tls", aside) catch { _ => fail failure("Cannot move $home/tls") }

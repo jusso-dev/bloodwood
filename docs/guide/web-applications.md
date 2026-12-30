@@ -274,11 +274,11 @@ bloodwood app sessions wiki
 bloodwood app sessions --user administrator
 ```
 
-Under each application the list says how many sessions it has from this server, and what has not reached it:
+Under each application the list says how many of its sessions this server knows, and what has not reached it:
 
 ```text
 wiki  Team Wiki
-    sessions from this server  12
+    sessions that this server knows  12
     HAS NOT HEARD of 2 sign-out(s) yet: wiki.example.test port 443 does not answer
     back to  https://wiki.example.test/oauth2/callback
     hears of sign-outs at  https://wiki.example.test/oauth2/callback?logout=backchannel
@@ -299,7 +299,7 @@ browser, for seven days. The server cannot know when an application has ended on
 | A backup or a snapshot is put back | Whoever was signed in when it was made. The server does not know who came after that, and says so when it notices. End those sessions in the applications, or wait until they end |
 | `openid` is set to `false` for a while | Nobody meanwhile. The server looks at the sessions again when it is `true` |
 | The application is removed by mistake, and [restored](accounts.md#the-recycle-bin) | Everybody, up to seven days after their sign-in |
-| **The server is gone for good**, and there are others | With a [shared address](sign-in-address.md): everybody but those who signed in within the last second or two, once another server has taken over. **Without one: nobody.** Then the others do not know these sessions, and applications take no notice of them. End the sessions in the applications |
+| **The server is gone for good**, and there are others | With a [shared address](sign-in-address.md): everybody whom the server that has taken over knows from its last copy. That is usually a second or two old, and it says how old. What happened after it, sign-ins and sign-outs, is not known there. **Without one: nobody.** Then the others do not know these sessions, and applications take no notice of them. End the sessions in the applications |
 
 ### Sign out from the application
 
@@ -349,7 +349,7 @@ the server itself.
   signed in for longer is not told after that. So let applications end theirs within a week.
 - One account can have 200 such sessions at a server. With one more the oldest ends. A server holds 50,000. When there is no
   room for another one it says so, and that one does not end by itself.
-- An application only hears from the server that people signed in at, [and from no other](#when-the-server-stops-or-is-gone).
+- An application that is set up with a server's own address only hears from that server, [and from no other](#when-the-server-stops-or-is-gone). With a [shared address](sign-in-address.md) it hears from the one in charge.
 - Applications that only know front-channel logout, with frames in the browser, hear nothing. Browsers block most of that by now.
 - For somebody in hundreds of groups the application's link for signing out may get too long. The account site's own button works.
 - No tokens for calling other services, and no RS256.

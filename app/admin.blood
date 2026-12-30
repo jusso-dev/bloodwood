@@ -223,7 +223,7 @@ priv fn Client.users(mut c: Client, p: Place, verb: str, a: Args) needs { std.sy
             say("  password set     ${when(r.int("pwdLastSet"))}")
             say("  password expires ${when(r.int("msDS-UserPasswordExpiryTimeComputed"))}")
             say("  account expires  ${when(r.int("accountExpires"))}")
-            say("  last sign-in     ${when(r.int("lastLogon"))}")
+            say("  last sign-in     ${when(r.int("lastLogon"))} at this server")
             say("  wrong passwords  ${r.int("badPwdCount")}")
             say("  password policy  ${if r.text("msDS-ResultantPSO").is_empty() { "domain" } else { r.text("msDS-ResultantPSO") }}")
             for g in r.values("memberOf") { say("  member of        ${dir.bytes_text(g)}") }

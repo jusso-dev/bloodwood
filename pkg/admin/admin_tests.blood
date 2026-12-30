@@ -2918,7 +2918,7 @@ test "the shared address is set, watched and taken over, and never without askin
         does(mut d, mut core, .ShowApps)
         assert d.console.provider.can_share && d.console.address_words() == "Each depends on one server"
         does(mut d, mut core, .ShowAddress)
-        assert d.console.sheet.address == "https://id.corp.example.test:10443" && !d.console.typed_form() && d.console.hosts.len() == 1 && d.console.hosts[0].0 == "dc1.corp.example.test"
+        assert d.console.sheet.address == "https://id.corp.example.test:10443" && !d.console.typed_form() && d.console.hosts == ["dc1.corp.example.test"]
         for bad in ["https://dc1.corp.example.test:10443", "https://corp.example.test", "https://id.example.org", "http://id.corp.example.test", "id"] {
             does(mut d, mut core, .Type { which: .Back, text: bad.clone() })
             does(mut d, mut core, .Submit)
@@ -2949,6 +2949,10 @@ test "the shared address is set, watched and taken over, and never without askin
         assert d.console.provider.state == "there" && d.console.provider.leader == "dc2.corp.example.test" && d.console.copy_words().contains("no copy yet") && d.console.hosts.len() == 2
         does(mut d, mut core, .TakeAddress)
         assert d.console.confirm.title == "Have dc1.corp.example.test look after the address?" && d.console.confirm.lines[0].contains("passes on everything first")
+        // What it says about a file that is missing is no reason to refuse, but it is on the page.
+        d.console.provider_came(Done { purpose: .Provider { gen: 0 }, token: dir.text_bytes("=\thttps://sso.corp.example.test:10443\ton\tdc1.corp.example.test\n#\t0\t0\tcorp.example.test\n@\thttps://sso.corp.example.test:10443\tdc2.corp.example.test\tthere\n?\ta file is missing\t\t\n~\twiki\t\t\n") })
+        assert d.console.provider.warnings == ["a file is missing"] && d.console.provider.by_own == ["wiki"] && d.console.provider.problems.is_empty()
+        does(mut d, mut core, .TakeAddress)
         // It is there and refuses. Then there is nothing to take by force.
         d.fault = .Some(dc.role_kept("dc2.corp.example.test refused: busy"))
         does(mut d, mut core, .Yes)

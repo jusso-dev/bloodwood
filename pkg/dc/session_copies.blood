@@ -34,8 +34,15 @@ pub struct Copies {
     priv seen: Map<str, bool>
     /// The time at the server in charge up to which the copy is whole.
     pub whole_at: i64 = 0
-    /// Sessions that began here in the last moments, for the server that has taken over since.
-    priv mine: Vec<(str, str)> = []
+    /// The same as [[Config.apps_trust]], at the server in charge.
+    priv their_trust: str = ""
+    /// Sessions that began or ended here in the last moments, for the server that has taken over since. They stay saved here until
+    /// it has them.
+    priv mine: Vec<str> = []
+    /// The number of the last question, and which of those went with it. An answer to an earlier one does not count, because a
+    /// later answer may have brought more already.
+    priv asked: u64 = 0
+    priv sent: Vec<str> = []
 }
 
 pub fn Copies.new() -> Copies { Copies { changed: Map.new(), seen: Map.new() } }
@@ -85,13 +92,15 @@ priv fn Core.shared_record(c: Core, session: str) -> str {
 }
 
 /// The question of a server that keeps a copy: which it has, and what it has to add.
-pub fn Core.sessions_request(c: Core) -> Vec<u8> {
+pub fn Core.sessions_request(mut c: Core) -> Vec<u8> {
+    c.site.copies.asked += 1
+    c.site.copies.sent = c.site.copies.mine.slice(0, std.num.min(c.site.copies.mine.len(), MOST_RECORDS))
     let out: Vec<u8> = []
     put(mut out, c.site.copies.their_era)
     out.push_u64_le(c.site.copies.their_last)
     out.push_u64_le(c.site.copies.begun)
-    let some = c.site.copies.mine.view_of()
-    put_records(mut out, some[..std.num.min(some.len, MOST_RECORDS)].to_vec())
+    put_records(mut out, c.site.copies.sent.map({ k => (k.clone(), c.shared_record(k)) }).filter({ r => !r.1.is_empty() }))
+    out.push_u64_le(c.site.copies.asked)
     out
 }
 
@@ -105,6 +114,7 @@ fn Core.session_changes(mut c: Core, value: [u8]) -> (Vec<u8>, bool) needs { std
     let from = r.u64()?
     let begun = r.u64()?
     let theirs = records(mut r)?
+    let number = r.u64()?
     if c.site.copies.era.is_empty() { c.site.copies.era = url64(std.sys.Random.bytes(16) catch { _ => fail dir.Corrupt { at: 0 } }) }
     c.take_mine(theirs)
     if era != c.site.copies.era || std.num.max(from, begun) < c.site.copies.floor || from > c.site.copies.last { from = 0 }
@@ -120,6 +130,7 @@ fn Core.session_changes(mut c: Core, value: [u8]) -> (Vec<u8>, bool) needs { std
         if !text.is_empty() || from > 0 { give.push((list[i].1.clone(), text)) }
     }
     let out: Vec<u8> = []
+    out.push_u64_le(number)
     put(mut out, c.site.copies.era)
     out.push(if from == 0 { 1 } else { 0 })
     out.push_u64_le(upto)
@@ -127,6 +138,7 @@ fn Core.session_changes(mut c: Core, value: [u8]) -> (Vec<u8>, bool) needs { std
     out.push(if all { 1 } else { 0 })
     out.push_u64_le(c.dit.now.to_u64())
     put_records(mut out, give)
+    put(mut out, c.config.apps_trust)
     (out, all)
 }
 
@@ -157,9 +169,10 @@ priv fn Core.take_mine(mut c: Core, list: Vec<(str, str)>) {
     if n > 0 { c.log("took over $n sessions of web applications from the last moments of the server that looked after ${c.shared_address()} before") }
 }
 
-/// Take in an answer. Returns whether that was all.
+/// Take in an answer. Returns whether that was all. One that comes too late is passed over.
 pub fn Core.take_sessions(mut c: Core, value: [u8]) -> bool fails { dir.Corrupt } {
     let r = dir.Cursor { d: value, at: 0 }
+    if r.u64()? != c.site.copies.asked { return true }
     let era = r.text()?
     let whole = r.take(1)?[0] == 1
     let upto = r.u64()?
@@ -167,10 +180,15 @@ pub fn Core.take_sessions(mut c: Core, value: [u8]) -> bool fails { dir.Corrupt 
     let all = r.take(1)?[0] == 1
     let at = r.u64()?.to_i64()
     let list = records(mut r)?
+    let trust = r.text()?
     if c.dit.has_role(.Web) { return true }
-    // What the question brought has arrived.
-    let sent = std.num.min(c.site.copies.mine.len(), MOST_RECORDS)
-    c.site.copies.mine = c.site.copies.mine.slice(sent, c.site.copies.mine.len())
+    c.site.copies.their_trust = trust
+    // What the question brought has arrived. Whatever the other server did not want is over, and goes here too.
+    let sent = std.mem.replace(mut c.site.copies.sent, [])
+    let there: Map<str, bool> = Map.new()
+    for x in list { let _ = there.insert(x.0.clone(), true) }
+    c.site.copies.mine.retain({ k => !sent.contains(k) })
+    for k in sent { if !there.contains(k) { c.drop_record(k) } }
     // An answer that starts from nothing can come in several parts. What was here stays until the last one, because the
     // other server may be lost before that.
     if whole {
@@ -184,7 +202,7 @@ pub fn Core.take_sessions(mut c: Core, value: [u8]) -> bool fails { dir.Corrupt 
         if had is .Some(k) {
             if (k.at.clone() ?? "").is_empty() { continue }
             if std.json.encode(k) == x.1 { continue }
-            c.keep_for_leader(x.0, k, true)
+            if c.site.copies.mine.contains(x.0) || c.keep_for_leader(x.0, k, true) { continue }
             c.drop_record(x.0)
         }
         if !x.1.is_empty() { let _ = c.take_record(x.0, x.1) }
@@ -207,14 +225,15 @@ priv fn Core.compare_mine(mut c: Core) {
     c.site.links.for_each { k, l => if !l.at.is_empty() && !c.site.copies.seen.contains(k) { extra.push(k.clone()) } }
     for n in c.site.notices { if !n.issuer.is_empty() && !c.site.copies.seen.contains(n.session) { extra.push(n.session.clone()) } }
     for k in extra {
-        if c.record_of(k) is .Some(x) { c.keep_for_leader(k, x, false) }
-        c.drop_record(k)
+        if c.site.copies.mine.contains(k) { continue }
+        let kept = if c.record_of(k) is .Some(x) { c.keep_for_leader(k, x, false) } else { false }
+        if !kept { c.drop_record(k) }
     }
     c.site.copies.seen = Map.new()
 }
 
 /// Up to when the server in charge knew the sessions as it took over, by its own words.
-priv fn Core.copied_at(c: Core) -> i64 {
+fn Core.copied_at(c: Core) -> i64 {
     let copied: i64 = std.i64.MAX
     if c.dit.role_object(.Web) is .Some(id) { if c.dit.get(id) is .Some(o) { for m in c.texts(o, "keywords") {
         if !m.starts_with("copied=") { continue }
@@ -225,18 +244,21 @@ priv fn Core.copied_at(c: Core) -> i64 {
 }
 
 /// Something that the server in charge does not have, or has as still open. It is to know when that began or ended here, after its
-/// last copy.
-priv fn Core.keep_for_leader(mut c: Core, session: str, k: Kept, only_ends: bool) {
+/// last copy. Returns whether it is kept for that.
+priv fn Core.keep_for_leader(mut c: Core, session: str, k: Kept, only_ends: bool) -> bool {
     let ends = k.ended > 0 || !k.over.is_empty()
-    if (k.by.clone() ?? "") != c.host_name() || (only_ends && !ends) { return }
-    if (if k.ended > 0 { k.ended } else { k.since }) >= c.copied_at() { c.site.copies.mine.push((session.clone(), std.json.encode(k))) }
+    if (k.by.clone() ?? "") != c.host_name() || (only_ends && !ends) { return false }
+    let late = (if k.ended > 0 { k.ended } else { k.since }) >= c.copied_at()
+    if late { c.site.copies.mine.push(session.clone()) }
+    late
 }
 
 /// Whether this server has something for the one in charge, so that it should ask again at once.
 pub fn Core.has_mine(c: Core) -> bool { !c.site.copies.mine.is_empty() }
 
 /// This server looks after the address from now on. Write down up to when it knows the sessions, for the server that did so before.
-fn Core.begin_leading(mut c: Core) needs { Store, std.sys.Random } {
+/// Returns whether that is saved.
+fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     let open: u64 = 0
     // After a start nobody knows how old the copy is, but it is not older than the newest thing in it.
     let newest: i64 = 0
@@ -246,7 +268,7 @@ fn Core.begin_leading(mut c: Core) needs { Store, std.sys.Random } {
     } }
     let waiting = c.site.notices.filter({ n => !n.issuer.is_empty() })
     for n in waiting { newest = std.num.max(newest, n.at) }
-    let .Some(id) = c.dit.role_object(.Web) else { return }
+    let .Some(id) = c.dit.role_object(.Web) else { return true }
     let marks: Vec<str> = if c.dit.get(id) is .Some(o) { c.texts(o, "keywords") } else { [] }
     let me = c.host_name()
     // Whatever this server had of another one is its own now.
@@ -256,16 +278,18 @@ fn Core.begin_leading(mut c: Core) needs { Store, std.sys.Random } {
     c.site.copies.full = false
     c.site.copies.seen = Map.new()
     // The same one again after a start is no takeover.
-    if marks.any({ m => m.starts_with("copied=") && m.ends_with(" $me") }) { return }
+    if marks.any({ m => m.starts_with("copied=") && m.ends_with(" $me") }) { return true }
     let at = if c.site.copies.whole_at > 0 { c.site.copies.whole_at } else { newest }
-    c.site.copies.whole_at = 0
-    if at > 0 { c.log("it goes on with $open sessions of web applications and ${waiting.len()} sign-outs that wait, as they were at ${dir.format_time(at)}. Whoever signed in after that is not known here") }
-    else if marks.any({ m => m.starts_with("copied=") }) { c.log("IT KNOWS NO SESSIONS of web applications, because it never had a copy of them. Whoever is signed in there stays so until the application ends it") }
     let next = marks.filter({ m => !m.starts_with("copied=") }).map({ m => dir.text_bytes(m) })
     next.push(dir.text_bytes("copied=$at $me"))
     c.dit.begin()
     let done = (try c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "keywords", values: next }], dir.How {})).is_ok()
-    let _ = try c.finish(done)
+    // The time of the copy stays known until it is written down.
+    if (try c.finish(done)).is_err() || !done { return false }
+    c.site.copies.whole_at = 0
+    if at > 0 { c.log("it goes on with $open sessions of web applications and ${waiting.len()} sign-outs that wait, as they were at ${dir.format_time(at)}. Whoever signed in after that is not known here") }
+    else if marks.any({ m => m.starts_with("copied=") }) { c.log("IT KNOWS NO SESSIONS of web applications, because it never had a copy of them. Whoever is signed in there stays so until the application ends it") }
+    true
 }
 
 /// Forget the names of sessions that are long gone, before they fill the memory.

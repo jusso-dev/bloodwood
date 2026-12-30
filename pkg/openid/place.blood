@@ -11,6 +11,8 @@ pub fn site_place(address: str) -> Option<(str, u64)> {
     let n = std.num.parse_u64(port) catch { _ => 0 }
     if host.is_empty() || host != std.text.lower(host) || n < 1 || n > 65535 || port != "$n" || (colon < place.len() && n == 443) { return .None }
     for b in std.bytes.of_str(host) { if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.') { return .None } }
+    // DNS has no room for longer ones, and none for empty ones.
+    if host.len() > 253 || host.split(".").any({ l => l.is_empty() || l.len() > 63 || l.starts_with("-") || l.ends_with("-") }) { return .None }
     .Some((host, n))
 }
 

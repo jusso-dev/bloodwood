@@ -33,7 +33,10 @@ pub fn Core.leads(c: Core) -> bool { c.dit.acts_as(.Web) }
 fn Core.look_at(mut c: Core, q: http.Request) {
     let a = c.shared_address()
     // Something that forwards may put the server's own name there. When this server has no other address, that is no matter.
-    c.site.at = if !a.is_empty() && (dir.fold(q.header("host") ?? "") == a[8..] || c.own_address() == a) { a } else { "" }
+    let host = dir.fold(q.header("host") ?? "")
+    // The usual port may be written or left out.
+    if host.ends_with(":443") { host = host[..host.len() - 4].clone() }
+    c.site.at = if !a.is_empty() && (host == a[8..] || c.own_address() == a) { a } else { "" }
 }
 
 /// Whether what came for the shared address has to go to another server.
@@ -64,6 +67,14 @@ pub fn Core.lead_problems(c: Core) -> Vec<str> {
     out
 }
 
+/// What would not work if this server looked after the address, although people could sign in.
+fn Core.lead_warnings(c: Core) -> Vec<str> {
+    let theirs = c.site.copies.their_trust.clone()
+    if c.lead_state() != "there" || theirs.is_empty() || theirs == c.config.apps_trust { return [] }
+    let what: str = if c.config.apps_trust.is_empty() { "is missing here" } else { "is another one than at ${c.leader()}" }
+    ["tls/applications.pem $what. It says whose certificates to trust when applications are told of sign-outs, so some may not hear of them"]
+}
+
 /// Lines about the address, for an administrator. They have as many fields as the others in the same answer, and begin with
 /// what is no client ID.
 fn Core.lead_status(c: Core) -> str {
@@ -76,11 +87,43 @@ fn Core.lead_status(c: Core) -> str {
     let trouble = c.address_trouble(said)
     if !trouble.is_empty() { out.push("!\tthe address cannot be used, because ${one_field(trouble)}\t\t\n") }
     for p in c.lead_problems() { out.push("!\t$p\t\t\n") }
+    for p in c.lead_warnings() { out.push("?\t$p\t\t\n") }
+    for a in c.by_own_address() { out.push("~\t$a\t\t\n") }
     if c.lead_state() == "there" && c.config.openid { out.push("%\t${c.site.copies.whole_at}\t\t\n") }
     out
 }
 
 priv fn dns_mark(ip: [u8; 4]) -> str { "dns=${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}" }
+
+/// Applications that people last came from by this server's own address, although there is a shared one.
+priv fn Core.by_own_address(c: Core) -> Vec<str> {
+    if c.shared_address().is_empty() { return [] }
+    let own: Map<str, i64> = Map.new()
+    let shared: Map<str, i64> = Map.new()
+    c.site.links.for_each { _, l => if l.over.is_empty() {
+        if l.at.is_empty() { let _ = own.insert(l.app.clone(), std.num.max(own.get_cloned(l.app) ?? 0, l.since)) }
+        else { let _ = shared.insert(l.app.clone(), std.num.max(shared.get_cloned(l.app) ?? 0, l.since)) }
+    } }
+    let out: Vec<str> = []
+    own.for_each { a, t => if t > (shared.get_cloned(a) ?? 0) { out.push(a.clone()) } }
+    out.sort()
+    out
+}
+
+/// Once a second: make up for what could not be saved.
+pub fn Core.tend_unsaved(mut c: Core) needs { Store, std.sys.Random } { if c.site.led_unsaved && c.leads() { c.site.led_unsaved = !c.begin_leading() } }
+
+/// Why the address cannot be changed or taken away now. Applications would take no notice of what ends their sessions by the old
+/// address. An administrator can say that it does not matter, with the mark `anyway`.
+pub fn Core.address_in_use(c: Core, id: u64, mods: Vec<dir.Mod>) fails { dir.Fault } {
+    if c.dit.role_object(.Web) != .Some(id) { return }
+    let n = c.shared_counts()
+    if n == (0, 0) { return }
+    let marks: Vec<str> = if c.dit.get(id) is .Some(o) { c.texts(o, "keywords") } else { [] }
+    for m in mods { if dir.fold(m.attr) == "keywords" { for v in m.values { marks.push(dir.bytes_text(v)) } } }
+    if marks.contains("anyway") { return }
+    fail dir.fault(dir.UNWILLING, 0x57, "Applications have ${n.0} sessions by this address, and ${n.1} sign-outs wait to be told")
+}
 
 /// Whenever something changed: say when this server begins or stops looking after the address, and lead the name in DNS here.
 pub fn Core.tend_address(mut c: Core) needs { Store, std.sys.Random } {
@@ -90,7 +133,8 @@ pub fn Core.tend_address(mut c: Core) needs { Store, std.sys.Random } {
     if mine != c.site.led {
         if !mine.is_empty() {
             c.log("this server looks after $mine now")
-            c.begin_leading()
+            // Tried again a second later. What it writes down is for the server that comes back.
+            c.site.led_unsaved = !c.begin_leading()
             for p in c.lead_problems() { c.log("but nobody can sign in to web applications there yet: $p") }
         } else { c.log("this server does not look after ${c.site.led} any more") }
         c.site.led = mine.clone()

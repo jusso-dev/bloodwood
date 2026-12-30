@@ -341,7 +341,10 @@ pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, ho
                     try c.root_operation(v, mods)
                 } else {
                     match (try c.dit.resolve(dn)) {
-                        .Ok(id) => try c.dit.modify(v, id, mods, how)
+                        .Ok(id) => try {
+                            if mods.any({ m => dir.fold(m.attr) == "servicebindinginformation" }) { c.address_in_use(id, mods)? }
+                            c.dit.modify(v, id, mods, how)?
+                        }
                         .Err(f) => .Err(f.clone())
                     }
                 }
@@ -354,7 +357,10 @@ pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, ho
             }
             .Delete { dn } => {
                 match (try c.dit.resolve(dn)) {
-                    .Ok(id) => try c.dit.delete(v, id, how)
+                    .Ok(id) => try {
+                        c.address_in_use(id, [])?
+                        c.dit.delete(v, id, how)?
+                    }
                     .Err(f) => .Err(f.clone())
                 }
             }

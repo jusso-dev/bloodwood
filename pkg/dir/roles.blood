@@ -40,6 +40,9 @@ pub fn Role.name(r: Role) -> str {
     }
 }
 
+/// The name for people. Those of Active Directory are known by the ones above.
+pub fn Role.words(r: Role) -> str { if r is .Web { "web sign-in" } else { r.name() } }
+
 /// The root DSE attribute that asks a server to take the role.
 pub fn Role.operation(r: Role) -> str {
     match r {
@@ -114,15 +117,15 @@ pub fn Dit.acts_as(d: Dit, r: Role) -> bool { d.has_role(r) && (!d.settling || d
 /// Refuse to act in a role that this server does not hold, or cannot be sure of.
 pub fn Dit.check_acts(d: Dit, r: Role) fails { Fault } {
     // ERROR_DS_INVALID_ROLE_OWNER and ERROR_DS_ROLE_NOT_VERIFIED
-    if !d.has_role(r) { fail fault(UNWILLING, 0x20ae, "This server does not hold the ${r.name()} role") }
-    if !d.acts_as(r) { fail fault(BUSY, 0x21a2, "This server has not heard from another one since it started, so it cannot be sure that it still holds the ${r.name()} role") }
+    if !d.has_role(r) { fail fault(UNWILLING, 0x20ae, "This server does not hold the ${r.words()} role") }
+    if !d.acts_as(r) { fail fault(BUSY, 0x21a2, "This server has not heard from another one since it started, so it cannot be sure that it still holds the ${r.words()} role") }
 }
 
 /// Refuse someone who may not move a role.
 pub fn Dit.check_may_move(d: Dit, v: Viewer, r: Role) fails { Fault } {
     let .Some(id) = d.role_object(r) else { fail no_object("") }
     let .Some(o) = d.get(id) else { fail no_object("") }
-    if !v.may(d, o, sec.CONTROL_ACCESS, [r.right()]) { fail denied("you may not move the ${r.name()} role") }
+    if !v.may(d, o, sec.CONTROL_ACCESS, [r.right()]) { fail denied("you may not move the ${r.words()} role") }
 }
 
 /// As the holder, give a role to another server.
@@ -150,7 +153,7 @@ pub fn Dit.check_seizure(mut d: Dit, v: Viewer, before: Obj, mut o: Obj, m: Mod)
         _ => .None
     }
     let .Some(role) = r else { fail fault(UNWILLING, 0x57, "This object does not stand for a role") }
-    if !v.may(d, before, sec.CONTROL_ACCESS, [role.right()]) { fail denied("you may not move the ${role.name()} role") }
+    if !v.may(d, before, sec.CONTROL_ACCESS, [role.right()]) { fail denied("you may not move the ${role.words()} role") }
     let named = m.values.len() == 1 && !(m.kind is .Delete) && (try d.resolve(bytes_text(m.values[0]))).ok() == .Some(d.heads.dsa)
     if !named { fail fault(UNWILLING, 0x20ae, "A role can only be seized by the server that is asked, so give its own NTDS Settings object") }
     if role is .Pdc && !d.files_whole {
@@ -186,6 +189,6 @@ pub fn Dit.check_master(d: Dit, v: Viewer, id: u64, class: str, attrs: Vec<str>)
     if v.token.is_system { return }
     let .Some(r) = d.role_for(id, class, attrs) else { return }
     // ERROR_DS_REFERRAL
-    if !d.has_role(r) { fail fault(REFERRAL, 0x202b, "Only the ${r.name()} makes this change") }
+    if !d.has_role(r) { fail fault(REFERRAL, 0x202b, "Only the ${r.words()} makes this change") }
     d.check_acts(r)?
 }

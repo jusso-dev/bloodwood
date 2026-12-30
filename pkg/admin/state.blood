@@ -237,7 +237,10 @@ pub struct Console {
     pub provider: Provider = .{}
     pub app_news: Vec<AppNews> = []
     /// The names of all servers, and the entry of the one that answers.
-    pub hosts: Vec<(str, str)> = []
+    pub hosts: Vec<str> = []
+    /// The value itself, for a change that only counts while it is still the same. Nothing until it has been read.
+    priv owner: Option<str> = .None
+    priv owner_gen: u64 = 0
     /// How many questions there have been, and when the last one came.
     pub questions: u64 = 0
     priv asked_at: u64 = 0

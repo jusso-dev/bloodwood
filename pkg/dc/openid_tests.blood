@@ -1086,7 +1086,7 @@ test "the name of the shared address leads to the server in charge, unless someb
 
 test "an address for everybody is written the way that browsers write it" {
     assert openid.site_place("https://id.corp.example.test") == .Some(("id.corp.example.test", 443)) && openid.site_place("https://id.corp.example.test:8443") == .Some(("id.corp.example.test", 8443))
-    for bad in ["", "id.corp.example.test", "http://id.corp.example.test", "https://", "https://:8443", "https://id.corp.example.test/", "https://ID.corp.example.test", "https://id.corp.example.test:443", "https://id.corp.example.test:0443", "https://id.corp.example.test:", "https://id.corp.example.test:70000", "https://a b", "https://[::1]"] { assert openid.site_place(bad).is_none() }
+    for bad in ["", "id.corp.example.test", "http://id.corp.example.test", "https://", "https://:8443", "https://id.corp.example.test/", "https://ID.corp.example.test", "https://id.corp.example.test:443", "https://id.corp.example.test:0443", "https://id.corp.example.test:", "https://id.corp.example.test:70000", "https://a b", "https://[::1]", "https://id..example.test", "https://.example.test", "https://id.example.test.", "https://-id.example.test", "https://${"a".repeat(64)}.example.test", "https://${"a.".repeat(130)}test"] { assert openid.site_place(bad).is_none() }
 }
 
 /// One server asks the one in charge for its sessions until it has them all. Returns how many answers that took.
@@ -1403,5 +1403,119 @@ test "a server that takes over without a copy says so, and one that hears of a s
         d.seize_role(dir.Viewer.system(), .Web)?
         d.tend_address()
         assert d.logged("IT KNOWS NO SESSIONS")
+    }
+}
+
+test "a server says before a takeover what would not work, and which application still depends on one server" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        let _ = copies(mut b, mut a, machine)?
+        assert !b.lead_status().contains("\n?\t")
+        // The file that says whom to trust is at the first server only, and then at both, but another one.
+        a.config.apps_trust = "aa"
+        let _ = copies(mut b, mut a, machine)?
+        assert b.lead_status().contains("\n?\ttls/applications.pem is missing here.") && b.lead_problems().is_empty() && !a.lead_status().contains("\n?\t")
+        b.config.apps_trust = "bb"
+        assert b.lead_status().contains("is another one than at dc1.corp.example.test")
+        b.config.apps_trust = "aa"
+        assert !b.lead_status().contains("\n?\t")
+        // Somebody comes from the wiki by the server's own address. So the wiki has yet to be set up with the shared one.
+        let o = Browser {}
+        assert o.send(mut a, "/account/password", ANN).0 == "200" && !to_wiki(mut o, mut a).is_empty()
+        assert a.lead_status().contains("\n~\twiki\t\t\n")
+        a.dit.now += 5
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200" && !by_shared(mut p, mut a).is_empty()
+        assert !a.lead_status().contains("\n~\t")
+    }
+}
+
+test "an answer that comes late does not undo a newer one, and nothing is let go before it has arrived" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        // The first answer is still on its way when somebody signs in, and the second has it.
+        let late = a.give_sessions(machine, b.sessions_request())?
+        let p = at_shared()
+        assert p.send(mut a, "/account/password", ANN).0 == "200"
+        let session = in_json(by_shared(mut p, mut a), "sid")
+        let _ = copies(mut b, mut a, machine)?
+        assert shared_links(b) == 1
+        assert b.take_sessions(late) ?? false
+        assert shared_links(b) == 1 && b.site.links.contains(session)
+
+        // The first server is lost, and comes back with a session that nobody knows of.
+        a.dit.now += 10
+        let q = at_shared()
+        assert q.send(mut a, "/account/password", ANN).0 == "200"
+        let last = in_json(by_shared(mut q, mut a), "sid")
+        b.dit.now = a.dit.now
+        b.seize_role(dir.Viewer.system(), .Web)?
+        b.tend_address()
+        passes_on(mut a, mut b)?
+        a.tend_address()
+        let first = as_first(b)
+        // It has found out, and is stopped before it could pass that on. It is still saved here, so it finds out again.
+        let _ = a.take_sessions(b.give_sessions(first, a.sessions_request())?) ?? false
+        assert a.has_mine() && a.site.links.contains(last) && !b.site.links.contains(last)
+        a.site.copies = Copies.new()
+        let _ = copies(mut a, mut b, first)?
+        assert b.site.links.contains(last) && a.site.links.contains(last) && !a.has_mine()
+        // An answer to an earlier question does not count for what a later one has brought.
+        let none = b.give_sessions(first, a.sessions_request())?
+        a.site.copies.mine.push("x")
+        let _ = a.sessions_request()
+        let _ = a.take_sessions(none) ?? false
+        assert a.has_mine()
+    }
+}
+
+test "the address is not changed or taken away under people who are signed in by it" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, _, _) = two_at_one_address()?
+        let who = dir.Viewer.system()
+        a.seize_role(who, .Web)?
+        a.tend_address()
+        let next = dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [b"https://sso.corp.example.test:10443"] }
+        // Nobody is signed in yet, so it can be anything.
+        a.transact(who, "test", [.Modify { dn: SHARED_AT, mods: [next.clone()] }], dir.How {})?
+        a.transact(who, "test", [.Modify { dn: SHARED_AT, mods: [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [dir.text_bytes(SHARED)] }] }], dir.How {})?
+        let p = at_shared()
+        // The usual port may be written or left out, any other is another address.
+        assert app_asks(mut a, "GET", "$SHARED:443", "/openid/keys", "").0 == "200"
+        assert p.send(mut a, "/account/password", ANN).0 == "200" && !by_shared(mut p, mut a).is_empty()
+        for op in [ldap.Op.Modify { dn: SHARED_AT, mods: [next.clone()] }, .Delete { dn: SHARED_AT }] { assert (try a.transact(who, "test", [op.clone()], dir.How {})) is .Err(f) && f.text.contains("1 sessions by this address") }
+        assert a.shared_address() == SHARED
+        // Other things about it can be changed, and somebody can insist.
+        a.transact(who, "test", [.Modify { dn: SHARED_AT, mods: [dir.put("description", "Ask Asha")] }], dir.How {})?
+        a.transact(who, "test", [.Modify { dn: SHARED_AT, mods: [next, dir.Mod { kind: .Add, attr: "keywords", values: [b"anyway"] }] }], dir.How {})?
+        assert a.shared_address() == "https://sso.corp.example.test:10443"
+        a.transact(who, "test", [.Delete { dn: SHARED_AT }], dir.How {})?
+        assert a.shared_address().is_empty()
+    }
+}
+
+test "what a takeover has to write down is tried again when the disk was full" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        a.dit.now += 100
+        let _ = copies(mut b, mut a, machine)?
+        b.dit.now = a.dit.now
+        b.seize_role(dir.Viewer.system(), .Web)?
+        provide { FullStore } {
+            b.tend_address()
+            b.tend_unsaved()
+        }
+        assert b.copied_at() != a.dit.now && !b.logged("it goes on with")
+        b.tend_unsaved()
+        assert b.copied_at() == a.dit.now && b.logged("it goes on with 0 sessions")
     }
 }

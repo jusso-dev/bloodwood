@@ -10,10 +10,13 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - A domain can have [one address for all its web applications](docs/guide/sign-in-address.md), which belongs to no single server:
   `bloodwood app address https://id.corp.example.test`. One server at a time looks after it.
 - When that server is lost, `bloodwood roles take web --seize` on another one takes over, and so does `roles take all --seize`. The applications need no change. Whoever is signed in stays
-  signed in, sign-outs that were still to be delivered are delivered, and whoever is disabled during the outage is out.
+  signed in, sign-outs that were still to be delivered are delivered, and whoever is disabled during the outage is out. The exception is whatever happened
+  [in the last second or two](docs/guide/sign-in-address.md#the-server-is-lost) before the loss: the new server does not know that until the lost one comes back.
 - `bloodwood roles take web` moves the address on purpose, and passes on every session first.
 - A server that comes back by mistake answers nobody at the address before it has heard from another one, and then gives way.
 - `bloodwood app address` on any server says who is in charge, and whether this server could take over.
+  It also says when `tls/applications.pem` is missing there, and which applications still sign in by the server's own address, because those would stop with it.
+- The address is not changed or given up while applications have sessions by it, unless you add `--anyway`. Nobody could end those afterwards.
 - In the console, **Web applications** says who looks after the address. **Shared address…** sets it, moves it to the server that you are signed in to, and takes it over from a lost one after asking whether that is really off.
 - `bloodwood new-certificate NAME` replaces a server's own certificate, for example to add the name of the address. New servers name `id` in their domain by themselves.
 

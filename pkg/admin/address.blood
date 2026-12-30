@@ -29,6 +29,13 @@ pub fn Console.show_address(mut c: Console) {
     c.link.search(.Hosts, Search { base: "CN=Sites,${c.config_dn}", scope: SUBTREE, filter: .Equal { attr: "objectClass", value: dir.text_bytes("server") }, attrs: ["objectClass", "name", "dNSHostName"] })
     c.sessions_due = c.now_ms + WATCH_MS
     c.ask_provider()
+    c.ask_owner()
+}
+
+priv fn Console.ask_owner(mut c: Console) {
+    c.gen += 1
+    c.owner_gen = c.gen
+    c.link.search(.Owner { gen: c.gen }, Search { base: c.address_dn(), scope: BASE, filter: everything(), attrs: ["objectClass", "fSMORoleOwner"] })
 }
 
 /// While the page is open, see how a change gets through.
@@ -36,6 +43,7 @@ pub fn Console.watch_address(mut c: Console) {
     if !c.has_sheet || c.sheet.kind != .Address || c.now_ms < c.sessions_due || c.now_ms > c.sheet.shown_at + WATCHES_MS { return }
     c.sessions_due = c.now_ms + WATCH_MS
     c.ask_provider()
+    c.ask_owner()
 }
 
 /// Whether the page has stopped looking, so that what it says may be old.
@@ -64,12 +72,13 @@ pub fn Console.address_steps(c: Console) -> Result<Vec<Step>, str> {
     let p = c.provider
     if next == p.shared { return .Err("That is the address now.") }
     let domain = std.text.lower(c.domain_dns)
-    let hosts = c.hosts.map({ h => h.0.clone() })
+    let hosts = c.hosts.clone()
     for h in [p.host.clone(), p.leader.clone()] { hosts.push(h.clone()) }
     let why = openid.address_problem(next, if p.passkey_domain.is_empty() { domain } else { p.passkey_domain }, domain, hosts)
     if !why.is_empty() { return .Err("This cannot be the address, because $why.") }
     let value = dir.text_bytes(next)
     if !p.shared.is_empty() {
+        if c.address_doubt() is .Some(why) { return .Err(why) }
         return .Ok([Step { what: "change the address", op: .Modify { dn: c.address_dn(), mods: [dir.Mod { kind: .Delete, attr: BACK.clone(), values: [dir.text_bytes(p.shared)] }, dir.Mod { kind: .Add, attr: BACK.clone(), values: [value] }] } }])
     }
     .Ok([
@@ -110,9 +119,11 @@ pub fn Console.offer_seizure(mut c: Console) {
     let p = c.provider.clone()
     // Somebody is being asked something else by now.
     if c.has_confirm { return c.complain("${shown(p.leader)} does not answer. Nothing has changed. Open the shared address again to take it over.") }
-    // It is only true while the same server is written down.
-    let controls: Vec<ldap.Control> = []
-    if c.asserts { for h in c.hosts { if h.0 == std.text.lower(p.leader) { controls.push(ldap.Control { oid: ASSERTION.clone(), critical: true, value: ldap.encode_filter_value(.Equal { attr: "fSMORoleOwner", value: dir.text_bytes("CN=NTDS Settings,${h.1}") }) }) } } }
+    // It is only true while the very same is written down, or still nobody.
+    let .Some(owner) = c.owner.clone() else { return c.complain("${if p.leader.is_empty() { "The server in charge" } else { shown(p.leader) }} does not answer, and this server could not say who is written down as looking after the address. Nothing has changed. Try again.") }
+    if !c.asserts { return c.complain("This server is too old to take over safely from here. Use its command line.") }
+    let same: dir.Filter = if owner.is_empty() { .Not(Box.new(.Present("fSMORoleOwner"))) } else { .Equal { attr: "fSMORoleOwner", value: dir.text_bytes(owner) } }
+    let controls: Vec<ldap.Control> = [ldap.Control { oid: ASSERTION.clone(), critical: true, value: ldap.encode_filter_value(same) }]
     if c.has_sheet && c.sheet.kind == .Address { c.sheet.shown_at = c.now_ms }
     let lines: Vec<str> = []
     if p.state == "unsure" {
@@ -130,11 +141,18 @@ pub fn Console.offer_seizure(mut c: Console) {
     })
 }
 
+/// Why the address should stay as it is: applications would take no notice of what ends their sessions by it. The server refuses then, too.
+priv fn Console.address_doubt(c: Console) -> Option<str> {
+    let p = c.provider
+    if p.state != "here" && p.copied_at == 0 { return .Some("This server does not know whether applications have sessions by this address. Do this at ${if p.leader.is_empty() { "the server that looks after it" } else { shown(p.leader) }}.") }
+    if p.open == "0" && p.waiting == "0" { return .None }
+    .Some("Applications have ${shown(p.open)} sessions by this address, and ${shown(p.waiting)} sign-outs wait to be told. Set the applications up with another address first, and wait until people have signed in anew.")
+}
+
 pub fn Console.ask_drop_address(mut c: Console) {
     let p = c.provider.clone()
     if p.shared.is_empty() { return }
-    if p.state != "here" && p.copied_at == 0 { return c.complain("This server does not know whether applications have sessions by this address. Do this at ${if p.leader.is_empty() { "the server that looks after it" } else { shown(p.leader) }}.") }
-    if p.open != "0" || p.waiting != "0" { return c.complain("Applications have ${shown(p.open)} sessions by this address, and ${shown(p.waiting)} sign-outs wait to be told. Set the applications up with another address first, and wait until people have signed in anew.") }
+    if c.address_doubt() is .Some(why) { return c.complain(why) }
     c.question(Confirm {
         title: "Give up ${shown(p.shared)}?", lines: ["Nobody can sign in any more to applications that are set up with it, until they have the address of a server."], verb: "Give it up",
         steps: [Step { what: "give up the address", op: .Delete { dn: c.address_dn() } }], done_text: "Web applications share no address any more",

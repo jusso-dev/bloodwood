@@ -342,8 +342,10 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
             if s.openid { l.tell_apps() }
             l.core.keep_links()
             l.core.pass_on_sessions()
+            l.core.tend_unsaved()
         }
         if l.tick >= next_chore {
+            l.core.config.apps_trust = trust_mark(home)
             l.sweep(mut poller)
             // The shortage may be over by now. If not, the limit comes down again.
             l.max_conns = std.num.min(l.max_conns + l.max_conns / 4, MAX_CONNS)
@@ -387,6 +389,12 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
     l.close(mut poller)
     let _ = try std.sys.Fs.remove(local_path)
     std.sys.Stdio.eprintln("bloodwood: stopped")
+}
+
+/// What tells the file with the authorities of web applications from another one.
+priv fn trust_mark(home: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read("$home/tls/applications.pem") catch { _ => return "" }
+    std.enc.hex_str(std.crypto.sha256(text))
 }
 
 /// Correct this server's records in DNS if its settings have changed. Returns false when that could not be saved.

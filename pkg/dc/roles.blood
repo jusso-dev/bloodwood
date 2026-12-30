@@ -52,7 +52,7 @@ pub fn Core.role_path(c: Core, v: dir.Viewer, r: dir.Role) -> RolePath fails { d
         return .Here
     }
     let host = if c.dit.role_owner(r) is .Some(id) { c.server_host(id) } else { "" }
-    if host.is_empty() { fail role_lost("Nobody holds the ${r.name()} role") }
+    if host.is_empty() { fail role_lost("Nobody holds the ${r.words()} role") }
     .Ask(host)
 }
 
@@ -69,7 +69,7 @@ pub fn role_kept(why: str) -> dir.Fault { dir.fault(dir.UNWILLING, 0x2035, why) 
 pub fn may_seize(f: dir.Fault) -> bool { f.win == W_NO_CONTACT || f.win == 0x21a2 && f.code == dir.BUSY }
 
 /// The request for a role: its name, what this server has, and for the PDC emulator its files.
-pub fn Core.role_request(c: Core, r: dir.Role) -> Vec<u8> needs { Files } {
+pub fn Core.role_request(mut c: Core, r: dir.Role) -> Vec<u8> needs { Files } {
     let out: Vec<u8> = []
     block(mut out, dir.text_bytes(r.name()))
     block(mut out, c.dit.known())
@@ -128,7 +128,7 @@ pub fn Core.hand_over(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs 
     let done = try c.dit.give_role(role, dsa)
     c.finish(done.is_ok())?
     if done is .Err(f) { fail f.clone() }
-    c.log("gave the ${role.name()} role to ${c.server_host(dsa)}")
+    c.log("gave the ${role.words()} role to ${c.server_host(dsa)}")
     out.push(ROLE_GIVEN)
     out.push_bytes(c.dit.changes_for(parts.1))
     out
@@ -158,10 +158,10 @@ pub fn Core.take_role(mut c: Core, r: dir.Role, answer: [u8]) -> bool needs { St
     }
     if answer[0] != ROLE_GIVEN { fail bad }
     let _ = c.take_changes(answer[1..])?
-    if !c.dit.has_role(r) { fail role_kept("The ${r.name()} role did not arrive") }
+    if !c.dit.has_role(r) { fail role_kept("The ${r.words()} role did not arrive") }
     // It came from a holder that was acting in it, so there is nothing left to wait for.
     if !c.dit.confirmed.contains(r) { c.dit.confirmed.push(r) }
-    c.log("took the ${r.name()} role")
+    c.log("took the ${r.words()} role")
     true
 }
 

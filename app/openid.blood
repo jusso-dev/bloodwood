@@ -93,6 +93,15 @@ priv fn new_marks(have: Vec<str>, next: Vec<str>) -> Vec<dir.Mod> {
     out
 }
 
+/// Refuse to change or take away the address while applications have sessions by it, unless somebody insists.
+priv fn Client.address_is_free(mut c: Client, a: Args, what: str) needs { std.sys.Net } fails { Failure } {
+    if a.option("anyway").is_some() { return }
+    let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
+    let elsewhere = lines.any({ f => f[0] == "@" && f[3] != "here" })
+    if elsewhere && !lines.any({ f => f[0] == "%" && f[1] != "0" }) { fail failure("This server does not know whether applications have sessions by the address. Run this on the server that looks after it, or add --anyway") }
+    for f in lines { if f[0] == "#" && (f[1] != "0" || f[2] != "0") { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. $what. Set the applications up with another address first, and wait until people have signed in anew. To do it all the same, add --anyway, and end the old sessions in the applications") } }
+}
+
 /// Show the address that web applications share, or set it, and have this server look after it.
 priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Args) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { Failure } {
     let entry = web_place(p.config)
@@ -100,12 +109,8 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
     if a.words.get_cloned(2) is .Some(next) {
         if next == "none" {
             if !there { fail failure("Web applications share no address") }
-            let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
-            let elsewhere = lines.any({ f => f[0] == "@" && f[3] != "here" })
-            if elsewhere && !lines.any({ f => f[0] == "%" && f[1] != "0" }) && a.option("anyway").is_none() { fail failure("This server does not know whether applications have sessions by the address. Run this on the server that looks after it, or add --anyway") }
-            for f in lines {
-                if f[0] == "#" && (f[1] != "0" || f[2] != "0") && a.option("anyway").is_none() { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. Without the address nobody ends these sessions or tells the applications any more. Set the applications up with another address first, and wait until people have signed in anew. To do it all the same, add --anyway") }
-            }
+            c.address_is_free(a, "Without the address nobody ends these sessions or tells the applications any more")?
+            if a.option("anyway").is_some() { c.modify(entry, [dir.Mod { kind: .Add, attr: "keywords", values: [b"anyway"] }]) catch { Failure { .. } => {} } }
             c.call(.Delete { dn: entry }, [])?
             say("There is no shared address any more. Applications that were set up with it cannot sign anybody in until they have the address of a server")
             return
@@ -115,7 +120,10 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
         let why = openid.address_problem(next, std.text.lower(if s.passkey_domain.is_empty() { domain } else { s.passkey_domain }), domain, c.known_servers(p)?.map({ x => x.host.clone() }))
         if !why.is_empty() { fail failure("'$next' cannot be the address, because $why") }
         if there {
-            c.modify(entry, [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [dir.text_bytes(next)] }])?
+            c.address_is_free(a, "Applications that have the new address take no notice of what ends a session by the old one")?
+            let mods: Vec<dir.Mod> = [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [dir.text_bytes(next)] }]
+            if a.option("anyway").is_some() { mods.push(dir.Mod { kind: .Add, attr: "keywords", values: [b"anyway"] }) }
+            c.modify(entry, mods)?
             say("The shared address is $next now. Applications that were set up with the one before need this one")
         } else {
             if c.find("CN=Services,${p.config}", 1, equal("cn", dc.APP_FOLDER), ["cn"], [])?.is_empty() { c.call(.Add { dn: at.clone(), attrs: [dir.put("objectClass", "container")] }, [])? }
@@ -126,16 +134,18 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
             say("Web applications can use $next from now on, and this server looks after it")
         }
     } else if !there {
-        say("Web applications share no address. Each one depends on the server that it was set up with. See the guide, under 'When a server is lost'")
+        say("Web applications share no address. Each one depends on the server that it was set up with. See the guide, under 'Keep web applications going when a server is lost'")
         return
     }
     let mine = ""
     let trouble: Vec<str> = []
+    let lacks: Vec<str> = []
     for l in dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines() {
         let f = l.split("\t")
         if f.len() != 4 { continue }
         if f[0] == "=" { mine = f[3].clone() }
         if f[0] == "!" { trouble.push(f[1].clone()) }
+        if f[0] == "?" { lacks.push(f[1].clone()) }
         if f[0] == "@" { say(match f[3] {
             "here" => "${safe(f[1])} is looked after by this server"
             "unsure" => "${safe(f[1])} was looked after by this server. It has just started, and waits until it has heard from another one"
@@ -144,6 +154,7 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
         }) }
     }
     if trouble.is_empty() { say("This server, ${safe(mine)}, can look after it") }
+    for t in lacks { say("BUT NOT EVERYTHING WOULD WORK: ${safe(t)}") }
     for t in trouble { say("THIS SERVER, ${safe(mine)}, CANNOT LOOK AFTER IT: ${safe(t)}") }
 }
 
@@ -165,8 +176,9 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
             say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: nobody can sign in. It needs a new secret: bloodwood app secret ${r.text("cn")})" }}${if marks.any({ m => m == "off" }) { "  SWITCHED OFF" } else { "" }}")
             if marks.any({ m => m.starts_with("old-secret=") }) { say("    THE OLD SECRET STILL WORKS. When the application has the new one: bloodwood app secret ${r.text("cn")} --stop-old") }
             for f in state {
+                if f[0] == "~" && f[1] == r.text("cn") { say("    THE LAST SIGN-IN CAME BY THIS SERVER'S OWN ADDRESS. Set the application up with the shared one") }
                 if f[0] != r.text("cn") { continue }
-                if f[1] != "0" { say("    sessions from this server  ${f[1]}") }
+                if f[1] != "0" { say("    sessions that this server knows  ${f[1]}") }
                 if f[2] != "0" { say("    HAS NOT HEARD of ${f[2]} sign-out(s) yet${if f[3].is_empty() { "" } else { ": ${safe(f[3])}" }}") }
             }
             for v in r.values("serviceBindingInformation") { say("    back to  ${safe(dir.bytes_text(v))}") }

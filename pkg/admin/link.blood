@@ -51,8 +51,9 @@ pub enum Purpose {
     AppGroups { gen: u64 }
     Provider { gen: u64 }
     Sessions { gen: u64 }
-    /// The names of all servers.
+    /// The names of all servers, and who is written down as looking after the shared address.
     Hosts
+    Owner { gen: u64 }
     Step { job: u64 }
 }
 
