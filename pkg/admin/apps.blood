@@ -249,6 +249,14 @@ pub fn Console.sessions_came(mut c: Console, d: Done) {
     c.sessions = got
 }
 
+/// How many of the open or the ended ones a page leaves out that has room for `most`. `all` is the server's count of them, for
+/// when there were too many for its answer.
+pub fn Sessions.not_shown(s: Sessions, open: bool, most: u64, all: str) -> u64 {
+    let have = s.rows.filter({ r => r.open == open }).len()
+    let n = if s.more > 0 { std.num.max(std.num.parse_u64(all) catch { _ => 0 }, have) } else { have }
+    n - std.num.min(have, most)
+}
+
 /// Who somebody is, or that nobody knows any more.
 pub fn AppSession.who(s: AppSession) -> str {
     if s.account.is_empty() { "somebody whose account is gone" } else if s.name.is_empty() || s.name == s.account { shown(s.account) } else { "${shown(s.name)} (${shown(s.account)})" }

@@ -60,9 +60,8 @@ priv fn who_is_there(mut v: ui.View<admin.Msg>, key: str, s: admin.Sessions, ope
             gap(mut v, "far")
             say(mut v, "since", "${if open { "since" } else { "ended" }} ${admin.time_text(rows[i].since)}", l.muted, 11.5)
         } }
-        // The answer has only so many lines, so the number comes from the server's count.
-        let n = std.num.max(std.num.parse_u64(all) catch { _ => 0 }, rows.len())
-        if n > SESSIONS_SHOWN { say(mut v, "more", "and ${n - SESSIONS_SHOWN} more", l.muted, 11.5) }
+        let left = s.not_shown(open, SESSIONS_SHOWN, all)
+        if left > 0 { say(mut v, "more", "and $left more", l.muted, 11.5) }
     }
 }
 

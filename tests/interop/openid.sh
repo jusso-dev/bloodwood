@@ -75,7 +75,7 @@ told_by() { # certificate, words to find, more for the web server
     kill $web; wait $web 2> /dev/null
     cat "$work/told.log"; grep -q "$2" "$work/told.log"
 }
-check "an administrator sees who is signed in where" t 'grep -q "^wiki  bob  signed in 2" $work/bob.there && ! $bw app sessions --user bob | grep -q "^wiki" && $bw app sessions vault | grep -q "^Nobody" && ! $bw app sessions --user nobody && ! $bw app sessions'
+check "an administrator sees who is signed in where" t 'grep -q "^wiki  bob  signed in 2" $work/bob.there && now=$($bw app sessions --user bob) && ! grep -q "^wiki" <<< "$now" && $bw app sessions vault | grep -q "^Nobody" && ! $bw app sessions --user nobody && ! $bw app sessions'
 check "a certificate for another name is not taken" told_by "$work/other.pem" "is for another name" ""
 check "nor is old TLS" told_by "$work/apps.pem" "has to offer TLS 1.3" "-no_tls1_3"
 check "no program that tells applications is left behind" t 'for _ in $(seq 20); do ps -axo ppid=,stat= | grep -qE "^ *$(cat "$LAB.pid") " || exit 0; sleep 0.5; done; ps -axo ppid=,pid=,stat=,command= | grep -E "^ *$(cat "$LAB.pid") "; exit 1'

@@ -2889,3 +2889,15 @@ test "the pages say who is signed in where, and go on asking for a while" {
         assert d.console.sheet.kind == .ShowSecret
     }
 }
+
+test "a page says how many sessions it leaves out" {
+    let s = Sessions { about: "app\twiki" }
+    let one = AppSession { app: "wiki", account: "ann", name: "", person: "", since: 0, open: false, why: "" }
+    for i in 0u64..12 { s.rows.push(AppSession { open: i >= 10, ..one.clone() }) }
+    assert s.not_shown(false, 8, "10") == 2 && s.not_shown(true, 8, "2") == 0
+    // The count comes in another answer, and may be a moment older or newer.
+    assert s.not_shown(true, 8, "3") == 0 && s.not_shown(true, 8, "") == 0
+    // The answer had no room for eight of the ten that are open.
+    s.more = 8
+    assert s.not_shown(true, 8, "10") == 8 && s.not_shown(false, 8, "10") == 2
+}

@@ -232,7 +232,8 @@ bloodwood app list
 **An application without such an address** hears nothing. The console's list says **Hears no sign-outs**. When somebody signs out or
 leaves, they may go on working there until the application ends that by itself. The server keeps in mind who that is for seven days, up to
 1000 sign-outs for one application and 20 for one person there. The application's page names the newest eight, and `bloodwood app sessions` up to 500. If you give it an address in that time, it is told of them.
-When people sign out in the application itself, and it [sends them here for that](#sign-out-from-the-application), nothing is kept, because it knows.
+When people sign out in the application itself, and it [sends them here for that](#sign-out-from-the-application) with the ID token of that session (`id_token_hint`),
+nothing is kept for it, because it knows. Without the token the server cannot tell, and keeps the sign-out like any other.
 
 The application's documentation calls the first address the **back-channel logout** URL. The one above is that of
 `mod_auth_openidc`: its redirect URI with `?logout=backchannel` after it. `none` instead of an address takes it away.
@@ -280,7 +281,7 @@ wiki  Team Wiki
     hears of sign-outs at  https://wiki.example.test/oauth2/callback?logout=backchannel
 ```
 
-`app sessions` has a line for each session: the application, the account, and when the person signed in. For one that has ended here while the application does not know, it says
+`app sessions` has a line for each session: the application, the account, and since when the person is signed in. For one that has ended here while the application does not know, it says when it ended instead:
 `ENDED … BUT THE APPLICATION HAS NOT HEARD OF IT`, and why. Those come first.
 
 Any administrator may see it. A session counts from the sign-in, or from the last time that the person came back from the same
