@@ -339,6 +339,22 @@ priv fn safe_path(p: str) -> bool {
     true
 }
 
+/// Whether the owner says itself that its answer is not everything, because more is to come or because it cannot read all of its own
+/// files. Older servers say nothing about that.
+pub fn mirror_goes_on(answer: [u8]) -> bool {
+    let r = dir.Cursor { d: answer, at: 0 }
+    let left: Result<bool, dir.Corrupt> = try {
+        for _i in 0..r.u32()? { let _ = r.text()? }
+        for _i in 0..r.u32()? {
+            let _ = r.u32()?
+            let _ = r.text()?
+            let _ = r.block()?
+        }
+        .Ok(r.at < answer.len() && r.take(1)?[0] != 1)
+    } catch { e => .Err(e) }
+    left is .Ok(true)
+}
+
 /// Carry out the owner's answer. Returns how many changes were made, how many could not be, and
 /// whether everything that the owner has is here now.
 pub fn mirror_apply(answer: [u8]) -> (u64, u64, bool) needs { Files } fails { dir.Corrupt } {

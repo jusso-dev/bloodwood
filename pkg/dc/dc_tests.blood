@@ -1005,9 +1005,11 @@ test "a copy is whole only when the owner left nothing out" {
         assert mirror_apply(all.0)?.2
         // An older owner does not say.
         assert !mirror_apply(all.0.view_of()[..all.0.len() - 1])?.2
+        // It does not say so either way.
+        assert !mirror_goes_on(all.0) && !mirror_goes_on(all.0.view_of()[..all.0.len() - 1]) && !mirror_goes_on([1, 2, 3])
     }
     let some = provide { LockedFile } { mirror_answer([0, 0, 0, 0])? ?? ([], true) }
-    provide { NoFiles } { assert !mirror_apply(some.0)?.2 }
+    provide { NoFiles } { assert !mirror_apply(some.0)?.2 && mirror_goes_on(some.0) }
 }
 
 test "a new server has to say how it is reached" {

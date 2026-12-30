@@ -96,6 +96,8 @@ pub fn Console.servers_label(c: Console) -> str {
 
 /// What it means for somebody who is disabled now, or nothing.
 pub fn Console.elsewhere_warning(c: Console) -> str {
+    // The account may not ask, the server is too old to say, or the first answer is still under way.
+    if c.servers.closed || !c.servers.known || c.servers.now == 0 { return "If there are other servers, whoever you disable can still sign in there until they hear of this. The console cannot tell how they are doing." }
     let away = c.servers.others.filter({ n => c.servers.silent(n) })
     let unsure = c.servers.others.filter({ n => !c.servers.silent(n) && (n.stuck > 0 || n.asked == 0 || n.heard > 0 && !n.trouble.is_empty()) })
     let out = ""

@@ -79,7 +79,7 @@ meanwhile goes to `CN=LostAndFound`.
 ![The servers page: dc1, which the console is signed in to, and dc2, which has been out of touch for some minutes, with what that means](../assets/console/servers.png)
 
 The console looks once a minute, also when the page is closed. When nobody uses it for two minutes, or for ten with this page open, it stops until somebody does, so that the server can sign out a console that was left alone. When a server is out of touch, the foot of the tree says **OUT OF TOUCH** with its name, and before you disable somebody the question says where that does not
-count yet. The tick **Account is disabled** on the Account page says it as well. The question also says so when a server only may hear of it late, because it does not answer just now or has only just joined. This is for administrators of the domain. Others are told that they may not see it.
+count yet. The tick **Account is disabled** on the Account page says it as well. The question also says so when a server only may hear of it late, because it does not answer just now or has only just joined, and when the console cannot tell, because your account may not see it. This is for administrators of the domain. Others are told that they may not see it.
 
 | It says | That means |
 |---|---|

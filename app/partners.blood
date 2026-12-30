@@ -490,8 +490,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                             l.pulls[c.partner].again = true
                         }
                         if count > 0 { l.core.log("copied $count SYSVOL changes from $host") }
-                        // An older server never says whether that was all. When nothing more comes, it was.
-                        if lost > 0 { said = "$lost could not be saved here" } else if !whole && count > 0 { said = "the rest is still to come" }
+                        if lost > 0 { said = "$lost could not be saved here" } else if dc.mirror_goes_on(value) { said = if count > 0 { "the rest is still to come" } else { "it cannot read all of its own" } }
                         if lost > 0 && said != before { l.core.log("$lost SYSVOL changes from $host could not be made here") }
                     }
                     .Err(_) => {
