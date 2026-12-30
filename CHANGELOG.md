@@ -13,6 +13,9 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - **An application with a secret can do [without PKCE](docs/guide/web-applications.md#an-application-that-does-not-know-pkce)**, when an administrator allows it: `bloodwood app set git --pkce optional`, or **Let it do without…** in the console. Gitea needs that.
   It stays the exception. The server's output says when an application is refused for this.
 - **Which secret an application used last** stands on its page and in `bloodwood app list`. `--stop-old` refuses while that was an old one, unless you add `--anyway`. Before, nothing told you that an application had not taken the new one.
+- **A sign-out that an application refuses is not forgotten any more.** When the address for sign-outs was wrong by one letter, an application such as Nextcloud answered `400`, the server gave up, and nothing showed that the person was still signed in. Now the
+  application's page and the person's page say so, and the application is told when the address is right. Only when it has taken others at that address does a refusal mean that it does not know the session any more.
+- The page of somebody who is disabled reminds you that app passwords, tokens and programs on telephones belong to the applications. The question on the sign-out page no longer promises more than applications can do.
 - `tls/ca.pem` of a new server can be read by every program that gets a copy. Before, only the owner could read it, and a copy keeps that.
 - The guide has a [list to try](docs/guide/web-applications.md#try-an-application) for any other application, and says to have applications remember people by `sub`. Otherwise somebody new who gets an old account name can get the files of the person before.
 

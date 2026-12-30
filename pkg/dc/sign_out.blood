@@ -77,6 +77,8 @@ priv struct Notice {
     tries: u64 = 0
     /// Somebody is telling it now.
     busy: bool = false
+    /// The address that did not take it. It is not told again there before that address has taken another one.
+    refused: str = ""
 }
 
 /// Either of the two, as it is saved.
@@ -338,6 +340,10 @@ pub fn Core.next_errands(mut c: Core, busy: Vec<str>, most: u64) -> Option<Erran
             left.push(Notice { next: now + 60, ..n.clone() })
             continue
         }
+        if !url.is_empty() && n.refused == url {
+            left.push(n.clone())
+            continue
+        }
         // Nobody wants to hear of this one any more.
         if url.is_empty() {
             c.to_save(n.session)
@@ -384,6 +390,9 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
     let left: Vec<Notice> = []
     let trouble: str = ""
     let told = false
+    let url: str = if c.app(app) is .Some(a) { a.sign_out.clone() } else { "" }
+    if heard.any({ h => h is .Yes }) { let _ = c.site.takes.insert(app.clone(), url.clone()) }
+    let good = c.site.takes.get_cloned(app) == .Some(url.clone())
     for n in c.site.notices {
         let at: Option<u64> = .None
         if n.busy && n.app == app { for i in 0u64..sessions.len() { if sessions[i] == n.session { at = .Some(i) } } }
@@ -399,9 +408,15 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
                 c.to_save(n.session)
             }
             .No { why } => {
-                told = true
                 c.log("the application '$app' did not take the news of a sign-out: $why")
-                c.to_save(n.session)
+                if good {
+                    // It takes others there, so it only does not know this session any more.
+                    told = true
+                    c.to_save(n.session)
+                } else {
+                    trouble = "$why and has not taken any since this server started. Its address for sign-outs may be wrong"
+                    left.push(Notice { busy: false, refused: url.clone(), ..n.clone() })
+                }
             }
             .Unsent => left.push(Notice { busy: false, ..n.clone() })
             .Later { why } => {
@@ -410,6 +425,8 @@ pub fn Core.errands_done(mut c: Core, app: str, sessions: Vec<str>, heard: Vec<H
             }
         }
     }
+    // What it did not take before the first one that it took is tried once more, and then it counts as above.
+    if good { for i in 0u64..left.len() { if left[i].app == app { left[i].refused = "" } } }
     c.site.notices = left
     // The same line every few minutes would fill the log.
     if !trouble.is_empty() && c.site.troubles.get_cloned(app) != .Some(trouble.clone()) { c.log("the application '$app' cannot be told of a sign-out yet: $trouble. Trying again for seven days") }
@@ -616,6 +633,7 @@ fn Core.bye(mut c: Core, visit: Option<Visit>, browser: str, p: Bye) -> Answer {
     let go: str = ""
     if !back.is_empty() {
         let known = if app is .Some(a) { a.after.contains(back) } else { false }
+        if app.is_none() { return no(400, "The application did not say which one it is, so this page cannot tell where to take you afterwards. Nobody was signed out here. Open ${c.own_address()}/account to sign out.") }
         if !known { return no(400, "${if title.is_empty() { "The application" } else { title }} is not registered for the address that it wants you to go to after signing out.") }
         let state = openid.field(f, "state")
         go = if state.is_empty() { back.clone() } else { openid.with_fields(back, [("state", state)]) }

@@ -9,7 +9,7 @@ Read [Web applications](web-applications.md) first. This page only has what is s
 |---|---|
 | Signing in, with a passkey or a password | Yes |
 | Groups decide the role: viewer, editor, administrator | Yes, at each sign-in |
-| Signing out in Grafana signs out here and in the other applications | Yes, without a question |
+| Signing out in Grafana signs out here, and tells the other applications | Yes. In the first minutes without a question, later Bloodwood asks once, because Grafana does not say any more whose session it is |
 | **Signing out here, or in another application, signs out in Grafana** | **No.** Grafana has no address for that |
 | **Somebody who is disabled is signed out of Grafana** | **No.** [Do it by hand](#when-somebody-leaves) |
 | A changed name, mail address or account name | Yes, at the next sign-in. It stays the same person |
@@ -62,7 +62,7 @@ should get in, and access to Grafana's settings file, `grafana.ini`. The address
    name_attribute_path = name
    groups_attribute_path = groups
    role_attribute_path = contains(groups[*], 'Platform team') && 'Admin' || contains(groups[*], 'Engineering') && 'Editor' || 'Viewer'
-   signout_redirect_url = https://id.corp.example.test:10443/openid/logout?post_logout_redirect_uri=https%3A%2F%2Fcharts.example.test%2Flogin
+   signout_redirect_url = https://id.corp.example.test:10443/openid/logout?client_id=charts&post_logout_redirect_uri=https%3A%2F%2Fcharts.example.test%2Flogin
 
    [auth]
    login_maximum_lifetime_duration = 10h
@@ -74,12 +74,15 @@ should get in, and access to Grafana's settings file, `grafana.ini`. The address
    | `use_pkce = true` | `PKCE is needed`. It is off by default in Grafana |
    | `tls_client_ca` | Grafana does not trust Bloodwood's certificate |
    | `role_attribute_path` | Everybody gets Grafana's default role. Put your own groups in. The first one that fits counts |
-   | `signout_redirect_url` | Signing out in Grafana ends nothing here. The address after `=` is written with `%3A` for `:` and `%2F` for `/`, and has to be the one from step 1 |
+   | `signout_redirect_url` | Signing out in Grafana ends nothing here. **Do not leave out `client_id`**, which Grafana's own examples do: without it signing out only works in the first minutes. The address after the last `=` is written with `%3A` for `:` and `%2F` for `/`, and has to be the one from step 1 |
    | `login_maximum_lifetime_duration` | People stay signed in for up to 30 days, also those who have left. Choose a working day |
 
 4. **Start Grafana again**, and press **Sign in with Bloodwood**. Try it with somebody from each group. **Administration**, **Users and access** in Grafana shows the role that each one got.
 
 Keep Grafana's own `admin` account with a good password. It is the way in when Bloodwood is not to be reached.
+
+**`Admin` in Grafana is not everything.** It is the administrator of dashboards and people in one organisation. To end somebody's session you need Grafana's server administrator, which is `admin` at first. To give that to a group as well, add
+`allow_assign_grafana_admin = true` and write `'GrafanaAdmin'` in place of `'Admin'` in `role_attribute_path`.
 
 ### Only some people
 
@@ -91,7 +94,7 @@ the group they cannot sign in again, but a session that is open in Grafana goes 
 [Disable the account](accounts.md#somebody-leaves). From then on the person cannot sign in to Grafana again. **A session that is open there goes on**, for as long as `login_maximum_lifetime_duration` says.
 The application's page in the console names the person under **It has not heard of**. So, at once:
 
-1. In Grafana, as an administrator: **Administration**, **Users and access**, **Users**, and choose the person.
+1. In Grafana, as `admin` or [another server administrator](#connect-it): **Administration**, **Users and access**, **Users**, and choose the person.
 2. Under **Sessions** press **Force logout from all devices**.
 
 Grafana's **Disable user** does not work for people from outside. It says `Could not disable external user`. It is not needed, because Bloodwood lets nobody in who is disabled.
@@ -117,7 +120,7 @@ Nothing has to be done. Grafana needs the `ca.pem` of that server in its file, s
 
 ## When it goes wrong
 
-Grafana only says `Login failed` and `InternalError`. Its log has the reason, in the lines with `generic_oauth`. Bloodwood's output has the other half.
+Grafana says `Login failed` with a few words, such as `InternalError` or `Failed to get token from provider`. Its log has the reason, in the lines with `generic_oauth`. Bloodwood's output has the other half.
 
 | Grafana's log | Do this |
 |---|---|
@@ -125,6 +128,7 @@ Grafana only says `Login failed` and `InternalError`. Its log has the reason, in
 | `permission denied` for the file with the certificates | Grafana runs as an account of its own, which has to be able to read it. Copies of `ca.pem` from servers that were made before 31 December 2026 can only be read by their owner: `chmod 644` |
 | `Error getting email address` | The person has no mail address in the directory. Grafana needs one: `bloodwood user set NAME mail=…` |
 | `signing key not found` | `validate_id_token` is on, and Grafana has old keys. Start it again |
+| After signing out: `The application did not say which one it is` | `client_id=charts` is missing in `signout_redirect_url` |
 | Nothing, and Bloodwood says `is not registered for the address that it wants you to go back to` | `root_url` differs from the registered address |
 | Nothing, and Bloodwood says `sent a wrong secret` | The secret in `grafana.ini` is another one |
 

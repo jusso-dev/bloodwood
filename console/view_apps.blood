@@ -87,6 +87,7 @@ pub fn person_sessions(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         } }
         let left = s.rows.len() - std.num.min(s.rows.len(), 2 * SESSIONS_SHOWN) + s.more
         if left > 0 { say(mut v, "more", "and $left more", l.muted, 11.5) }
+        if c.open.entry.status() == .Disabled { prose(mut v, "tokens", "App passwords, access tokens and programs on telephones belong to the applications and are not in this list. End them there.", l.warn, INNER - 26.0) }
         if !s.rows.is_empty() { prose(mut v, "own", if c.provider.shared.is_empty() { "Other servers know of their own sessions only." } else { "Other servers know the sessions by the shared address as of their last copy, and nothing of the others." }, l.muted, INNER - 26.0) }
     }
 }

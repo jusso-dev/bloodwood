@@ -97,7 +97,7 @@ add ten.
    **Programs and tokens are not in that list.** An app password on a telephone or an access token goes on working, also in an application that heard of the sign-out. End those in the application. For
    [Grafana](app-grafana.md#when-somebody-leaves), [Gitea](app-gitea.md#when-somebody-leaves) and [Nextcloud](app-nextcloud.md#when-somebody-leaves) the steps are written down.
 
-   ![The end of the Account page of somebody whose account was disabled: one web application has not heard of it, so this person may still be signed in there](../assets/console/person-sessions.png)
+   ![The end of the Account page of somebody whose account was disabled: two web applications have not heard of it, so this person may still be signed in there. App passwords and tokens are not in the list](../assets/console/person-sessions.png)
 
    ```sh
    bloodwood app sessions --user ann

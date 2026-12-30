@@ -202,7 +202,8 @@ priv fn Console.draw_apps(mut c: Console, fresh: bool = false) {
         let status = app_status(e)
         // News that was only just put in the queue is no trouble.
         if status == .Plain && !has_mark(e, "sign-out=") { status = .Deaf }
-        if (status == .Plain || status == .OldSecret) && c.app_news.any({ n => n.name == e.name() && n.waiting != "0" && !n.why.is_empty() }) { status = .NotTold }
+        // One without an address for sign-outs has always some that it has not heard of. That is no reason to hide the old secret.
+        if (status == .Plain || (status == .OldSecret && has_mark(e, "sign-out="))) && c.app_news.any({ n => n.name == e.name() && n.waiting != "0" && !n.why.is_empty() }) { status = .NotTold }
         c.apps.rows.push(Row { dn: e.dn.clone(), kind: .App, account: e.name(), detail: who.clone(), status, key_name: folded(title), key_account: folded(e.name()), key_detail: folded(who), name: title })
     }
     c.apps.arrange()

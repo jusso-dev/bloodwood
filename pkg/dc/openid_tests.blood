@@ -1829,3 +1829,30 @@ test "applications know the key of whoever could take over before it signs, and 
         assert b.published_keys(key(2)) == [key(2)]
     }
 }
+
+test "a sign-out that an application refuses is not forgotten while its address may be wrong" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let c = hearing_lab()?
+        for _ in 0u64..2 {
+            let b = Browser {}
+            assert b.send(mut c, "/account/password", ANN).0 == "200" && !to_wiki(mut b, mut c).is_empty() && b.send(mut c, "/account/leave", "{}").0 == "200"
+        }
+        let .Some(e) = c.next_errands([], 1) else { assert false; return }
+        c.errands_done("wiki", e.sessions, [.No { why: "it answers with 400" }])
+        // It says so, and does not go there again for this one. The other gets its turn.
+        assert c.site.notices.len() == 2 && c.app_status().contains("\nwiki\t0\t2\tit answers with 400 and has not taken any") && c.app_sessions("app\twiki") is .Some(l) && l.contains("answers with 400")
+        let .Some(x) = c.next_errands([], 3) else { assert false; return }
+        assert x.sessions.len() == 1 && x.sessions != e.sessions
+        c.errands_done("wiki", x.sessions, [.No { why: "it answers with 400" }])
+        c.dit.now += 3600
+        assert c.next_errands([], 3).is_none()
+        // The address is corrected, and both are told.
+        change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("secret=${visit_key("s3cret:%")}"), b"sign-out=https://wiki.example.test/out"])?
+        let .Some(y) = c.next_errands([], 1) else { assert false; return }
+        c.errands_done("wiki", y.sessions, [.Yes])
+        // From now on a refusal only means that it does not know the session any more.
+        let .Some(z) = c.next_errands([], 3) else { assert false; return }
+        c.errands_done("wiki", z.sessions, [.No { why: "it answers with 400" }])
+        assert c.site.notices.is_empty()
+    }
+}

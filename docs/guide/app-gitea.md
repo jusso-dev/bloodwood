@@ -8,7 +8,7 @@ Read [Web applications](web-applications.md) first. This page only has what is s
 |---|---|
 | Signing in, with a passkey or a password | Yes, but [without PKCE](#why-without-pkce) |
 | A group decides who is an administrator | Yes, at each sign-in |
-| Signing out in Gitea signs out here and in the other applications | Yes. Bloodwood asks first, because Gitea does not say whose session it is |
+| Signing out in Gitea signs out here, and tells the other applications | Yes. Bloodwood asks first, because Gitea does not say whose session it is |
 | **Signing out here, or in another application, signs out in Gitea** | **No.** Gitea has no address for that |
 | **Somebody who is disabled is signed out of Gitea** | **No.** [Do it by hand](#when-somebody-leaves) |
 | A changed name | Yes, at the next sign-in, with the claim name in step 3 |
@@ -53,6 +53,9 @@ should get in, and an administrator in Gitea itself. The addresses here are exam
    ENABLE_AUTO_REGISTRATION = true
    USERNAME = preferred_username
 
+   [service]
+   DISABLE_REGISTRATION = true
+
    [security]
    LOGIN_REMEMBER_DAYS = 0
    ```
@@ -62,6 +65,7 @@ should get in, and an administrator in Gitea itself. The addresses here are exam
    | `ROOT_URL` | Bloodwood refuses the address that Gitea wants people back at |
    | `ENABLE_AUTO_REGISTRATION` | Whoever comes for the first time has to fill in a form |
    | `USERNAME` | Gitea looks for a nickname, which Bloodwood does not have |
+   | `DISABLE_REGISTRATION = true` | **Anybody can make an account of Gitea's own**, also somebody whom you have just shut out. The container's settings leave that open. People who come from Bloodwood for the first time get in all the same |
    | `LOGIN_REMEMBER_DAYS = 0` | **A sign-in through Bloodwood is remembered for 31 days**, also for those who have left, and Gitea lets them in again without asking Bloodwood. With `0` it ends with the session, `SESSION_LIFE_TIME` in `[session]`, a day after the last visit |
 
 3. **In Gitea**, as an administrator: **Site Administration**, **Identity & Access**, **Authentication Sources**, **Add Authentication Source**.
@@ -123,8 +127,8 @@ Gitea shows the reason on its sign-in page, and Bloodwood's output has the other
 | What you see | Do this |
 |---|---|
 | `PKCE is needed: send code_challenge …`, and Bloodwood says `it sends no PKCE` | [Let it do without](#why-without-pkce) |
-| `certificate signed by unknown authority`, when you save the source or sign in | Step 2. The files have to be readable for Gitea. Copies of `ca.pem` from servers that were made before 31 December 2026 can only be read by their owner: `chmod 644` |
-| A form **Link to an existing account** instead of the first page | Gitea has a user with the same name or mail address already, or the person has no mail address in the directory. For your own old accounts, sign in on that form once to connect the two. When it is another person of the same name, change the old user's name in Gitea first |
+| `certificate signed by unknown authority`, or `500 Internal Server Error` with the reason only in Gitea's log | Step 2. The files have to be readable for Gitea. Copies of `ca.pem` from servers that were made before 31 December 2026 can only be read by their owner: `chmod 644` |
+| A form **Link to an existing account** instead of the first page | Gitea has a user with the same name or mail address already, or the person has no mail address in the directory. For your own old accounts, sign in on that form once to connect the two. When it is another person of the same name, change the old user's name **and** mail address in Gitea first |
 | `invalid_client` | The secret is wrong, or Gitea still has the old one. See [above](#replace-the-secret) |
 | Bloodwood says `is not registered for the address that it wants you to go back to` | `ROOT_URL`, or the name of the source, differs from the registered address |
 | **Sign-In Prohibited** | **Disable Sign-In** is ticked for that person in Gitea |

@@ -9,7 +9,7 @@ Read [Web applications](web-applications.md) first. This page only has what is s
 |---|---|
 | Signing in, with a passkey or a password | Yes |
 | Groups come along | Yes, at each sign-in. **Say which ones**, see step 4 |
-| Signing out in Nextcloud signs out here and in the other applications | Yes, without a question |
+| Signing out in Nextcloud signs out here, and tells the other applications | Yes, without a question |
 | Signing out here, or in another application, signs out in Nextcloud | Yes, within seconds |
 | Somebody who is disabled is signed out of Nextcloud in the browser | Yes, within seconds |
 | **The programs on their computers and telephones stop as well** | **No.** [Do it by hand](#when-somebody-leaves) |
@@ -80,8 +80,8 @@ examples: Nextcloud is at `https://cloud.example.test`, and Bloodwood at `https:
    | `--group-restrict-login-to-whitelist=1` | If you add it, only members of those groups can sign in. **Only a group…** in Bloodwood's console does the same for one group |
    | `--send-id-token-hint=1` | Signing out needs no question, because Nextcloud says whose session it is |
 
-5. **Sign in** with **Login with bloodwood**. Then sign out at Bloodwood's [account site](passkeys.md) with the same browser: Nextcloud has to ask for a sign-in at the next click. If it does not, the application's page in the
-   console says why.
+5. **Sign in** with **Login with bloodwood**. Then sign out at Bloodwood's [account site](passkeys.md) with the same browser: Nextcloud has to ask for a sign-in at the next click. **Do not leave this out.** One wrong letter in the address for
+   sign-outs, and whoever leaves goes on. The application's page in the console then says `It has not heard of 1 sign-out`, and why.
 
 To make somebody an administrator of Nextcloud, do it there, under **Accounts**. Keep the administrator that Nextcloud has of its own. It is the way in when Bloodwood is not to be reached.
 
@@ -139,10 +139,12 @@ occ config:app:delete user_oidc provider-1-jwksCacheTimestamp
 |---|---|
 | `Could not reach the OpenID Connect provider` | Step 3. The log says `No DNS record found` when the name is not in DNS, and `violates local access rules` when the address is a private one |
 | `Certificate could not get parsed` | Nextcloud cannot read the file. Copies of `ca.pem` from servers that were made before 31 December 2026 can only be read by their owner: `chmod 644` |
-| `Failed to contact the OIDC provider token endpoint`, and Bloodwood says `sent a wrong secret` | Step 4 with the right secret |
+| `Failed to contact the OIDC provider token endpoint`, and nothing in the log | `allow_local_remote_servers` is not `true` any more. See step 3 |
+| The same, and Bloodwood says `sent a wrong secret` | Step 4 with the right secret |
 | `Error` after the sign-in, for one person | They are disabled in Nextcloud: `occ user:enable` |
 | `You do not have permission to log in to this instance` | `--group-restrict-login-to-whitelist=1` is on, and the person is in none of the groups |
 | `No matching key found in JWKS` in the log, `Internal Server Error`, and Bloodwood says `answers with 500` | It has old keys. See [above](#when-another-server-takes-over). Bloodwood tells it of the sign-outs again by itself |
-| Bloodwood says `HAS NOT HEARD of … sign-out(s)` | See the table in [Web applications](web-applications.md#when-it-goes-wrong). With a port other than 443, Nextcloud's `trusted_domains` needs the name with it |
+| Bloodwood says `answers with 400 and has not taken any` | The name at the end of the address for sign-outs is not that of the provider in step 4. Correct it, and Bloodwood tells Nextcloud again |
+| Bloodwood says `HAS NOT HEARD of … sign-out(s)` for another reason | See the table in [Web applications](web-applications.md#when-it-goes-wrong). With a port other than 443, Nextcloud's `trusted_domains` needs the name with it |
 
 Bloodwood is not affiliated with Nextcloud GmbH. Nextcloud is a registered trademark of Nextcloud GmbH.

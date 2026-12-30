@@ -259,7 +259,7 @@ async function bye(sure) {
   const name = r.app || 'the application that sent you here';
   document.title = 'Sign out';
   at('byetitle').textContent = r.ask ? 'Sign out?' : 'You are signed out';
-  at('byetext').textContent = r.ask ? 'This signs you out of ' + name + ', and of everything else that you signed in to from here with this browser.'
+  at('byetext').textContent = r.ask ? 'This signs you out of ' + name + ' and here. Other applications that you opened with this browser are told, but not every one can hear it.'
     : 'Applications that can hear of it end your session too. If one still knows you, close the browser.';
   at('byerow').hidden = !r.ask;
   at('bye').hidden = false;

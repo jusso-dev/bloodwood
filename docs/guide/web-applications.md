@@ -218,6 +218,8 @@ bloodwood app list
 bloodwood app set wiki --pkce needed
 ```
 
+![The page of an application that may do without PKCE, with the button that has it use PKCE again](../assets/console/without-pkce.png)
+
 The standards recommend PKCE for such an application and do not require it ([RFC 9700, section 2.1.1](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1)). What you lose: somebody who gets hold of the address that a person is sent back to could use that one
 sign-in, within a minute and before the application does. If the application does send PKCE, it counts as always, so nothing has to be changed when it learns it. A program without a secret always needs PKCE.
 
@@ -360,7 +362,7 @@ With `mod_auth_openidc`, link to the redirect URI with `?logout=` and that addre
 When the application does not say which session it means, Bloodwood asks the person first, because any page on the web can hold
 such a link:
 
-![The question that somebody sees who follows a link to sign out: Sign out? This signs you out of Team Wiki, and of everything else](../assets/site/sign-out.png)
+![The question that somebody sees who follows a link to sign out: Sign out? This signs you out of Code and here, and other applications are told](../assets/site/sign-out.png)
 
 ## How it is kept safe
 
@@ -440,7 +442,8 @@ the server itself.
 | `cannot be told of a sign-out yet: … answers with 404` or another number | Something answers, but not the application's own page for this. Compare the address for sign-outs on its page with its documentation. While an application is being replaced this is normal, and it hears of it afterwards |
 | `THE SESSIONS OF WEB APPLICATIONS CANNOT BE READ` when the server starts | The disk may be failing. Look at it, and end the sessions of people who left in the applications |
 | `cannot be told … before some of the 5000 notices that wait for it are gone` | The application has not heard of sign-outs for a long time. Put its address right. Then this one goes as well |
-| `did not take the news of a sign-out: … answers with 400` | The application does not accept it. Its clock and its issuer have to be right, and it has to accept ES256. An application that has started again since the sign-in may not know the session any more |
+| `did not take the news of a sign-out: … answers with 400`, and the application's page says that it has not taken any | The address for sign-outs is wrong, perhaps by one letter, or the application does not accept what comes there: its clock and its issuer have to be right, and it has to accept ES256. The person is still signed in there. End the session in the application, and correct the address. Bloodwood then tells it again |
+| The same line, and nothing on the application's page | It has taken others at that address, so it only does not know this session any more. That is normal after it was started again, or when its own session had ended before |
 | `… is not registered for the address that it wants you to go to after signing out` | Write it into **After signing out people may go to** on its page, letter for letter, or use `bloodwood app set wiki --after-sign-out` |
 | The server does not start: `openid = true needs passkeys = true` | Turn both on |
 
