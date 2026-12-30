@@ -2965,6 +2965,15 @@ test "the shared address is set, watched and taken over, and never without askin
         assert d.console.has_confirm && d.console.confirm.title == "Is dc2.corp.example.test lost?" && d.console.confirm.lines[1].contains("switched off and stays off") && !core.dit.has_role(.Web)
         does(mut d, mut core, .No)
         assert !core.dit.has_role(.Web)
+        // Nobody is asked about one server when another is written down by now.
+        let owner = d.console.owner.clone() ?? ""
+        d.console.owner = .Some(owner.replace("CN=DC2,", "CN=DC9,"))
+        d.console.offer_seizure()
+        assert !d.console.has_confirm && d.console.notice is .Some(w) && w.text.contains("Another server looks after the address by now")
+        d.console.owner = .Some(owner)
+        // Nor is the address given up from here, by what this one was told last.
+        does(mut d, mut core, .DropAddress)
+        assert !d.console.has_confirm && d.console.notice is .Some(x) && x.text.contains("do it there")
         does(mut d, mut core, .TakeAddress)
         does(mut d, mut core, .Yes)
         // The second press of a double click is not an answer to what has just appeared.
@@ -3055,7 +3064,7 @@ test "nobody takes the address from a server that works, whatever happens meanwh
 
         // It is not known here whether there are sessions, so the address is not given up from here.
         does(mut d, mut core, .DropAddress)
-        assert !d.console.has_confirm && d.console.notice is .Some(n) && n.text.contains("Do this at dc2.corp.example.test")
+        assert !d.console.has_confirm && d.console.notice is .Some(n) && n.text.contains("dc2.corp.example.test looks after the address, and only that server knows")
 
         // The second server does not answer, and while the question is open a third one takes over.
         d.fault = .Some(dc.role_lost("Cannot connect to dc2.corp.example.test"))

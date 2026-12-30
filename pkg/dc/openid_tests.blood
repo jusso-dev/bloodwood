@@ -1546,7 +1546,7 @@ test "an answer that comes late does not undo a newer one, and nothing is let go
 
 test "the address is not changed or taken away under people who are signed in by it" {
     provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
-        let (a, _, _) = two_at_one_address()?
+        let (a, other, _) = two_at_one_address()?
         let who = dir.Viewer.system()
         a.seize_role(who, .Web)?
         a.tend_address()
@@ -1560,6 +1560,9 @@ test "the address is not changed or taken away under people who are signed in by
         assert p.send(mut a, "/account/password", ANN).0 == "200" && !by_shared(mut p, mut a).is_empty()
         for op in [ldap.Op.Modify { dn: SHARED_AT, mods: [next.clone()] }, .Delete { dn: SHARED_AT }] { assert (try a.transact(who, "test", [op.clone()], dir.How {})) is .Err(f) && f.text.contains("1 sessions by this address") }
         assert a.shared_address() == SHARED
+        // The other server has not heard of that session yet, so it does not decide either.
+        passes_on(mut other, mut a)?
+        assert (try other.transact(who, "test", [.Delete { dn: SHARED_AT }], dir.How {})) is .Err(f) && f.text.contains("Do this there")
         // A server that is not sure whether it still looks after it changes nothing, whoever insists.
         a.dit.settling = true
         a.dit.confirmed = []

@@ -101,8 +101,7 @@ priv fn Client.address_is_free(mut c: Client, a: Args, what: str) needs { std.sy
     let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
     // Then the server refuses, and says what to do first.
     if lines.any({ f => f[0] == "@" && f[3] == "unsure" }) { return }
-    let elsewhere = lines.any({ f => f[0] == "@" && f[3] != "here" })
-    if elsewhere && !lines.any({ f => f[0] == "%" && f[1] != "0" }) { fail failure("This server does not know whether applications have sessions by the address. Run this on the server that looks after it, or add --anyway") }
+    for f in lines { if f[0] == "@" && f[3] == "there" { fail failure("${safe(f[2])} looks after the address, and only that server knows for certain who is signed in by it. Run this there, or add --anyway") } }
     for f in lines { if f[0] == "#" && (f[1] != "0" || f[2] != "0") { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. $what. They count until they end, or for seven days. The way to do it now: add --anyway, and then end the old sessions in the applications, for example by starting each one again") } }
 }
 

@@ -114,6 +114,9 @@ pub fn Console.ask_take_address(mut c: Console) {
 /// Whether a refusal says that the holder of a role could not be asked, or that this server is not sure of its own.
 pub fn is_lost_role(text: str) -> bool { text.starts_with("000020AF") || text.starts_with("000021A2") }
 
+/// Whether the name of a server's settings, as a role has it, belongs to the server with this host name.
+priv fn is_place_of(owner: str, host: str) -> bool { std.text.lower(owner).starts_with("cn=ntds settings,cn=${std.text.lower(host.split(".")[0])},") }
+
 /// The server in charge does not answer. Whether it is lost only a person can find out.
 pub fn Console.offer_seizure(mut c: Console) {
     let p = c.provider.clone()
@@ -121,6 +124,9 @@ pub fn Console.offer_seizure(mut c: Console) {
     if c.has_confirm { return c.complain("${shown(p.leader)} does not answer. Nothing has changed. Open the shared address again to take it over.") }
     // It is only true while the very same is written down, or still nobody.
     let .Some(owner) = c.owner.clone() else { return c.complain("${if p.leader.is_empty() { "The server in charge" } else { shown(p.leader) }} does not answer, and this server could not say who is written down as looking after the address. Nothing has changed. Try again.") }
+    // What is asked has to be about the server that is written down. Another one may have it since the page was read.
+    let named = if p.leader.is_empty() { c.hosts.any({ h => is_place_of(owner, h) }) } else { !is_place_of(owner, p.leader) }
+    if named { return c.complain("Another server looks after the address by now. Nothing has changed here. Open the shared address again to see which.") }
     if !c.asserts { return c.complain("This server is too old to take over safely from here. Use its command line.") }
     let same: dir.Filter = if owner.is_empty() { .Not(Box.new(.Present("fSMORoleOwner"))) } else { .Equal { attr: "fSMORoleOwner", value: dir.text_bytes(owner) } }
     let controls: Vec<ldap.Control> = [ldap.Control { oid: ASSERTION.clone(), critical: true, value: ldap.encode_filter_value(same) }]
@@ -145,7 +151,7 @@ pub fn Console.offer_seizure(mut c: Console) {
 priv fn Console.address_doubt(c: Console) -> Option<str> {
     let p = c.provider
     if p.state == "unsure" { return .Some("This server has not heard from another one since it started, so another may look after the address by now. Wait until it has. If all the others are lost, press Have ${shown(p.host)} look after it first.") }
-    if p.state != "here" && p.copied_at == 0 { return .Some("This server does not know whether applications have sessions by this address. Do this at ${if p.leader.is_empty() { "the server that looks after it" } else { shown(p.leader) }}.") }
+    if p.state == "there" { return .Some("${shown(p.leader)} looks after the address, and only that server knows for certain who is signed in by it. Sign in to that one and do it there, or have this server look after it first.") }
     if p.open == "0" && p.waiting == "0" { return .None }
     .Some("Applications have ${shown(p.open)} sessions by this address, and ${shown(p.waiting)} sign-outs wait to be told. They count until they end, or for seven days. If it cannot wait, run bloodwood app address with --anyway on the server, and then end the old sessions in the applications.")
 }

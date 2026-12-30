@@ -149,8 +149,11 @@ fn Core.address_doubt(c: Core, id: u64, how: dir.How) -> str {
     if !inside { return "" }
     // Another server may look after it by now, and this would take the address away from under it.
     if c.dit.has_role(.Web) && !c.leads() { return NOT_SURE }
+    if how.anyway { return "" }
+    // Somebody may have signed in there since the last copy.
+    if c.lead_state() == "there" { return "${c.leader()} looks after the address, and only that server knows for certain who is signed in by it. Do this there" }
     let n = c.shared_counts()
-    if n == (0, 0) || how.anyway { return "" }
+    if n == (0, 0) { return "" }
     "Applications have ${n.0} sessions by this address, and ${n.1} sign-outs wait to be told"
 }
 
