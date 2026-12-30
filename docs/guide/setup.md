@@ -202,8 +202,8 @@ That line is right and needs no action. From then on nothing that it does can be
 before. New accounts get numbers from 100,000 further on, so that none gets the security identifier of an account
 that was made after the backup and is lost now.
 
-Sign in, and look at a few accounts: `bloodwood user list`. If all your servers are gone, [take the roles](servers.md#all-servers-are-gone) next. Then go
-through what the backup does not know.
+Sign in, and look at a few accounts: `bloodwood user list`. If all your servers are gone,
+[disable whoever left since the backup, and then take the roles](servers.md#all-servers-are-gone). Then go through the rest of what the backup does not know.
 
 ### What changed after the backup
 

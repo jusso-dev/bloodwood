@@ -1323,15 +1323,16 @@ test "a lost server goes by whoever took over from it, also when the address has
         change(mut b, SHARED_AT, "keywords", [marks[0].mark(), marks[1].mark(), dir.text_bytes("copied=9 ${lost + 500} dc3.corp.example.test")])?
         passes_on(mut a, mut b)?
         assert a.copied_at() == lost && b.copied_at() == lost + 500
-        // Whatever takes over next keeps what a lost server may still need, for a week.
+        // Whatever takes over next keeps what a lost server may still need, however old, and nothing else.
         b.site.led = ""
-        b.dit.now = lost + 600
-        let _ = b.begin_leading()
-        assert b.takeovers().len() == 4 && a.copied_at() == lost
-        change(mut b, SHARED_AT, "keywords", [marks[0].mark(), marks[1].mark(), dir.text_bytes("copied=9 ${lost + 500} dc3.corp.example.test")])?
-        b.dit.now = lost + LINK_LIFE + 1000
-        let _ = b.begin_leading()
-        assert b.takeovers().map({ t => t.host.clone() }) == [a.host_name(), "dc3.corp.example.test", b.host_name()]
+        b.dit.now = lost + LINK_LIFE * 2
+        assert b.begin_leading()
+        assert b.takeovers().map({ t => t.number }) == [1, 2, 9, 10]
+        change(mut b, SHARED_AT, "keywords", [marks[0].mark(), dir.text_bytes("copied=2 0 dc2.corp.example.test"), b"copied=3 7 dc3.corp.example.test", b"copied=4 8 dc2.corp.example.test", b"copied=5 9 dc3.corp.example.test"])?
+        assert b.begin_leading()
+        assert b.takeovers().map({ t => t.number }) == [1, 2, 5, 6]
+        passes_on(mut a, mut b)?
+        assert a.copied_at() == 0
     }
 }
 
@@ -1488,8 +1489,16 @@ test "a server says before a takeover what would not work, and which application
         b.pulls = ["pulls from  dc1.corp.example.test  192.0.2.1:636  cannot connect"]
         assert b.lead_status().contains("\n-\tdc1.corp.example.test\t") && b.lead_problems().is_empty()
         b.pulls = ["pulls from  dc1.corp.example.test  192.0.2.1:636  refused: ${why_refused("data 525, v4f7c")}"]
-        assert !b.lead_status().contains("\n-\t") && b.lead_problems().len() == 1 && b.lead_problems()[0].contains("must be switched off")
+        assert !b.lead_status().contains("\n-\t") && b.lead_problems().len() == 1 && b.lead_problems()[0].contains("switch it off")
         b.pulls = []
+        // The one that was in charge, lost and removed, and is started again.
+        a.pulls = ["pulls from  dc2.corp.example.test  192.0.2.2:636  refused: ${why_refused("data 52e, v4f7c")}"]
+        assert a.lead_problems().is_empty()
+        a.dit.settling = true
+        a.dit.confirmed = []
+        assert a.lead_problems().len() == 1 && a.lead_status().contains("\tunsure\n") && a.address_doubt(a.dit.role_object(.Web) ?? 0, dir.How { anyway: true }).contains("switch it off")
+        a.dit.settling = false
+        a.pulls = []
         a.config.apps_trust = ""
         let _ = copies(mut b, mut a, machine)?
         assert b.lead_status().contains("is here, and not at dc1.corp.example.test")

@@ -21,7 +21,7 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - After a restore, the guide lists [what the backup does not know](docs/guide/setup.md#what-changed-after-the-backup), beginning with whoever left since then, because they are enabled again.
 - `bloodwood user show` has the identifier by which web applications know somebody. `bloodwood join` says when the new server has to be prepared for web applications.
 - The console and `bloodwood app address` say when the server in charge does not answer.
-- A server that was removed and is started again says that it was removed, and to switch it off. Before, `repl` and the log only had `data 525`.
+- A server that others do not know any more says so, and what to do: [switch it off, or keep it](docs/guide/servers.md#a-server-says-that-it-has-no-account-of-another). Before, `repl` and the log only had `data 525`.
 - A server that has not heard from another one since its start refuses to change or give up the shared address, because another may look after it by now.
 - `bloodwood new-certificate NAME` replaces a server's own certificate, for example to add the name of the address. New servers name `id` in their domain by themselves.
 

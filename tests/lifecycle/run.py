@@ -490,6 +490,39 @@ def lost(lab):
     lab.check("nor gets anything", not knows(a, "third"), a.said())
 
 
+def stranger(lab):
+    """The first server is put back from a backup from before the second one joined, and does not know it. The guide says which to keep."""
+    a, b = Server(lab, "dc1", lab.offset), Server(lab, "dc2", lab.offset + 500)
+    a.init()
+    copy(a.home, lab.dir / "early")
+    lab.must("the first server starts", a.start(), a.said())
+    lab.must("the second joins", *b.join(a))
+    lab.must("and starts", b.start(), b.said())
+    people(b, "late", 2)
+    lab.must("both know the people", soon(lambda: knows(a, "late", 2)))
+    a.stop()
+    copy(a.home, lab.dir / "known")
+    put_back(lab, a, lab.dir / "early")
+    lab.must("the first is back as it was before all that", a.start() and not knows(a, "late"), a.said())
+    lab.check("the second says that nobody may have removed it", soon(lambda: "leave it on" in b.do("repl")) and "it has no account of this server" in b.do("server", "list"), b.do("repl"))
+    lab.check("and is not taken out from the first by mistake", not a.run("server", "remove", "dc2")[0])
+    a.stop()
+    lab.must("the one that knows more takes the roles", *b.run("roles", "take", "all", "--seize"))
+    removed(lab, b, "dc1")
+    c = Server(lab, "dc1", lab.offset + 250, home=lab.dir / "new-dc1")
+    lab.servers["old"] = a
+    lab.must("a new server joins under the old name", *c.join(b))
+    lab.must("and starts", c.start(), c.said())
+    agree(lab, b, c, "both hold the same")
+    lab.check("nobody is lost", knows(b, "late", 2) and knows(c, "late", 2))
+    # The disk of the old one of that name is started by mistake.
+    put_back(lab, a, lab.dir / "known")
+    lab.must("the old one of that name starts", a.start(), a.said())
+    lab.check("and says that a new one has its name", soon(lambda: "another password for the account of this server" in a.do("repl")) and "switch this one off" in a.do("repl"), a.do("repl"))
+    lab.check("the new one goes on undisturbed", agree(lab, b, c, "both still hold the same") and "in step" in c.do("repl"), c.do("repl"))
+    nobody_twice(lab, b, c)
+
+
 def killed(lab):
     """The server is killed in the middle of work, again and again."""
     s = Server(lab, "dc1", lab.offset)
@@ -1092,7 +1125,7 @@ def ann_try(server, shared):
     return Browser(server, shared).sign_in("ann", ANN)
 
 
-PARTS = {f.__name__: f for f in (one, two, back, snapshot, long, machine, lost, killed, full, away, three, holder, older, policies, applications, outage)}
+PARTS = {f.__name__: f for f in (one, two, back, snapshot, long, machine, lost, stranger, killed, full, away, three, holder, older, policies, applications, outage)}
 
 
 def run(job):

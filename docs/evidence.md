@@ -13,7 +13,7 @@ repository, so you can run it yourself.
 
 ## Life of a domain
 
-`tests/lifecycle/run.py`, with real servers, all on one machine. Around 450 checks in 16 parts. The domain has nested groups, access rights, policies
+`tests/lifecycle/run.py`, with real servers, all on one machine. Around 470 checks in 17 parts. The domain has nested groups, access rights, policies
 with files, password policies, DNS records, deleted objects and 110 accounts.
 
 | What happens | What was checked |
@@ -36,6 +36,7 @@ with files, password policies, DNS records, deleted objects and 110 accounts.
 | The server is killed in the middle of work, twelve times | It starts each time, and every change that it had confirmed is there |
 | The server stops, is killed or is upgraded while people are signed in to a web application, or the application is away | It still tells the application when somebody signs out or an account is switched off. After an upgrade from the version of 30 December 2026, which forgot, and after a backup, it does so for those it can know of. With two servers, an account that is switched off at the second is passed on when the first is back. The application here is a small one made for the test |
 | The server that looks after the shared address of two web applications is moved on purpose, and later killed while people work | Another takes over by one command. Whoever is signed in stays signed in. A sign-out that still waited is delivered, and somebody who is disabled during the outage is out of both and does not get back in. The lost server is then started by mistake, alone at first: it answers nobody, and gives way when it hears from the other. The session from its last second is ended too. At no time do both answer. The applications here are small ones made for the test |
+| One of two servers is put back from a backup that is older than the other server | The other one says that it is not known there, and to leave it on. It keeps everything, takes the roles, and a new server joins under the old name. When the disk of the old one is started as well, that one says that a new server has its name, and nobody is disturbed |
 | The disk is full | Changes are refused with a reason, sign-in goes on, and it saves again when there is room. Skipped where a small disk cannot be mounted, which it says |
 
 ## Clients that others wrote

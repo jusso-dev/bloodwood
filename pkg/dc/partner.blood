@@ -204,14 +204,19 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
     }
 }
 
-/// What another server says when it has no account of this one. Its own words are a number that Windows uses.
+/// What another server says when it has no account of this one, or one with another password. Its own words are a number that Windows uses.
 pub const NO_ACCOUNT: str = "has no account of this server"
+pub const NAMESAKE: str = "has another password for the account of this server"
 
 /// Why another server refused, in words that somebody can act on.
 pub fn why_refused(text: str) -> str {
-    if !text.contains("data 525,") { return text.clone() }
-    "it $NO_ACCOUNT. Either this server has been removed from the domain: then switch it off, and leave it off. Or the other one was put back from a backup that is older than this server: then remove this one there, and join a new one"
+    if text.contains("data 525,") { "it $NO_ACCOUNT. If this server was removed from the domain, switch it off, and leave it off. If nobody has removed it, leave it on: the other one may be new here, or put back from an old backup. The guide says what to do then, under 'A server says that it has no account of another'" }
+    else if text.contains("data 52e,") { "it $NAMESAKE. If this server was removed and a new one has its name now, switch this one off, and leave it off" }
+    else { text.clone() }
 }
+
+/// Whether the last try to hear from another server ended with that.
+fn is_disowned(pull: str) -> bool { pull.contains(NO_ACCOUNT) || pull.contains(NAMESAKE) }
 
 /// The host name of the server with an invocation id.
 priv fn Core.server_named(c: Core, invocation: sec.Guid) -> str {

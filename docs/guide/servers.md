@@ -233,13 +233,25 @@ But it still answers whoever has its address, with accounts and passwords as the
 `bloodwood repl` says:
 
 ```text
-refused: it has no account of this server. Either this server has been removed from the domain: then switch it off, and leave it off. …
+refused: it has no account of this server. If this server was removed from the domain, switch it off, and leave it off. …
 ```
+
+If a new server has got its name meanwhile, it says `it has another password for the account of this server` instead.
 
 It cannot be taken back into the domain, even if it knows more than the backup did. **To look something up** that was lost, start a copy of its folder on a machine that has no network, and
 read there what you need, for example `bloodwood user list` or `bloodwood group show Operations`. Type that into the running domain. Do not carry over whole files.
 There is no command that compares two servers. `bloodwood search '(objectClass=user)' whenChanged` on the copy lists every account with the time of its last change. Those after the backup are
 the ones to look at. The same with `group` instead of `user` does it for groups.
+
+### A server says that it has no account of another
+
+`bloodwood repl` on `dc2` says that `dc1` has no account of it. Find out which it is before you switch anything off:
+
+| What happened | What to do |
+|---|---|
+| `dc2` was removed with `bloodwood server remove dc2` | Switch `dc2` off, and leave it off |
+| `dc2` has just joined, through a third server | Wait. `dc1` hears of it from the others within `replicate_seconds`, and the message goes away. If not, `dc1` cannot reach them |
+| `dc1` was put back from a backup that is older than `dc2` | **`dc2` has everything since that backup, so keep `dc2`.** Stop `dc1`. On `dc2`: `bloodwood roles take all --seize`, then `bloodwood server remove dc1`. Then [join a new `dc1`](#add-a-server) with an empty folder |
 
 ## A server that starts alone
 
@@ -257,7 +269,7 @@ heard from one, because they may have been seized meanwhile. `roles take … --s
 | `repl` says that it waits for something | [A snapshot or backup was put back](#a-snapshot-was-put-back) |
 | `repl` says that a server was away for too long | [Remove it and join a new one](#a-server-that-was-away) |
 | Clients are slow since a server was lost | It is still in DNS. [Remove it](#a-server-that-is-gone-for-good) |
-| `repl` says `it has no account of this server` | That server has been [removed](#one-of-the-old-servers-comes-back). Switch it off |
+| `repl` says `it has no account of this server` | Did you remove that server? Then [switch it off](#one-of-the-old-servers-comes-back). If not, **leave it on** and look [here](#a-server-says-that-it-has-no-account-of-another) |
 | The clocks differ | Set them right. Kerberos refuses clients that are off, and the later of two changes wins by the clock |
 
 **Limits:** all servers belong to one domain. There are no read-only ones, no child domains, no
