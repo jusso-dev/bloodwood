@@ -1115,6 +1115,18 @@ def loses(lab, a, b, wiki, rota, shared):
     good, said = a.run("app", "address", "none")
     lab.check("the address is not taken away while somebody is signed in by it", not good and "--anyway" in said, said)
     lab.check("nor led to a name that belongs to one server, or to nobody here", not a.run("app", "address", "https://dc2.corp.example.test")[0] and not a.run("app", "address", "https://id.example.org")[0] and shared in a.do("app", "address"))
+    # Each takes over from the other in turn, and they meet only after that.
+    a.kill()
+    b.do("roles", "take", "web", "--seize")
+    b.kill()
+    # The later one counts, and the clock that decides has whole seconds.
+    time.sleep(1.1)
+    lab.must("the first one is started alone and takes over again", a.start() and "seized" in a.do("roles", "take", "web", "--seize"), a.said())
+    lab.must("and the second one comes back", b.start(), b.said())
+    again = Browser(a, shared)
+    lab.check("people sign in at the first", soon(lambda: again.sign_in("bea", ANN), 60) and again.visit(wiki), again.problem)
+    known = lambda s: sorted(s.do("app", "sessions", "wiki").splitlines())
+    lab.check("and the second one has a copy of that", soon(lambda: known(a) == known(b) and "looked after by dc1" in b.do("app", "address"), 60), f"{known(a)} {known(b)}\n{a.said()}\n{b.said()}")
     # The way back.
     a.stop()
     b.stop()

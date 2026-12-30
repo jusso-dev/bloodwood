@@ -46,7 +46,7 @@ a [shared address](sign-in-address.md) already, these of [its steps](sign-in-add
 
 | Step | For the new server |
 |---|---|
-| 1 | `passkeys = true` and `openid = true` |
+| 1 | `passkeys = true` and `openid = true`, and the same `passkey_domain` as at the others, if they set one |
 | 2 | Only if its certificate does not name the address. `bloodwood app address` on it says so |
 | 4 | A copy of `tls/applications.pem`, if the others have one |
 | 5 | Ask it whether it could take over |

@@ -189,6 +189,10 @@ pub fn Core.tend_address(mut c: Core) needs { Store, std.sys.Random } {
             c.log("this server does not look after ${c.site.led} any more")
         }
         c.site.led = mine.clone()
+    } else if !mine.is_empty() && c.site.led_unsaved == 0 && !c.is_last_takeover() {
+        // Another server took over as well while the two could not speak, and what it wrote down has won. The role is here all the
+        // same, so this one's own takeover is the last. The other one goes by that.
+        c.site.led_unsaved = if c.begin_leading() { 0 } else { c.dit.now + 60 }
     }
     let .Some(at) = openid.site_place(mine) else { return }
     let .Some(z) = c.zone_for(at.0) else { return }

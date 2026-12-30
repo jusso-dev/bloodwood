@@ -210,6 +210,8 @@ applications notice nothing. Run the same command on the first server to move it
 - A takeover needs somebody who does it. Until then nobody can sign in at the address.
 - The two servers need the same port at the address, or something that forwards it.
 - The address has to be below `passkey_domain`, because browsers would not let it use the passkeys otherwise. Any other is refused.
+- When a server took over without any copy, and the first one comes and goes more than once afterwards, sessions that have ended can be listed as open again, for up to seven days. Nobody
+  gets in by that.
 - The seven days, the numbers of sessions and the other [limits of sign-outs](web-applications.md#limits) are the same as before.
 - Everything that belongs to the page itself, such as a half-finished sign-in, is lost with the server. People begin again.
 

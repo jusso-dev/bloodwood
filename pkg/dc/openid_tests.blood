@@ -1682,3 +1682,44 @@ test "a server that comes back keeps what it has while the one in charge could n
         assert b.site.links.contains(session)
     }
 }
+
+test "after each has taken over from the other in turn, both agree on who was last, and the copies go on" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles, Ed25519Only, MarkKey } {
+        let (a, b, machine) = two_at_one_address()?
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.tend_address()
+        passes_on(mut b, mut a)?
+        let _ = copies(mut b, mut a, machine)?
+        // The first is lost, the second takes over and signs somebody in. Then that one is lost, and the first is started and takes over.
+        a.dit.now += 10
+        b.dit.now = a.dit.now
+        b.seize_role(dir.Viewer.system(), .Web)?
+        b.tend_address()
+        change(mut b, SHARED_AT, "description", [b"Ask Asha"])?
+        let p = at_shared()
+        assert p.send(mut b, "/account/password", ANN).0 == "200"
+        let session = in_json(by_shared(mut p, mut b), "sid")
+        a.dit.now += 60
+        a.seize_role(dir.Viewer.system(), .Web)?
+        a.site.led = ""
+        a.tend_address()
+        assert a.leads() && a.takeovers().len() == 1
+        // They meet.
+        b.dit.now = a.dit.now + 10
+        a.dit.now = b.dit.now
+        passes_on(mut b, mut a)?
+        b.tend_address()
+        passes_on(mut a, mut b)?
+        a.tend_address()
+        assert a.leads() && !b.dit.has_role(.Web) && a.is_last_takeover()
+        passes_on(mut b, mut a)?
+        b.tend_address()
+        assert b.copies_from("dc1.corp.example.test") && !a.logged("KNOWS NO SESSIONS")
+        let _ = copies(mut b, mut a, machine)?
+        assert a.site.links.contains(session) && b.site.links.contains(session)
+        // That is settled, and nobody writes it down again.
+        let n = a.takeovers().len()
+        a.tend_address()
+        assert a.takeovers().len() == n
+    }
+}

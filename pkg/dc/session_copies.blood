@@ -296,6 +296,12 @@ priv fn Core.keep_for_leader(mut c: Core, session: str, k: Kept, only_ends: bool
 /// Whether this server has something for the one in charge, so that it should ask again at once.
 pub fn Core.has_mine(c: Core) -> bool { !c.site.copies.mine.is_empty() }
 
+/// Whether the last takeover that is written down is this server's own.
+fn Core.is_last_takeover(c: Core) -> bool {
+    let list = c.takeovers()
+    !list.is_empty() && list[list.len() - 1].host == c.host_name()
+}
+
 /// This server looks after the address from now on. Write down up to when it knows the sessions, for the server that did so before.
 /// Returns whether that is saved.
 fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
@@ -321,7 +327,7 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     // The same one again after a start is no takeover.
     let before = c.takeovers()
     let last = before.len()
-    if last > 0 && before[last - 1].host == me { return true }
+    if c.is_last_takeover() { return true }
     // When it could not be saved at first, it is still the time of the takeover that counts.
     let at = c.site.copies.cutoff ?? (if c.site.copies.whole_at > 0 { c.site.copies.whole_at } else { newest })
     c.site.copies.cutoff = .Some(at)
@@ -335,8 +341,10 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     if (try c.finish(done)).is_err() || !done { return false }
     c.site.copies.whole_at = 0
     c.site.copies.cutoff = .None
+    // Whoever was in charge all the time has said so already.
+    if !c.site.led.is_empty() && c.site.led == c.shared_address() && c.site.led_unsaved == 0 { return true }
     if at > 0 { c.log("it goes on with $open sessions of web applications and ${waiting.len()} sign-outs that wait, as they were at ${dir.format_time(at)}. Whoever signed in after that is not known here") }
-    else if last > 0 { c.log("IT KNOWS NO SESSIONS of web applications, because it never had a copy of them. Whoever is signed in there stays so until the application ends it") }
+    else if last > 0 { c.log("IT KNOWS NO SESSIONS of the server that looked after the address before, because it has no copy of them. Whoever signed in there stays so until the application ends it") }
     true
 }
 
