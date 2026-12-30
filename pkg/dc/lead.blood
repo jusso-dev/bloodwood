@@ -6,8 +6,8 @@
 /// started waits until it has heard from another server. No server takes it by itself, because one that cannot
 /// reach the other cannot tell whether that one is lost, or only the connection between them.
 ///
-/// Each server signs with a key of its own, and only the one in charge publishes its key at the address. So nothing
-/// has to be copied that could sign for another server, and what a lost one signs counts no more.
+/// Each server signs with a key of its own, so nothing has to be copied that could sign for another server. The one in charge
+/// publishes the public keys of all that could take over, and not that of a lost one, so what that signs counts no more.
 namespace dc
 
 /// The address, or nothing when there is none that could be used here.

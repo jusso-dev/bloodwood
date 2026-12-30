@@ -152,7 +152,6 @@ fn Core.session_changes(mut c: Core, value: [u8]) -> (Vec<u8>, bool) needs { std
 fn Core.give_sessions(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs { Store, std.sys.Random } fails { dir.Fault } {
     if c.dsa_of(v.account) == 0 { fail dir.fault(dir.INSUFFICIENT_ACCESS, 0x5, "Only a domain controller may ask for this") }
     c.dit.check_acts(.Web)?
-    c.found_again(dir.fold(c.server_host(c.dsa_of(v.account))))
     let got = c.session_changes(value) catch { dir.Corrupt { .. } => fail dir.fault(dir.UNWILLING, 0x57, "The request is not valid") }
     c.keep_links()
     got.0
@@ -297,24 +296,6 @@ priv fn Core.keep_for_leader(mut c: Core, session: str, k: Kept, only_ends: bool
 /// Whether this server has something for the one in charge, so that it should ask again at once.
 pub fn Core.has_mine(c: Core) -> bool { !c.site.copies.mine.is_empty() }
 
-priv const LOST: str = "lost="
-
-/// The servers that somebody has taken the address from by force, and that have not been heard from since.
-fn Core.lost_servers(c: Core) -> Vec<str> {
-    let out: Vec<str> = []
-    if c.dit.role_object(.Web) is .Some(id) { if c.dit.get(id) is .Some(o) { for m in c.texts(o, "keywords") { if m.starts_with(LOST) { out.push(m[LOST.len()..].clone()) } } } }
-    out
-}
-
-/// A server that was lost asks for the sessions, so it knows by now who looks after the address.
-priv fn Core.found_again(mut c: Core, host: str) needs { Store, std.sys.Random } {
-    if !c.lost_servers().contains(host) { return }
-    let .Some(id) = c.dit.role_object(.Web) else { return }
-    c.dit.begin()
-    let ok = (try c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Delete, attr: "keywords", values: [dir.text_bytes("$LOST$host")] }], dir.How {})).is_ok()
-    let _ = try c.finish(ok)
-}
-
 /// Whether the last takeover that is written down is this server's own.
 fn Core.is_last_takeover(c: Core) -> bool {
     let list = c.takeovers()
@@ -346,16 +327,11 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     // The same one again after a start is no takeover.
     let before = c.takeovers()
     let last = before.len()
-    if c.is_last_takeover() {
-        c.site.handed_over = false
-        return true
-    }
+    if c.is_last_takeover() { return true }
     // When it could not be saved at first, it is still the time of the takeover that counts.
     let at = c.site.copies.cutoff ?? (if c.site.copies.whole_at > 0 { c.site.copies.whole_at } else { newest })
     c.site.copies.cutoff = .Some(at)
-    let next = marks.filter({ m => !m.starts_with("copied=") && m != "$LOST${dir.fold(me)}" }).map({ m => dir.text_bytes(m) })
-    // Taken by force, so the one before is lost until it asks for the sessions, like any other.
-    if last > 0 && !c.site.handed_over && !marks.contains("$LOST${dir.fold(before[last - 1].host)}") { next.push(dir.text_bytes("$LOST${dir.fold(before[last - 1].host)}")) }
+    let next = marks.filter({ m => !m.starts_with("copied=") }).map({ m => dir.text_bytes(m) })
     before.push(Takeover { number: if last > 0 { before[last - 1].number + 1 } else { 1 }, at, host: me.clone() })
     // A server that was lost looks for the one that took over from it: the one after its own last one. The rest is of no use.
     for i in 0u64..before.len() { if is_newest(before, i) || (i > 0 && is_newest(before, i - 1)) { next.push(before[i].mark()) } }
@@ -365,7 +341,6 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     if (try c.finish(done)).is_err() || !done { return false }
     c.site.copies.whole_at = 0
     c.site.copies.cutoff = .None
-    c.site.handed_over = false
     // Whoever was in charge all the time has said so already.
     if !c.site.led.is_empty() && c.site.led == c.shared_address() && c.site.led_unsaved == 0 { return true }
     if at > 0 { c.log("it goes on with $open sessions of web applications and ${waiting.len()} sign-outs that wait, as they were at ${dir.format_time(at)}. Whoever signed in after that is not known here") }

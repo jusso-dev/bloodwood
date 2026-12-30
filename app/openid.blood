@@ -193,7 +193,7 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
             say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: nobody can sign in. It needs a new secret: bloodwood app secret ${r.text("cn")})" }}${if marks.any({ m => m == "off" }) { "  SWITCHED OFF" } else { "" }}")
             if marks.any({ m => m.starts_with("old-secret=") }) {
                 let used = state.filter({ f => f[0] == "+" && f[1] == r.text("cn") })
-                say("    THE OLD SECRET STILL WORKS. ${if used.is_empty() { "Which one the application uses is not known here before somebody signs in there" } else if used[0][2] == "old" { "THE APPLICATION USED IT at ${secret_time(used[0][3])}, so it does not have the new one yet" } else { "The application used the new one at ${secret_time(used[0][3])}, so stop the old one: bloodwood app secret ${r.text("cn")} --stop-old" }}")
+                say("    THE OLD SECRET STILL WORKS. ${if used.is_empty() { "Which one the application uses is not known here before somebody signs in there" } else if used[0][2] == "old" { "THE APPLICATION USED IT at ${secret_time(used[0][3])}, so it does not have the new one yet" } else { "The application used the new one at ${secret_time(used[0][3])}, and no old one since it has that. If it has it everywhere, stop the old one: bloodwood app secret ${r.text("cn")} --stop-old" }}")
             }
             for f in state {
                 if f[0] == "~" && f[1] == r.text("cn") { say("    THE LAST SIGN-IN CAME BY THIS SERVER'S OWN ADDRESS. Set the application up with the shared one") }
@@ -271,6 +271,7 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
                 if !have.any({ m => m.starts_with("old-secret=") }) { fail failure("'$name' has no old secret") }
                 if a.option("anyway").is_none() {
                     let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
+                    if !lines.any({ f => f[0] == "+" && f[1] == name }) { fail failure("This server does not know which secret '$name' uses, because nobody has signed in to it here since the server started. Sign in there once, or run this at the server that looks after the shared address. To stop the old one all the same, add --anyway") }
                     for f in lines { if f[0] == "+" && f[1] == name && f[2] == "old" { fail failure("'$name' still used an old secret at ${secret_time(f[3])}, so nobody could sign in to it any more. Give it the new one, start it again if it needs that, and sign in there once. To stop the old one all the same, add --anyway") } }
                 }
                 c.modify(dn, new_marks(have, have.filter({ m => !m.starts_with("old-secret=") })))?

@@ -186,7 +186,7 @@ applications notice nothing. Run the same command on the first server to move it
 
 | You want to | Do this |
 |---|---|
-| Undo a takeover, because the first server was fine after all | Start the first server, wait until **Shared address…** or `bloodwood app address` there says that `dc2` looks after it, and [move it](#move-it-on-purpose) back. The console's page looks by itself for two minutes, and after that when you press ⌘R |
+| Undo a takeover, because the first server was fine after all | Start the first server, wait until **Shared address…** or `bloodwood app address` there says that `dc2` looks after it, and [move it](#move-it-on-purpose) back. If applications could have fetched the keys while the first server was lost, wait an hour before you move it, or start them again: that server's key was not among them. The console's page looks by itself for two minutes, and after that when you press ⌘R |
 | Another address | First have the certificates of **both** servers name the new address, as in [step 2](#prepare-it-on-a-quiet-day), and hand out what that changes. Then, at a time when few people work, `bloodwood app address https://sso.corp.example.test:10443 --anyway`, with your port, at the server in charge. Then give every application the new address, and start each one again, so that its old sessions end. Without `--anyway` it refuses while applications have sessions by the old one, because they would take no notice of what ends those. A session counts until it ends, or for seven days after its sign-in. In the console, **Change the address** in **Shared address…** does the same once there are none |
 | Take back that the address was given up too early | Set the same address again: `bloodwood app address https://id.corp.example.test:10443`, with the same port as before, or type it in **Shared address…**. The applications need no change. Whoever was signed in stays known |
 | No shared address any more | Set the applications up with a server's own address **first**, and start each one again, so that its old sessions end. Then `bloodwood app address none --anyway` at the server in charge. Without `--anyway` it refuses for as long as sessions count, as above. In the console it is **Give the address up…** |
@@ -199,8 +199,8 @@ applications notice nothing. Run the same command on the first server to move it
 - **Why no key is copied.** Each server signs with a key of its own, `openid.key`. The secret half never leaves it.
 - **Why the others' public keys are at the address before they are used.** Many applications keep the keys that they have seen for an hour or longer, and turn people away when they meet another one. Grafana and Nextcloud do. So the
   server in charge publishes the public keys of all servers that could take over beside its own. Each server writes its own into the directory, where only administrators and the servers can write.
-- **Why the key of a lost server is not among them.** Whoever takes the address by force says that nobody knows where the other server is. So its key is left out from then on, and what it signs counts for nothing once applications have
-  fetched the keys again. When it is started again and has given way, its key is back.
+- **Why the key of a lost server is not among them.** Whoever takes the address by force says that nobody knows where the other server is. So its key goes out of the directory in the same moment, and what it signs counts for nothing once
+  applications have fetched the keys again. When it is started again and has given way, it writes its key there again.
 - **Why the role waits after a start.** A server that was lost does not know what has happened since. It is the same rule as for the
   [other roles](servers.md#a-server-that-starts-alone).
 - **What travels between the servers:** who has a session in which application, which sign-outs wait, and hashes that tell a browser and a password
@@ -235,7 +235,7 @@ applications notice nothing. Run the same command on the first server to move it
 | `CANNOT LOOK AFTER IT: another server does not know this one` | Was this server removed from the domain? Then [switch it off](servers.md#one-of-the-old-servers-comes-back). If not, leave it on and look [here](servers.md#a-server-says-that-it-has-no-account-of-another) |
 | After a takeover one application says that the certificate or the authority is not trusted | It only has the first server's `ca.pem`. Give it the second one's too |
 | After a takeover one application says that a signature or a key is wrong or unknown | It has kept the keys from before the new server was there. Start the application again, or wait: most fetch them again after an hour. See the next row for how to avoid it |
-| You have added a server, or upgraded from a version before 31 December 2026 | Wait an hour, or start the applications again, before you move the address there. By then they have the new server's key |
+| You have added a server, a lost one has come back, or you have upgraded from a version before 31 December 2026 | Wait an hour, or start the applications again, before you move the address there. By then they have the new server's key |
 | `BUT NOT EVERYTHING WOULD WORK: tls/applications.pem is missing here` | [Step 4](#prepare-it-on-a-quiet-day). The server looks at the file once a minute |
 | The page of an application, or `app list`, says that the last sign-in came by the server's own address | [Step 6](#prepare-it-on-a-quiet-day) is still to be done there |
 | `did not take the news of a sign-out: … answers with 400`, at the server that was in charge before | A session from before the application had the shared address. End it in the application |

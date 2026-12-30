@@ -541,9 +541,7 @@ fn Core.app_status(c: Core) -> str {
     let used: Vec<str> = c.site.secrets_used.keys().clone()
     used.sort()
     for a in used {
-        let .Some(u) = c.site.secrets_used.get_cloned(a) else { continue }
-        // It counts by now: the new one from last week can be the old one today.
-        if c.app(a) is .Some(x) && !x.old_secrets.is_empty() && (u.1 == x.secret || x.old_secrets.contains(u.1)) { out.push("+\t$a\t${if u.1 == x.secret { "new" } else { "old" }}\t${u.0}\n") }
+        if c.secret_in_use(a) is .Some(u) { out.push("+\t$a\t${u.0}\t${u.1}\n") }
     }
     for a in names {
         let w = waiting.get_cloned(a) ?? 0

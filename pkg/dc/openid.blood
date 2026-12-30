@@ -400,6 +400,40 @@ priv fn Core.metadata(c: Core) -> str {
 
 priv fn refusal(code: str, text: str) -> openid.Refusal { openid.Refusal { code: code.clone(), text: text.clone() } }
 
+/// Somebody has signed in to an application with this secret of it. Only then does it count: whoever has an old one could send that
+/// with nothing.
+priv fn Core.note_secret(mut c: Core, a: App, sent: str) {
+    let list: Vec<(str, i64, i64)> = (c.site.secrets_used.get_cloned(a.name) ?? []).filter({ u => u.0 == a.secret || a.old_secrets.contains(u.0) })
+    let news = true
+    for i in 0u64..list.len() { if list[i].0 == sent {
+        list[i].2 = c.dit.now
+        news = false
+    } }
+    if news {
+        list.push((sent.clone(), c.dit.now, c.dit.now))
+        if !a.old_secrets.is_empty() { c.log("the application '${a.name}' uses ${if sent == a.secret { "its new secret" } else { "an OLD secret" }}") }
+    }
+    let _ = c.site.secrets_used.insert(a.name.clone(), list)
+}
+
+/// Which secret of an application is in use, `old` or `new`, and when it was used last. An old one is when it was the last. It is for
+/// a day also when it only came after the first time of the newest, because then the application has the newest in one place and not
+/// in another. Nothing when nobody has signed in.
+fn Core.secret_in_use(c: Core, app: str) -> Option<(str, i64)> {
+    let .Some(a) = c.app(app) else { return .None }
+    if a.old_secrets.is_empty() { return .None }
+    let first: i64 = std.i64.MAX
+    let last: i64 = 0
+    let old: i64 = 0
+    for u in c.site.secrets_used.get_cloned(app) ?? [] {
+        if u.0 == a.secret {
+            first = u.1
+            last = u.2
+        } else if a.old_secrets.contains(u.0) { old = std.num.max(old, u.2) }
+    }
+    if old > 0 && (old >= last || (old >= first && c.dit.now - old < 86400)) { .Some(("old", old)) } else if last > 0 { .Some(("new", last)) } else { .None }
+}
+
 /// Trade a code for tokens (RFC 6749 section 4.1.3).
 priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> needs { TokenKey, std.sys.Random } {
     let kind = std.text.lower((q.header("content-type") ?? "").split(";")[0].trim())
@@ -422,12 +456,6 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
     } else if !std.crypto.ct_eq(std.bytes.of_str(visit_key(secret)), std.bytes.of_str(a.secret)) && !a.old_secrets.any({ o => std.crypto.ct_eq(std.bytes.of_str(visit_key(secret)), std.bytes.of_str(o)) }) {
         c.log("the application '${a.name}' sent a wrong secret")
         return .Err(stranger)
-    }
-    if !a.secret.is_empty() {
-        let sent = visit_key(secret)
-        let news = if c.site.secrets_used.get_cloned(a.name) is .Some(b) { b.1 != sent } else { true }
-        if news && !a.old_secrets.is_empty() { c.log("the application '${a.name}' uses ${if sent == a.secret { "its new secret" } else { "an OLD secret" }}") }
-        let _ = c.site.secrets_used.insert(a.name.clone(), (c.dit.now, sent))
     }
     if a.off { return .Err(refusal("unauthorized_client", "This application is switched off")) }
     if openid.field(f, "grant_type") != "authorization_code" { return .Err(refusal("unsupported_grant_type", "Only authorization_code is offered")) }
@@ -452,6 +480,7 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
         return .Err(bad)
     }
     let .Some(found) = c.dit.get(x.grant.account) else { return .Err(bad) }
+    if !a.secret.is_empty() { c.note_secret(a, visit_key(secret)) }
     let o = found.clone()
     let sorry = refusal("server_error", "The server cannot do this now")
     let point = TokenKey.point()

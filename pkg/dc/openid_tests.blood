@@ -916,8 +916,15 @@ test "the old secret works until it is stopped" {
         // Whoever asks hears which one was used last, by what counts now.
         assert c.app_status().contains("\n+\twiki\told\t${c.dit.now}\n")
         for x in ["newest", "new", "s3cret%3A%25"] { assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:$x").0 == "200" }
-        assert c.app_status().contains("\n+\twiki\told\t") && c.logged("the application 'wiki' uses an OLD secret")
-        assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:newest").0 == "200" && c.app_status().contains("\n+\twiki\tnew\t") && c.logged("uses its new secret")
+        assert c.logged("the application 'wiki' uses an OLD secret") && c.logged("uses its new secret")
+        // It has the newest in one place and an old one in another. That counts for a day.
+        c.dit.now += 5
+        assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:newest").0 == "200" && c.app_status().contains("\n+\twiki\told\t")
+        c.dit.now += 86400
+        assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:newest").0 == "200" && c.app_status().contains("\n+\twiki\tnew\t${c.dit.now}\n")
+        // Whoever has an old one and no code changes nothing about that, and somebody who signs in with it does.
+        assert token_request(mut c, trade_form("nothing", ""), "wiki:new").0 == "400" && c.app_status().contains("\n+\twiki\tnew\t")
+        assert token_request(mut c, trade_form(code_for(mut c, "wiki"), ""), "wiki:new").0 == "200" && c.app_status().contains("\n+\twiki\told\t${c.dit.now}\n")
         // Without a present one the old one is nothing.
         change(mut c, "CN=wiki,$APPS", "keywords", [dir.text_bytes("old-secret=${visit_key("s3cret:%")}")])?
         assert go_on(mut Browser {}, mut c, query("wiki", "")).0 == "400"
@@ -1776,6 +1783,8 @@ test "applications know the key of whoever could take over before it signs, and 
         a.seize_role(dir.Viewer.system(), .Web)?
         a.tend_address()
         a.tend_signing_key(key(1))
+        a.site.at = SHARED
+        b.site.at = SHARED
         assert a.published_keys(key(1)) == [key(1)]
         passes_on(mut b, mut a)?
         b.tend_signing_key(key(2))
@@ -1785,10 +1794,13 @@ test "applications know the key of whoever could take over before it signs, and 
         passes_on(mut a, mut b)?
         // Ahead of time, and only at the server in charge.
         assert a.published_keys(key(1)) == [key(1), key(2)] && b.published_keys(key(2)) == [key(2)]
+        a.site.at = ""
+        assert a.published_keys(key(1)) == [key(1)]
+        a.site.at = SHARED
         // Handed over: the one before goes on as one that could take over.
         assert moves(mut b, mut a, machine)? > 0
         b.tend_address()
-        assert b.lost_servers().is_empty() && b.published_keys(key(2)) == [key(2), key(1)]
+        assert b.published_keys(key(2)) == [key(2), key(1)]
         passes_on(mut a, mut b)?
         assert moves(mut a, mut b, as_first(b))? > 0
         a.tend_address()
@@ -1797,12 +1809,20 @@ test "applications know the key of whoever could take over before it signs, and 
         // Taken by force: nobody knows who has the first one's key now.
         b.seize_role(dir.Viewer.system(), .Web)?
         b.tend_address()
-        assert b.lost_servers() == ["dc1.corp.example.test"] && b.published_keys(key(2)) == [key(2)]
+        assert b.published_keys(key(2)) == [key(2)]
+        // Not even when the address is given up and set again meanwhile.
+        b.transact(dir.Viewer.system(), "test", [.Delete { dn: SHARED_AT }], dir.How { anyway: true })?
+        b.transact(dir.Viewer.system(), "test", [.Add { dn: SHARED_AT, attrs: [dir.put("objectClass", "serviceConnectionPoint"), dir.put("serviceClassName", dir.WEB_KIND), dir.put("serviceBindingInformation", SHARED)] }], dir.How {})?
+        b.seize_role(dir.Viewer.system(), .Web)?
+        b.tend_address()
+        assert b.leads() && b.published_keys(key(2)) == [key(2)]
         // It comes back, gives way, and is one of those that could take over again.
         passes_on(mut a, mut b)?
         a.tend_address()
-        let _ = copies(mut a, mut b, as_first(b))?
-        assert b.lost_servers().is_empty() && b.published_keys(key(2)) == [key(2), key(1)]
+        assert !a.leads()
+        a.tend_signing_key(key(1))
+        passes_on(mut b, mut a)?
+        assert b.published_keys(key(2)) == [key(2), key(1)]
         // One that signs no tokens any more takes its key away.
         a.tend_signing_key([])
         passes_on(mut b, mut a)?

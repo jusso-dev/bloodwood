@@ -60,16 +60,15 @@ pub struct Site {
     priv aged_at: i64 = 0
     /// When a request that led nowhere was last written down, for each application, and for all that do not exist.
     priv strays: Map<str, i64> = Map.new()
-    /// When an application last sent a secret that counts, and the hash of that. Since this server's start.
-    priv secrets_used: Map<str, (i64, str)> = Map.new()
+    /// For each application the hashes of the secrets that people signed in with, and when that was first and last. Since this
+    /// server's start.
+    priv secrets_used: Map<str, Vec<(str, i64, i64)>> = Map.new()
     /// The shared address, while a request that came for it is being answered.
     priv at: str = ""
     /// The shared address while this server looks after it, and what was last said about its name in DNS.
     priv led: str = ""
     priv dns_said: str = ""
     priv led_unsaved: i64 = 0
-    /// The server that looked after the address before has given it to this one itself.
-    priv handed_over: bool = false
     /// Why an application could not be told, by its name.
     priv troubles: Map<str, str> = Map.new()
 }

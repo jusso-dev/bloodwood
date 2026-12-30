@@ -343,7 +343,10 @@ pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, ho
                     match (try c.dit.resolve(dn)) {
                         .Ok(id) => {
                             let doubt = if c.names_address(mods) { c.address_doubt(id, how) } else { "" }
-                            unless(doubt, try c.dit.modify(v, id, mods, how))
+                            let before: Option<u64> = if c.dit.role_object(.Web) == .Some(id) { c.dit.role_owner(.Web) } else { .None }
+                            let done = unless(doubt, try c.dit.modify(v, id, mods, how))
+                            // Taken by force from another server.
+                            if before is .Some(dsa) && done.is_ok() && dsa != c.dit.heads.dsa && c.dit.has_role(.Web) { try c.forget_key(dsa) } else { done }
                         }
                         .Err(f) => .Err(f.clone())
                     }

@@ -124,11 +124,17 @@ step 4, which stops all of them but the newest.
 
 ```sh
 bloodwood app secret wiki --keep-old
+```
+
+```sh skip
+# After somebody has signed in there with the new one:
+bloodwood app list
 bloodwood app secret wiki --stop-old
 ```
 
-`--stop-old` refuses while the application still used an old one at its last sign-in, and `--anyway` stops it all the same. Each server only knows of the sign-ins that it has seen since its
-start, so ask the one that looks after the [shared address](sign-in-address.md).
+`--stop-old` refuses while an old secret is in use, or when this server does not know, because nobody has signed in there since it started. An old one counts as in use when it was the last that somebody signed in with, and for a day when the
+application used it after the newest: then it runs in several places, and one of them does not have the newest yet. `--anyway` stops the old one all the same. Do that if somebody misuses it. Each server only knows of the sign-ins that it has seen
+itself, so ask the one that looks after the [shared address](sign-in-address.md).
 
 Without `--keep-old`, or without the tick, the old secret stops at once, and nobody can sign in until the application has the new
 one. Whoever is signed in there stays signed in. A secret alone opens nothing: somebody would also need a code
@@ -361,7 +367,7 @@ such a link:
 - A browser is only ever sent back to an address that you registered. Any other request ends at the account site
   with a message.
 - A code is only good for the application and the address that asked for it, and only with the secret half of
-  its PKCE challenge. When one comes twice, the server takes back the access token that it gave for it and logs `CAME TWICE`.
+  its PKCE challenge. (An application that may do [without PKCE](#an-application-that-does-not-know-pkce) needs its secret alone.) When one comes twice, the server takes back the access token that it gave for it and logs `CAME TWICE`.
 - Tokens are signed with a key made for this alone, `openid.key` in the server's home. Whoever has it can
   pretend to be anybody to every application, so guard it like the rest of that folder. To replace it, stop the
   server, delete the file and start again. An application that remembers keys for a while refuses sign-ins until it asks
@@ -408,7 +414,7 @@ the server itself.
 | `The request cannot be read` | The link is damaged, or has a field twice |
 | The application says `PKCE is needed` or `invalid_request`. The server's output says `it sends no PKCE` | Switch PKCE on in the application, with `S256`. If it does not know it, see [above](#an-application-that-does-not-know-pkce) |
 | The application cannot read `ca.pem`, or says that the certificate cannot be parsed | A copy of the file keeps its rights, and on servers from before 31 December 2026 only the owner could read it. `chmod 644` on the copy. It holds no secret |
-| `'wiki' still used an old secret at …` | The application does not have the new one yet, or has to be started again. See [Replace a secret](#replace-a-secret-while-people-work) |
+| `'wiki' still used an old secret at …`, or `does not know which secret 'wiki' uses` | The application does not have the new one yet, or has to be started again, or nobody has signed in there since. See [Replace a secret](#replace-a-secret-while-people-work) |
 | After a takeover, or after a new server signs people in for the first time, an application says that a key is unknown | It keeps keys for a while. See [here](sign-in-address.md#when-it-goes-wrong) |
 | The application says `invalid_client`, or only that something went wrong after the sign-in, such as `Error in handling response type`. The server's output says `the application 'wiki' sent a wrong secret` | The secret or the client ID is wrong, or an application that was added as one without a secret sends one. **New secret…** on its page, or `bloodwood app secret`, makes a new one |
 | `Sign in again` | The application wants a new sign-in, or the ten minutes are over |
