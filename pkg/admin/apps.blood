@@ -38,6 +38,8 @@ pub struct Provider {
     /// What would not work if it did, and applications that people last came from by this server's own address.
     pub warnings: Vec<str> = []
     pub by_own: Vec<str> = []
+    /// The server in charge does not answer the one that this console is signed in to.
+    pub away: bool = false
     /// Sessions and waiting sign-outs that belong to the address, the domain of the passkeys, and how old this server's copy is.
     pub open: str = "0"
     pub waiting: str = "0"
@@ -217,6 +219,7 @@ pub fn Console.provider_came(mut c: Console, d: Done) {
         } else if f[0] == "!" { next.problems.push(f[1].clone()) }
         else if f[0] == "?" { next.warnings.push(f[1].clone()) }
         else if f[0] == "~" { next.by_own.push(f[1].clone()) }
+        else if f[0] == "-" { next.away = true }
         else if f[0] == "%" { next.copied_at = std.num.parse_i64(f[1]) catch { _ => 0 } }
         else if f[0] == "#" {
             next.can_share = true

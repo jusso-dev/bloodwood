@@ -2929,7 +2929,7 @@ test "the shared address is set, watched and taken over, and never without askin
         does(mut d, mut core, .Submit)
         expect_quiet(d)
         assert core.leads() && core.shared_address() == "https://id.corp.example.test:10443"
-        assert d.console.address_words() == "Signed in through dc1" && d.console.provider.issuer == "https://id.corp.example.test:10443"
+        assert d.console.address_words() == "dc1 signs people in" && d.console.provider.issuer == "https://id.corp.example.test:10443"
 
         // Another address, unless somebody has been quicker.
         does(mut d, mut core, .ShowAddress)
@@ -2951,7 +2951,12 @@ test "the shared address is set, watched and taken over, and never without askin
         assert d.console.confirm.title == "Have dc1.corp.example.test look after the address?" && d.console.confirm.lines[0].contains("passes on everything first")
         // What it says about a file that is missing is no reason to refuse, but it is on the page.
         d.console.provider_came(Done { purpose: .Provider { gen: 0 }, token: dir.text_bytes("=\thttps://sso.corp.example.test:10443\ton\tdc1.corp.example.test\n#\t0\t0\tcorp.example.test\n@\thttps://sso.corp.example.test:10443\tdc2.corp.example.test\tthere\n?\ta file is missing\t\t\n~\twiki\t\t\n") })
-        assert d.console.provider.warnings == ["a file is missing"] && d.console.provider.by_own == ["wiki"] && d.console.provider.problems.is_empty()
+        assert d.console.provider.warnings == ["a file is missing"] && d.console.provider.by_own == ["wiki"] && d.console.provider.problems.is_empty() && !d.console.provider.away
+        d.console.provider_came(Done { purpose: .Provider { gen: 0 }, token: dir.text_bytes("=\thttps://sso.corp.example.test:10443\ton\tdc1.corp.example.test\n#\t0\t0\tcorp.example.test\n@\thttps://sso.corp.example.test:10443\tdc2.corp.example.test\tthere\n-\tdc2.corp.example.test\t\t\n") })
+        assert d.console.address_words() == "dc2 DOES NOT ANSWER"
+        d.console.ask_take_address()
+        assert d.console.confirm.lines[0].contains("does not answer dc1.corp.example.test")
+        does(mut d, mut core, .No)
         does(mut d, mut core, .TakeAddress)
         // It is there and refuses. Then there is nothing to take by force.
         d.fault = .Some(dc.role_kept("dc2.corp.example.test refused: busy"))

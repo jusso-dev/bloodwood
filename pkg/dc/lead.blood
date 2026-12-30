@@ -58,10 +58,14 @@ fn Core.not_here(c: Core) -> str {
 /// `here`, `unsure`, `there` or `nobody`.
 priv fn Core.lead_state(c: Core) -> str { if c.leads() { "here" } else if c.dit.has_role(.Web) { "unsure" } else if c.leader().is_empty() { "nobody" } else { "there" } }
 
+/// Whether the last try to hear from another server that looks after the address ended with these words.
+priv fn Core.leader_says(c: Core, words: str) -> bool { c.lead_state() == "there" && c.pulls.any({ p => p.contains("  ${c.leader()}  ") && p.contains(words) }) }
+
 /// What keeps this server from looking after the address, or would.
 pub fn Core.lead_problems(c: Core) -> Vec<str> {
     let out: Vec<str> = []
     if !c.config.openid || !c.config.passkeys { out.push("passkeys and openid are not both true in its bloodwood.conf") }
+    if c.leader_says(NO_ACCOUNT) { out.push("${c.leader()} $NO_ACCOUNT. If this server has been removed from the domain, it must be switched off, and stay off") }
     if openid.site_place(c.shared_address()) is .Some(at) {
         let dot = at.0.find(".") ?? 0
         if !c.config.tls_names.any({ n => n == at.0 || (dot > 0 && n.starts_with("*.") && n[1..] == at.0[dot..]) }) { out.push("its certificate does not name ${at.0}") }
@@ -75,7 +79,6 @@ priv const NO_TRUST: str = "none"
 /// What would not work if this server looked after the address, although people could sign in.
 fn Core.lead_warnings(c: Core) -> Vec<str> {
     let theirs = c.site.copies.their_trust.clone()
-    if c.lead_state() == "there" && c.pulls.any({ p => p.contains(" ${c.leader()} ") && p.contains(NO_ACCOUNT) }) { return ["${c.leader()} $NO_ACCOUNT. If this server has been removed from the domain, it must be switched off, and stay off"] }
     if c.lead_state() != "there" || theirs.is_empty() || theirs == c.config.apps_trust { return [] }
     if theirs == NO_TRUST && c.config.apps_trust.is_empty() { return [] }
     let what: str = if theirs == NO_TRUST { "is here, and not at ${c.leader()}" } else if c.config.apps_trust.is_empty() { "is missing here" } else { "is another one than at ${c.leader()}" }
@@ -95,6 +98,7 @@ fn Core.lead_status(c: Core) -> str {
     if !trouble.is_empty() { out.push("!\tthe address cannot be used, because ${one_field(trouble)}\t\t\n") }
     for p in c.lead_problems() { out.push("!\t$p\t\t\n") }
     for p in c.lead_warnings() { out.push("?\t$p\t\t\n") }
+    if c.leader_says("cannot connect") { out.push("-\t${c.leader()}\t\t\n") }
     for a in c.by_own_address() { out.push("~\t$a\t\t\n") }
     if c.lead_state() == "there" && c.config.openid { out.push("%\t${c.site.copies.whole_at}\t\t\n") }
     out

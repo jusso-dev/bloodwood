@@ -466,6 +466,8 @@ def lost(lab):
     lab.must("the backup starts alone", b.start(), b.said())
     lab.check("people can sign in at once", b.kinit("ann", ANN))
     lab.check("it does not act in roles that it does not have", not b.run("user", "add", "nobody0", given="Tall-Fern-Bark-31")[0])
+    lab.check("whoever left since the backup is disabled before anything else", b.run("user", "disable", "zoe")[0] and re.search(r"enabled +no", b.do("user", "show", "zoe")), b.said())
+    b.do("user", "enable", "zoe")
     good, said = b.run("roles", "take", "all", "--seize")
     lab.must("it takes the roles by force", good, said)
     removed(lab, b, "dc1")

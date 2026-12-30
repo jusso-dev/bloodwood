@@ -19,6 +19,8 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - The address is not changed or given up while applications have sessions by it, unless you add `--anyway`. Nobody could end those afterwards.
 - In the console, **Web applications** says who looks after the address. **Shared address…** sets it, moves it to the server that you are signed in to, and takes it over from a lost one after asking whether that is really off.
 - After a restore, the guide lists [what the backup does not know](docs/guide/setup.md#what-changed-after-the-backup), beginning with whoever left since then, because they are enabled again.
+- `bloodwood user show` has the identifier by which web applications know somebody. `bloodwood join` says when the new server has to be prepared for web applications.
+- The console and `bloodwood app address` say when the server in charge does not answer.
 - A server that was removed and is started again says that it was removed, and to switch it off. Before, `repl` and the log only had `data 525`.
 - A server that has not heard from another one since its start refuses to change or give up the shared address, because another may look after it by now.
 - `bloodwood new-certificate NAME` replaces a server's own certificate, for example to add the name of the address. New servers name `id` in their domain by themselves.

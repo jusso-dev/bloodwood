@@ -103,7 +103,7 @@ pub fn Console.ask_take_address(mut c: Console) {
     let p = c.provider.clone()
     if p.shared.is_empty() || p.state == "here" { return }
     if !p.problems.is_empty() { return c.complain("${shown(p.host)} cannot look after it: ${shown(p.problems[0])}.") }
-    let lines: Vec<str> = if p.leader.is_empty() || p.state == "unsure" { ["Then people can sign in to web applications at ${shown(p.shared)} again."] } else { ["${shown(p.leader)} passes on everything first, and then stops. Whoever is signed in to an application notices nothing.", "If it does not answer, nothing happens yet, and you are asked whether it is lost."] }
+    let lines: Vec<str> = if p.leader.is_empty() || p.state == "unsure" { ["Then people can sign in to web applications at ${shown(p.shared)} again."] } else if p.away { ["${shown(p.leader)} does not answer ${shown(p.host)}. It is tried once more, and then you are asked whether it is lost."] } else { ["${shown(p.leader)} passes on everything first, and then stops. Whoever is signed in to an application notices nothing.", "If it does not answer, nothing happens yet, and you are asked whether it is lost."] }
     c.question(Confirm {
         title: "Have ${shown(p.host)} look after the address?", lines, verb: "Move it here",
         steps: [Step { what: TAKE_ADDRESS.clone(), op: .Modify { dn: "", mods: [dir.Mod { kind: .Add, attr: "becomeWebSignIn", values: [b"1"] }] } }],
@@ -172,7 +172,7 @@ pub fn Console.address_words(c: Console) -> str {
     if !p.can_share { return "People sign in with their account here." }
     if p.shared.is_empty() { return "Each depends on one server" }
     match p.state {
-        "here" | "there" => "Signed in through ${shown(p.leader.split(".")[0])}"
+        "here" | "there" => "${shown(p.leader.split(".")[0])} ${if p.away { "DOES NOT ANSWER" } else { "signs people in" }}"
         "unsure" => "${shown(p.host.split(".")[0])} IS NOT SURE YET"
         _ => "NO SERVER SIGNS PEOPLE IN"
     }

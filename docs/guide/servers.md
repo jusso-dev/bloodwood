@@ -41,6 +41,9 @@ bloodwood repl --home second
 echo 'New-Gum-Leaf-99' | bloodwood user add ann --name 'Ann Lee' --home second
 ```
 
+**Do web applications sign people in here?** Then the new server cannot take that over yet. [Prepare it](sign-in-address.md#prepare-it-on-a-quiet-day): it needs
+two settings, perhaps a file, and people's browsers and the applications have to trust it. `join` reminds you.
+
 `repl` lists each server it pulls from, and says `in step` when nothing is missing. Ann appears on the
 first server within `replicate_seconds` (15).
 
@@ -199,22 +202,25 @@ here, because nobody is left who knows better. If the machine has another addres
 mv lab broken
 cp -Rp backup-of-dc2 lab
 bloodwood serve --home lab
-# In another window: take every role. Do this first. Until then the server holds back, and web applications cannot sign anybody in.
+# In another window, FIRST: whoever left since the backup is enabled again. Disable each of them now.
+bloodwood user disable zoe --home lab
+# Then take every role. Until then web applications cannot sign anybody in, and with this they can.
 bloodwood roles take all --seize --home lab
 # Then remove each of the others.
 bloodwood server list --home lab
 bloodwood server remove dc1 --home lab
 ```
 
-People can sign in as soon as it runs. Accounts can be made, and web applications with a [shared address](sign-in-address.md) sign people in, once it has the
+**The server lets people in as soon as it runs, with the accounts and passwords of the backup.** If you know that somebody left on bad terms, start it where nobody can reach it, for example
+with the network cable out, and disable them before you connect it. Accounts can be made, and web applications with a [shared address](sign-in-address.md) sign people in, once it has the
 roles. DNS has a new address of this server once the others are removed.
 
 Then:
 
-1. **Go through [what changed after the backup](setup.md#what-changed-after-the-backup).** Whoever left since then is enabled again.
+1. **Go through the rest of [what changed after the backup](setup.md#what-changed-after-the-backup).**
 2. [Join new servers](#add-a-server) with empty folders. **Do not put back the backup of a second server.** The new ones get everything from the first.
-3. With web applications, [prepare the new server](sign-in-address.md#prepare-it-on-a-quiet-day) to take over. The applications have to trust its `ca.pem` too.
-4. Make a new backup.
+3. With web applications, [prepare the new server](sign-in-address.md#prepare-it-on-a-quiet-day) to take over. The applications and people's browsers have to trust its `ca.pem` too.
+4. Make a new backup, and destroy the old one when you no longer need it. In the old one whoever left is still enabled, and secrets that have leaked still count.
 
 If somebody has already tried something, look at where you are: `bloodwood roles` and `bloodwood server list` say who has which role, `bloodwood app address` says what
 web applications use, and the server's log has every change since its start. The steps above can be done again, also when some of them are done. If in doubt, start over
@@ -232,6 +238,8 @@ refused: it has no account of this server. Either this server has been removed f
 
 It cannot be taken back into the domain, even if it knows more than the backup did. **To look something up** that was lost, start a copy of its folder on a machine that has no network, and
 read there what you need, for example `bloodwood user list` or `bloodwood group show Operations`. Type that into the running domain. Do not carry over whole files.
+There is no command that compares two servers. `bloodwood search '(objectClass=user)' whenChanged` on the copy lists every account with the time of its last change. Those after the backup are
+the ones to look at. The same with `group` instead of `user` does it for groups.
 
 ## A server that starts alone
 

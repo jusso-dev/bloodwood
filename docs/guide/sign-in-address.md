@@ -20,7 +20,7 @@ the foot of the tree, then **Shared address…**. The commands run on that serve
 
 ## Prepare it on a quiet day
 
-You need two servers of [one domain](servers.md#add-a-server). Do all of this **before** you lose one. After that it is too late for steps 2, 4 and 6.
+You need two servers of [one domain](servers.md#add-a-server). Do all of this **before** you lose one. After that it is too late for steps 2, 4, 6 and 7.
 
 1. **Turn it on at both servers**, in each `bloodwood.conf`, and start them again. See [Turn it on](web-applications.md#turn-it-on).
 
@@ -82,7 +82,12 @@ You need two servers of [one domain](servers.md#add-a-server). Do all of this **
    **Then end the old sessions in the application**, for example by starting it again. Sessions from before the change belong to the old address: only the first
    server knows them, and the application may not take its word for them any more.
 
-7. **Try it.** [Move the address](#move-it-on-purpose) to the other server, sign in to each application, and move it back. An application that
+7. **Have people's browsers trust both servers.** They open the sign-in page at the address, and the other server shows a certificate from its own `tls/ca.pem`. A browser that does not know that
+   file shows a warning instead of the page, such as `NET::ERR_CERT_AUTHORITY_INVALID`. So hand out the `ca.pem` of **both** servers to every computer and telephone, the way you hand out other
+   certificates, as a trusted authority. With an [authority of your own](../certificates.md#the-servers-own-certificate) that everybody trusts already, there is nothing to do.
+   Do this before step 8. A browser that has shown the warning once may go on refusing until it is started again.
+
+8. **Try it.** [Move the address](#move-it-on-purpose) to the other server, sign in to each application **from an ordinary person's computer**, and move it back. Whatever
    fails here would have failed on the bad day.
 
 **The name in DNS:** if `id.corp.example.test` is in a zone of this domain, the server in charge leads it to itself, within seconds after a move.
@@ -220,6 +225,9 @@ applications notice nothing. Run the same command on the first server to move it
 | `roles take web --seize` is refused, although the other one is lost | Something still answers at its address. Switch that off first |
 | `CANNOT LOOK AFTER IT: its certificate does not name …`, or **cannot take over: its certificate …** | [Step 2](#prepare-it-on-a-quiet-day). Start the server again afterwards |
 | `CANNOT LOOK AFTER IT: passkeys and openid are not both true` | [Step 1](#prepare-it-on-a-quiet-day), and start it again |
+| After a takeover people see a warning about the certificate, such as `NET::ERR_CERT_AUTHORITY_INVALID` | Their browsers only trust the first server. [Step 7](#prepare-it-on-a-quiet-day), and then start the browser again. Do not have people click past it |
+| `WHICH DOES NOT ANSWER`, or **DOES NOT ANSWER** in the console | The server that you are signed in to cannot reach the one in charge. [Is it lost?](#the-server-is-lost) |
+| `CANNOT LOOK AFTER IT: … has no account of this server` | This server has been [removed from the domain](servers.md#one-of-the-old-servers-comes-back). Switch it off |
 | After a takeover one application says that the certificate or the authority is not trusted | It only has the first server's `ca.pem`. Give it the second one's too |
 | After a takeover one application says that a signature or a key is wrong | It has kept the first server's key. Most fetch the new one by themselves. Otherwise start the application again |
 | `BUT NOT EVERYTHING WOULD WORK: tls/applications.pem is missing here` | [Step 4](#prepare-it-on-a-quiet-day). The server looks at the file once a minute |

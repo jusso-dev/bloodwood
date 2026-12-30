@@ -197,6 +197,7 @@ priv fn join(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs,
     keep_place(home, place_of_home(home))
     say("Joined $domain as ${dir.fold(host)} with ${core.dit.count()} objects in $home")
     say("Start it with: bloodwood serve --home $home")
+    if core.dit.role_object(.Web).is_some() { say("Web applications share an address in this domain. This server cannot take it over before you have prepared it. See the guide, under 'Prepare it on a quiet day'") }
 }
 
 priv fn init(a: Args, home: str, mut before: Option<Before>) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failure } {

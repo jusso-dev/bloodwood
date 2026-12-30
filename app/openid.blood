@@ -141,7 +141,8 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
     let mine = ""
     let trouble: Vec<str> = []
     let lacks: Vec<str> = []
-    for l in dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines() {
+    let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.clone() })
+    for l in lines {
         let f = l.split("\t")
         if f.len() != 4 { continue }
         if f[0] == "=" { mine = f[3].clone() }
@@ -150,7 +151,7 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
         if f[0] == "@" { say(match f[3] {
             "here" => "${safe(f[1])} is looked after by this server"
             "unsure" => "${safe(f[1])} was looked after by this server. It has just started, and waits until it has heard from another one"
-            "there" => "${safe(f[1])} is looked after by ${safe(f[2])}"
+            "there" => "${safe(f[1])} is looked after by ${safe(f[2])}${if lines.any({ l => l.starts_with("-\t") }) { ", WHICH DOES NOT ANSWER. If it is lost, this server takes over with: bloodwood roles take web --seize" } else { "" }}"
             _ => "${safe(f[1])} is looked after by NOBODY. To have this server do it: bloodwood roles take web --seize"
         }) }
     }

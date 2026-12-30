@@ -1484,6 +1484,12 @@ test "a server says before a takeover what would not work, and which application
         assert b.lead_status().contains("\n?\ttls/applications.pem is missing here.") && b.lead_problems().is_empty() && !a.lead_status().contains("\n?\t")
         b.config.apps_trust = "bb"
         assert b.lead_status().contains("is another one than at dc1.corp.example.test")
+        // Whether the first server answers, and whether it still knows this one.
+        b.pulls = ["pulls from  dc1.corp.example.test  192.0.2.1:636  cannot connect"]
+        assert b.lead_status().contains("\n-\tdc1.corp.example.test\t") && b.lead_problems().is_empty()
+        b.pulls = ["pulls from  dc1.corp.example.test  192.0.2.1:636  refused: ${why_refused("data 525, v4f7c")}"]
+        assert !b.lead_status().contains("\n-\t") && b.lead_problems().len() == 1 && b.lead_problems()[0].contains("must be switched off")
+        b.pulls = []
         a.config.apps_trust = ""
         let _ = copies(mut b, mut a, machine)?
         assert b.lead_status().contains("is here, and not at dc1.corp.example.test")

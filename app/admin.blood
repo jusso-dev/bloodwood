@@ -198,8 +198,8 @@ priv fn when(ft: i64) -> str {
     std.time.format_rfc3339(std.time.Timestamp { ns: s * 1_000_000_000 })
 }
 
-priv const USER_ATTRS: [str; 14] = ["sAMAccountName", "displayName", "userPrincipalName", "description", "userAccountControl", "msDS-User-Account-Control-Computed",
-    "pwdLastSet", "msDS-UserPasswordExpiryTimeComputed", "lastLogon", "badPwdCount", "accountExpires", "memberOf", "msDS-ResultantPSO", "objectSid"]
+priv const USER_ATTRS: [str; 15] = ["sAMAccountName", "displayName", "userPrincipalName", "description", "userAccountControl", "msDS-User-Account-Control-Computed",
+    "pwdLastSet", "msDS-UserPasswordExpiryTimeComputed", "lastLogon", "badPwdCount", "accountExpires", "memberOf", "msDS-ResultantPSO", "objectSid", "objectGUID"]
 
 priv fn Client.users(mut c: Client, p: Place, verb: str, a: Args) needs { std.sys.Net, std.sys.Stdio } fails { Failure } {
     match verb {
@@ -216,6 +216,7 @@ priv fn Client.users(mut c: Client, p: Place, verb: str, a: Args) needs { std.sy
             say("  account          ${r.text("sAMAccountName")}")
             say("  display name     ${r.text("displayName")}")
             say("  principal name   ${r.text("userPrincipalName")}")
+            if r.values("objectGUID").len() == 1 { if (try sec.Guid.from_bytes(r.values("objectGUID")[0])).ok() is .Some(g) { say("  identifier       ${g.text()}") } }
             let uac = r.int("userAccountControl")
             let now = r.int("msDS-User-Account-Control-Computed")
             say("  enabled          ${if uac & dir.UAC_DISABLED == 0 { "yes" } else { "no" }}")
