@@ -537,6 +537,14 @@ fn Core.app_status(c: Core) -> str {
     let shared = c.shared_address()
     let out: str = "=\t${if shared.is_empty() { c.own_address() } else { shared }}\t${if c.config.openid && c.config.passkeys { "on" } else { "off" }}\t${c.host_name()}\n"
     out.push(c.lead_status())
+    // One that nobody has signed in to since the start has no line, because nothing is known.
+    let used: Vec<str> = c.site.secrets_used.keys().clone()
+    used.sort()
+    for a in used {
+        let .Some(u) = c.site.secrets_used.get_cloned(a) else { continue }
+        // It counts by now: the new one from last week can be the old one today.
+        if c.app(a) is .Some(x) && !x.old_secrets.is_empty() && (u.1 == x.secret || x.old_secrets.contains(u.1)) { out.push("+\t$a\t${if u.1 == x.secret { "new" } else { "old" }}\t${u.0}\n") }
+    }
     for a in names {
         let w = waiting.get_cloned(a) ?? 0
         out.push("$a\t${open.get_cloned(a) ?? 0}\t$w\t${if w == 0 { "" } else { c.why_unheard(a) }}\n")

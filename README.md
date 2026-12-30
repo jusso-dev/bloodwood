@@ -62,7 +62,7 @@ Everything here has been used by software that Bloodwood did not write.
 | Password sign-in with SPAKE, which gives a listener nothing to try passwords against | MIT Kerberos |
 | Kerberos over HTTPS, for people outside the network (off by default) | MIT Kerberos |
 | Passkeys: a small site where people add them, sign in and remove them (off by default) | Chromium and Firefox, with simulated authenticators |
-| OpenID Connect, so that web applications sign people in with their account, and hear when they sign out or leave (off by default) | Apache `mod_auth_openidc`, Chromium and Firefox |
+| OpenID Connect, so that web applications sign people in with their account, and hear when they sign out or leave (off by default) | Apache `mod_auth_openidc`, Chromium and Firefox. By hand: [Grafana](docs/guide/app-grafana.md), [Gitea](docs/guide/app-gitea.md) and [Nextcloud](docs/guide/app-nextcloud.md) |
 | One address for all web applications, which another server takes over when the first is lost (off by default) | The same, in Chromium |
 | Kerberos armoring (FAST), which hides sign-ins and can be required | MIT Kerberos |
 | Sign-in with certificates, such as those on smart cards (PKINIT), over P-256 or the 2048-bit group | MIT Kerberos, with OpenSSL as the authority |

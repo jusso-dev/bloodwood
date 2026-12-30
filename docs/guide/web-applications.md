@@ -13,6 +13,9 @@ cannot.
 
 Has somebody left? See [Somebody leaves](accounts.md#somebody-leaves).
 
+**Pages for single applications**, with every step and value, what works, and what you have to do by hand when somebody leaves: [Grafana](app-grafana.md),
+[Gitea](app-gitea.md), [Nextcloud](app-nextcloud.md). Others work the same way when they know OpenID Connect. Before you rely on one, try the [list below](#try-an-application).
+
 ![The page that somebody sees who comes from an application: Sign in to Team Wiki](../assets/site/application.png)
 
 ## Turn it on
@@ -76,6 +79,7 @@ The first command prints the secret, once.
 | Hears of sign-outs at | `--sign-out` | Where the application wants to hear that a session is over. See [Signing out](#signing-out) |
 | After signing out people may go to | `--after-sign-out` | One address, letter for letter |
 | It runs on a server and can keep a secret, not ticked | `--public` | For a program on a person's computer. It gets no secret |
+| **PKCE** on the application's page, after it was added | `--pkce optional`. `--pkce needed` is the default | Lets an application with a secret sign people in although it does not know PKCE. See [below](#an-application-that-does-not-know-pkce) |
 
 ## Look after an application
 
@@ -93,6 +97,7 @@ The first command prints the secret, once.
 | Write down who looks after it, and what it is for. Everybody with an account can read that | **Notes**, then **Save** | `bloodwood set "CN=wiki,CN=OpenID Connect,CN=Services,CN=Configuration,DC=corp,DC=example,DC=test" "description=Asha looks after it"` |
 | Switch it off for a while | **Switch off…**, beside **Delete** | `bloodwood app disable wiki`, and `enable` |
 | A new secret | **New secret…** | `bloodwood app secret wiki`, see below |
+| Let it do without PKCE | **Let it do without…**, and **Have it use PKCE** to go back | `bloodwood app set wiki --pkce optional`, and `needed` to go back |
 | Remove it | **Delete** | `bloodwood app delete wiki` |
 
 Changes count at once at this server, and at others when they have been replicated. Somebody who is signed in to the application
@@ -105,13 +110,15 @@ The client ID cannot be changed. If it has to be another one, add the applicatio
 Do this when somebody has seen the secret, when it was sent by e-mail, or when an administrator who knew it leaves.
 
 1. Press **New secret…** and leave **The old one goes on working until I stop it** ticked. Copy the new one.
-2. Put it into the application. Sign in there to see that it works. People can sign in all the time, with the old secret or
+2. Put it into the application, and start that again if its documentation says so. People can sign in all the time, with the old secret or
    the new one.
-3. Press **Stop the old secret…** on the application's page. Do not forget this: until then whoever has the old one can use
+3. **Sign in to the application once, and look at its page in the console** (or `bloodwood app list`). It says which secret the application used, and when. That a sign-in works
+   is no proof, because it works with the old secret too. Many applications go on with the old one until they are started again.
+4. When it used the newest one, press **Stop the old secret…**. Do not forget this: until then whoever has the old one can use
    it. The list shows **Old secret works** as a reminder.
 
 You lost the new one before the application had it? Do step 1 again. Every secret from before goes on working until
-step 3, which stops all of them but the newest.
+step 4, which stops all of them but the newest.
 
 ![The page of an application whose old secret still works, with the button that stops it](../assets/console/old-secret.png)
 
@@ -119,6 +126,9 @@ step 3, which stops all of them but the newest.
 bloodwood app secret wiki --keep-old
 bloodwood app secret wiki --stop-old
 ```
+
+`--stop-old` refuses while the application still used an old one at its last sign-in, and `--anyway` stops it all the same. Each server only knows of the sign-ins that it has seen since its
+start, so ask the one that looks after the [shared address](sign-in-address.md).
 
 Without `--keep-old`, or without the tick, the old secret stops at once, and nobody can sign in until the application has the new
 one. Whoever is signed in there stays signed in. A secret alone opens nothing: somebody would also need a code
@@ -161,7 +171,7 @@ Most applications need three things and find out the rest by themselves:
 
 The console shows the first two on the application's page, with a button to copy each. They also have to:
 
-- use the **authorization code flow with PKCE** (method `S256`). Some have a switch for it.
+- use the **authorization code flow with PKCE** (method `S256`). Some have a switch for it. For one that does not know it, see [below](#an-application-that-does-not-know-pkce).
 - accept **ES256** as the signature of ID tokens.
 - trust the authority that issued the account site's certificate. In a lab that is `tls/ca.pem` in the server's home.
 
@@ -185,6 +195,38 @@ OIDCRemoteUserClaim sub
 
 With `OIDCRemoteUserClaim preferred_username` the application sees names instead of long identifiers. Then
 somebody who later gets the user name of a person who left also gets what that person had in the application.
+
+### Let it remember people by `sub`
+
+Many applications can be told which claim says who somebody is. Take `sub`. It never changes and is never given to anybody else. With `preferred_username` or `email`, somebody who gets a new name is a
+stranger to the application, and **somebody new who gets an old name gets what the person before had there**. An application that shows `sub` where you expect a name usually has another setting for the name.
+
+### An application that does not know PKCE
+
+PKCE ties a sign-in to the browser that began it. Look for it in the application's settings first, because many have it switched off. If it is not there, and the application has a secret, press
+**Let it do without…** on its page in the console, or:
+
+```sh
+bloodwood app set wiki --pkce optional
+bloodwood app list
+bloodwood app set wiki --pkce needed
+```
+
+The standards recommend PKCE for such an application and do not require it ([RFC 9700, section 2.1.1](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1)). What you lose: somebody who gets hold of the address that a person is sent back to could use that one
+sign-in, within a minute and before the application does. If the application does send PKCE, it counts as always, so nothing has to be changed when it learns it. A program without a secret always needs PKCE.
+
+### Try an application
+
+Before people rely on an application that has no page here, try these with two test accounts. It takes a quarter of an hour:
+
+| Try this | Then you know |
+|---|---|
+| Sign in. Sign out in the application, and open Bloodwood's account site | Whether signing out there ends the sign-in here |
+| Sign in again. Sign out at the account site, and go back to the application | Whether it hears of sign-outs |
+| Sign in, and disable the account here | How long somebody who has left can go on. Look for access tokens, app passwords, keys and programs on telephones as well: these belong to the application, and it does not ask Bloodwood about them |
+| Take the account out of the group that gives it a role, and sign in again | When a role ends |
+| Change the account's name, mail address and account name (`bloodwood user set ann sAMAccountName=anna`), and sign in again | Whether it is still the same person there |
+| With a second server, [move the address](sign-in-address.md#move-it-on-purpose) and sign in | Whether it takes the other server's certificate and key |
 
 ## What an application learns
 
@@ -323,7 +365,8 @@ such a link:
 - Tokens are signed with a key made for this alone, `openid.key` in the server's home. Whoever has it can
   pretend to be anybody to every application, so guard it like the rest of that folder. To replace it, stop the
   server, delete the file and start again. An application that remembers keys for a while refuses sign-ins until it asks
-  for them again.
+  for them again. With a shared address and a second server, avoid that: move the address to the other server, replace the key, wait an hour, and move the address back.
+- Behind the shared address, applications also learn the public keys of the servers that could take over, [before they are used](sign-in-address.md#why-it-works-like-this).
 - A request to sign out only ends sessions of the browser that it comes from, whatever it says. The browser goes on to a
   registered address, or stays.
 - A notice of a sign-out is signed with the same key, is of a kind of its own that cannot pass for a sign-in, and is good for two
@@ -337,8 +380,10 @@ the server itself.
 
 ## Limits
 
-- Tested with Apache's `mod_auth_openidc` from Debian 13, in Chromium and Firefox. Other applications have not been
-  tried.
+- Tested with Apache's `mod_auth_openidc` from Debian 13, in Chromium and Firefox, and by hand with [Grafana](app-grafana.md), [Gitea](app-gitea.md) and [Nextcloud](app-nextcloud.md) in Chromium.
+  Other applications have not been tried.
+- **Groups and names reach an application when somebody signs in**, and not while a session lasts. Whoever loses a group keeps the role that it gave in the application until then. Only the group of
+  **Who may use it** ends sessions at once, if the application hears of sign-outs.
 - An application needs a server part. A page that does everything in the browser cannot use this, because browsers
   only let the account site's own page read the answers.
 - With several `passkey_addresses` the first one is the issuer, and the only one that applications can use.
@@ -361,7 +406,10 @@ the server itself.
 | `There is no application with this client ID` | The client ID has a typing error, or capitals, or was not added at this forest |
 | `… is not registered for the address that it wants you to go back to` | The address in the application differs from the registered one, perhaps by a `/` at the end. The server's output says which one the application asked for: `an application could not start a sign-in: … redirect_uri '…'`, at most once in ten seconds for each application. Compare it with **Takes people back at** on the application's page, letter for letter. **Change…** there corrects it |
 | `The request cannot be read` | The link is damaged, or has a field twice |
-| The application says `PKCE is needed` or `invalid_request` | Switch PKCE on in the application, with `S256` |
+| The application says `PKCE is needed` or `invalid_request`. The server's output says `it sends no PKCE` | Switch PKCE on in the application, with `S256`. If it does not know it, see [above](#an-application-that-does-not-know-pkce) |
+| The application cannot read `ca.pem`, or says that the certificate cannot be parsed | A copy of the file keeps its rights, and on servers from before 31 December 2026 only the owner could read it. `chmod 644` on the copy. It holds no secret |
+| `'wiki' still used an old secret at …` | The application does not have the new one yet, or has to be started again. See [Replace a secret](#replace-a-secret-while-people-work) |
+| After a takeover, or after a new server signs people in for the first time, an application says that a key is unknown | It keeps keys for a while. See [here](sign-in-address.md#when-it-goes-wrong) |
 | The application says `invalid_client`, or only that something went wrong after the sign-in, such as `Error in handling response type`. The server's output says `the application 'wiki' sent a wrong secret` | The secret or the client ID is wrong, or an application that was added as one without a secret sends one. **New secret…** on its page, or `bloodwood app secret`, makes a new one |
 | `Sign in again` | The application wants a new sign-in, or the ten minutes are over |
 | `Too many people are signing in` | The server holds 20,000 sign-ins to applications at a time. Try again in a minute |
@@ -407,5 +455,8 @@ old secret.
 
 From the version after commit `1385fe2` on, somebody who may not use an application is told so by Bloodwood and does not go back to the application. The console and
 `bloodwood app sessions` say who is signed in where, if the server has that version as well. Sign-outs that an application without an address could not hear of are kept from then on, not those from before.
+
+An application can do without PKCE from the version after commit `5cdf093` on. An older server does not know the mark and goes on refusing it, so upgrade every server first. The same goes for the keys of servers that
+could take over: each server writes its own into the directory when it starts with the new version.
 
 **Roadmap:** [modern additions](../roadmap/modern.md), NEW-010 to NEW-020, NEW-039 and NEW-040.

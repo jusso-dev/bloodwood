@@ -106,6 +106,7 @@ pub struct Ask {
     pub state: str
     pub nonce: str
     pub scope: Vec<str>
+    /// Empty when the application sent none and need not.
     pub challenge: str
     /// The person has to sign in anew.
     pub anew: bool
@@ -129,8 +130,12 @@ priv fn is_plain(s: str) -> bool {
     true
 }
 
-/// Read a request whose client and return address have been found to be right already.
-pub fn read_ask(f: Vec<(str, str)>) -> Result<Ask, Refusal> {
+/// What an application hears that sends no PKCE and has to.
+pub const NO_PKCE: str = "PKCE is needed: send code_challenge with code_challenge_method=S256"
+
+/// Read a request whose client and return address have been found to be right already. A client that has a secret may be let
+/// off PKCE (RFC 9700 section 2.1.1), one without never is.
+pub fn read_ask(f: Vec<(str, str)>, needs_pkce: bool) -> Result<Ask, Refusal> {
     if !field(f, "request").is_empty() { return .Err(refuse("request_not_supported", "Requests as signed objects are not supported")) }
     if !field(f, "request_uri").is_empty() { return .Err(refuse("request_uri_not_supported", "Requests by reference are not supported")) }
     if field(f, "response_type") != "code" { return .Err(refuse("unsupported_response_type", "Only response_type=code is offered")) }
@@ -141,8 +146,10 @@ pub fn read_ask(f: Vec<(str, str)>) -> Result<Ask, Refusal> {
     for s in field(f, "scope").split(" ") { if SCOPES.any({ k => k == s }) && !scope.contains(s) { scope.push(s.clone()) } }
     if !scope.contains("openid") { return .Err(refuse("invalid_scope", "The scope has to contain openid")) }
     let challenge = field(f, "code_challenge")
-    if challenge.is_empty() { return .Err(refuse("invalid_request", "PKCE is needed: send code_challenge with code_challenge_method=S256")) }
-    if field(f, "code_challenge_method") != "S256" || challenge.len() != 43 || !is_plain(challenge) { return .Err(refuse("invalid_request", "Only code_challenge_method=S256 is offered")) }
+    let method = field(f, "code_challenge_method")
+    if challenge.is_empty() && method.is_empty() {
+        if needs_pkce { return .Err(refuse("invalid_request", NO_PKCE)) }
+    } else if method != "S256" || challenge.len() != 43 || !is_plain(challenge) { return .Err(refuse("invalid_request", "Only code_challenge_method=S256 is offered")) }
     let nonce = field(f, "nonce")
     if nonce.len() > 512 || field(f, "state").len() > 2048 { return .Err(refuse("invalid_request", "The nonce or the state is too long")) }
     let prompt = field(f, "prompt").split(" ")

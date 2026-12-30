@@ -196,8 +196,11 @@ applications notice nothing. Run the same command on the first server to move it
 
 - **Why no server takes over by itself.** With two servers, neither can tell whether the other is lost or only the connection between them. If both went
   on, somebody who is disabled at one could stay in through the other. A person can look.
-- **Why no key is copied.** Each server signs with a key of its own, `openid.key`, and only the one in charge publishes its key at the
-  address. Applications fetch it when they see a signature that they do not know. So whoever steals the lost server cannot sign for the new one.
+- **Why no key is copied.** Each server signs with a key of its own, `openid.key`. The secret half never leaves it.
+- **Why the others' public keys are at the address before they are used.** Many applications keep the keys that they have seen for an hour or longer, and turn people away when they meet another one. Grafana and Nextcloud do. So the
+  server in charge publishes the public keys of all servers that could take over beside its own. Each server writes its own into the directory, where only administrators and the servers can write.
+- **Why the key of a lost server is not among them.** Whoever takes the address by force says that nobody knows where the other server is. So its key is left out from then on, and what it signs counts for nothing once applications have
+  fetched the keys again. When it is started again and has given way, its key is back.
 - **Why the role waits after a start.** A server that was lost does not know what has happened since. It is the same rule as for the
   [other roles](servers.md#a-server-that-starts-alone).
 - **What travels between the servers:** who has a session in which application, which sign-outs wait, and hashes that tell a browser and a password
@@ -231,7 +234,8 @@ applications notice nothing. Run the same command on the first server to move it
 | `WHICH DOES NOT ANSWER`, or **DOES NOT ANSWER** in the console | The server that you are signed in to cannot reach the one in charge. [Is it lost?](#the-server-is-lost) |
 | `CANNOT LOOK AFTER IT: another server does not know this one` | Was this server removed from the domain? Then [switch it off](servers.md#one-of-the-old-servers-comes-back). If not, leave it on and look [here](servers.md#a-server-says-that-it-has-no-account-of-another) |
 | After a takeover one application says that the certificate or the authority is not trusted | It only has the first server's `ca.pem`. Give it the second one's too |
-| After a takeover one application says that a signature or a key is wrong | It has kept the first server's key. Most fetch the new one by themselves. Otherwise start the application again |
+| After a takeover one application says that a signature or a key is wrong or unknown | It has kept the keys from before the new server was there. Start the application again, or wait: most fetch them again after an hour. See the next row for how to avoid it |
+| You have added a server, or upgraded from a version before 31 December 2026 | Wait an hour, or start the applications again, before you move the address there. By then they have the new server's key |
 | `BUT NOT EVERYTHING WOULD WORK: tls/applications.pem is missing here` | [Step 4](#prepare-it-on-a-quiet-day). The server looks at the file once a minute |
 | The page of an application, or `app list`, says that the last sign-in came by the server's own address | [Step 6](#prepare-it-on-a-quiet-day) is still to be done there |
 | `did not take the news of a sign-out: … answers with 400`, at the server that was in charge before | A session from before the application had the shared address. End it in the application |

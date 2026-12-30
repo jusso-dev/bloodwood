@@ -25,12 +25,15 @@ pub layer SealWith(secret: Vec<u8>): dc.TokenKey {
         if secret.len() != 32 { return [] }
         openid.plain_signature(tls.ecdsa_p256_sign(array(secret), std.crypto.sha256(message))) ?? []
     }
-    fn point() -> Vec<u8> {
-        if secret.len() != 32 { return [] }
-        let out: std.bytes.Bytes = std.bytes.Bytes.new()
-        tls.p256_public(array(secret), mut out)
-        std.bytes.Bytes.into_vec(move out)
-    }
+    fn point() -> Vec<u8> { public_point(secret) }
+}
+
+/// The public key that belongs to a secret one. Empty when there is none.
+pub fn public_point(secret: Vec<u8>) -> Vec<u8> {
+    if secret.len() != 32 { return [] }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    tls.p256_public(array(secret), mut out)
+    std.bytes.Bytes.into_vec(move out)
 }
 
 priv fn folder(p: Place) -> str { "CN=${dc.APP_FOLDER},CN=Services,${p.config}" }
@@ -62,6 +65,18 @@ priv fn sign_out_marks(a: Args) -> Vec<(str, str)> fails { Failure } {
     }
     out
 }
+
+/// Whether an application may do without PKCE: the mark for `--pkce optional`, nothing for `--pkce needed`.
+priv fn pkce_mark(a: Args) -> Option<str> fails { Failure } {
+    let .Some(v) = a.option("pkce") else { return .None }
+    if v != "optional" && v != "needed" { fail failure("--pkce is 'needed', which is the default, or 'optional' for an application with a secret that does not know PKCE") }
+    .Some(if v == "optional" { NO_PKCE.clone() } else { "" })
+}
+
+priv fn secret_time(s: str) -> str { dir.format_time(dir.parse_i64(dir.text_bytes(s)) ?? 0) }
+
+priv const NO_PKCE: str = "no-pkce"
+priv const PUBLIC_PKCE: str = "is public, and without a secret PKCE is all that protects its sign-ins. So it cannot do without"
 
 /// Whether an address is one that people may be taken back to, or else why not.
 priv fn check_back(url: str) fails { Failure } {
@@ -176,13 +191,17 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
         for r in rows {
             let marks = r.values("keywords").map({ v => dir.bytes_text(v) })
             say("${r.text("cn")}  ${safe(r.text("displayName"))}${if marks.any({ m => m == "public" }) { "  (public, without a secret)" } else if marks.any({ m => m.starts_with("secret=") }) { "" } else { "  (DAMAGED: nobody can sign in. It needs a new secret: bloodwood app secret ${r.text("cn")})" }}${if marks.any({ m => m == "off" }) { "  SWITCHED OFF" } else { "" }}")
-            if marks.any({ m => m.starts_with("old-secret=") }) { say("    THE OLD SECRET STILL WORKS. When the application has the new one: bloodwood app secret ${r.text("cn")} --stop-old") }
+            if marks.any({ m => m.starts_with("old-secret=") }) {
+                let used = state.filter({ f => f[0] == "+" && f[1] == r.text("cn") })
+                say("    THE OLD SECRET STILL WORKS. ${if used.is_empty() { "Which one the application uses is not known here before somebody signs in there" } else if used[0][2] == "old" { "THE APPLICATION USED IT at ${secret_time(used[0][3])}, so it does not have the new one yet" } else { "The application used the new one at ${secret_time(used[0][3])}, so stop the old one: bloodwood app secret ${r.text("cn")} --stop-old" }}")
+            }
             for f in state {
                 if f[0] == "~" && f[1] == r.text("cn") { say("    THE LAST SIGN-IN CAME BY THIS SERVER'S OWN ADDRESS. Set the application up with the shared one") }
                 if f[0] != r.text("cn") { continue }
                 if f[1] != "0" { say("    sessions that this server knows  ${f[1]}") }
                 if f[2] != "0" { say("    HAS NOT HEARD of ${f[2]} sign-out(s) yet${if f[3].is_empty() { "" } else { ": ${safe(f[3])}" }}") }
             }
+            if marks.contains(NO_PKCE) { say("    may do without PKCE") }
             for v in r.values("serviceBindingInformation") { say("    back to  ${safe(dir.bytes_text(v))}") }
             for m in marks { if m.starts_with("sign-out=") { say("    hears of sign-outs at  ${safe(m[9..].clone())}") } else if m.starts_with("after=") { say("    after a sign-out to  ${safe(m[6..].clone())}") } }
             for m in marks {
@@ -229,6 +248,10 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
             let marks: Vec<str> = []
             if a.option("group") is .Some(g) { marks.push(c.group_mark(p, g)?) }
             for m in sign_out_marks(a)? { if m.1 != "none" { marks.push("${m.0}${m.1}") } }
+            if pkce_mark(a)? is .Some(m) {
+                if a.option("public").is_some() && !m.is_empty() { fail failure("'$name' $PUBLIC_PKCE") }
+                if !m.is_empty() { marks.push(m) }
+            }
             let secret = new_secret()?
             marks.push(if a.option("public").is_some() { "public" } else { secret.1.clone() })
             if c.find("CN=Services,${p.config}", 1, equal("cn", dc.APP_FOLDER), ["cn"], [])?.is_empty() {
@@ -246,6 +269,10 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
             if have.any({ m => m == "public" }) { fail failure("'$name' is public and has no secret. Delete it and add it again without --public") }
             if a.option("stop-old").is_some() {
                 if !have.any({ m => m.starts_with("old-secret=") }) { fail failure("'$name' has no old secret") }
+                if a.option("anyway").is_none() {
+                    let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
+                    for f in lines { if f[0] == "+" && f[1] == name && f[2] == "old" { fail failure("'$name' still used an old secret at ${secret_time(f[3])}, so nobody could sign in to it any more. Give it the new one, start it again if it needs that, and sign in there once. To stop the old one all the same, add --anyway") } }
+                }
                 c.modify(dn, new_marks(have, have.filter({ m => !m.starts_with("old-secret=") })))?
                 say("No old secret works any more")
                 return
@@ -259,7 +286,7 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
                 if m.starts_with("secret=") { if keep { marks.push("old-$m") } } else { marks.push(m.clone()) }
             }
             c.modify(dn, new_marks(have, marks))?
-            say(if keep { "The old secret goes on working. When the application has the new one: bloodwood app secret $name --stop-old" } else { "The old secret does not work any more" })
+            say(if keep { "The old secret goes on working. Give the application the new one and sign in there once. 'bloodwood app list' says then which one it used" } else { "The old secret does not work any more" })
             say("The new one, which is not shown again: ${secret.0}")
         }
         "enable" | "disable" => {
@@ -280,11 +307,14 @@ pub fn Client.applications(mut c: Client, p: Place, home: str, verb: str, a: Arg
                 urls.push(a.words[i].clone())
             }
             let title = a.option("title") ?? ""
-            if new.is_empty() && urls.is_empty() && title.is_empty() { fail failure("Say what to change: the addresses to go back to, --title, --group, --sign-out or --after-sign-out") }
+            let pkce = pkce_mark(a)?
+            if new.is_empty() && urls.is_empty() && title.is_empty() && pkce.is_none() { fail failure("Say what to change: the addresses to go back to, --title, --group, --sign-out, --after-sign-out or --pkce") }
             let have = c.marks(at, name)?
+            if pkce is .Some(m) { if !m.is_empty() && have.contains("public") { fail failure("'$name' $PUBLIC_PKCE") } }
             let mods: Vec<dir.Mod> = []
-            if !new.is_empty() {
-                let marks = have.filter({ m => !new.any({ n => m.starts_with(n.0) }) })
+            if !new.is_empty() || pkce.is_some() {
+                let marks = have.filter({ m => !new.any({ n => m.starts_with(n.0) }) && !(pkce.is_some() && m == NO_PKCE) })
+                if pkce is .Some(m) { if !m.is_empty() { marks.push(m) } }
                 for n in new { if n.1 != "none" { marks.push("${n.0}${n.1}") } }
                 for m in new_marks(have, marks) { mods.push(m.clone()) }
             }

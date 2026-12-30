@@ -114,8 +114,23 @@ pub fn application_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
         }
         let old = e.texts(admin.MARKS).filter({ m => m.starts_with("old-secret=") }).len()
         if old > 0 {
-            prose(mut v, "old", if old == 1 { "The old secret still works. Stop it once the application has the new one." } else { "$old old secrets still work. Stop them once the application has the newest one." }, l.warn, INNER)
+            prose(mut v, "old", if old == 1 { "The old secret still works. Stop it once the application uses the new one." } else { "$old old secrets still work. Stop them once the application uses the newest one." }, l.warn, INNER)
+            match c.secret_used(name) {
+                .Some(u) => prose(mut v, "used", if u.old { "It used an OLD one at ${admin.time_text(u.at)}." } else { "It used the newest one at ${admin.time_text(u.at)}." }, if u.old { l.bad } else { l.text }, INNER)
+                .None => prose(mut v, "unused", "Sign in to it once, and this page says which one it uses.", l.muted, INNER)
+            }
             if editable { button(mut v, "stop", if old == 1 { "Stop the old secret…" } else { "Stop the old secrets…" }, .Soft, l, .StopOldSecret) }
+        }
+    }
+    if editable && !admin.has_mark(e, "public") && status != .Damaged {
+        v.col("pkce", ui.Box { gap: 6.0 }) { mut v =>
+            v.row("line", row_box()) { mut v =>
+                strong(mut v, "h", "PKCE", l.text, 13.0)
+                gap(mut v, "far")
+                if admin.has_mark(e, admin.NO_PKCE) { button(mut v, "need", "Have it use PKCE", .Soft, l, .AppPkce) } else { button(mut v, "without", "Let it do without…", .Quiet, l, .AppPkce) }
+            }
+            if admin.has_mark(e, admin.NO_PKCE) { prose(mut v, "none", "It may sign people in without it, because it does not know it. Look after each upgrade of the application whether it does by now.", l.warn, INNER) }
+            else { prose(mut v, "needed", "It has to use it, with S256.", l.muted, INNER) }
         }
     }
     // Who may use it.

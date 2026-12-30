@@ -83,6 +83,8 @@ pub enum Msg {
     StopOldSecret
     AppGroup
     AppEverybody
+    /// Let the application do without PKCE, or have it use that again.
+    AppPkce
     /// Put this on the clipboard.
     Copy { what: str, text: str }
     // Group Policy links. `at` counts them as they are stored, and `link` is the one that was on

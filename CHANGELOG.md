@@ -3,6 +3,22 @@
 What is new, what was wrong, and **what you have to do** when you put a newer version in place. There are no releases yet, so
 the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) says how, and to make a backup first.
 
+## After commit `5cdf093` of 30 December 2026
+
+**Grafana, Gitea and Nextcloud sign people in with Bloodwood.** Each has a page in the guide with every step, what works, and what to do by hand when somebody leaves:
+[Grafana](docs/guide/app-grafana.md), [Gitea](docs/guide/app-gitea.md), [Nextcloud](docs/guide/app-nextcloud.md). This is what came of trying them.
+
+- **After a takeover applications go on at once.** Many keep the keys that sign tokens for an hour and turned people away until then, Grafana and Nextcloud among them. The keys of the servers that could take over are published
+  [ahead of time](docs/guide/sign-in-address.md#why-it-works-like-this) now, and that of a lost server is not.
+- **An application with a secret can do [without PKCE](docs/guide/web-applications.md#an-application-that-does-not-know-pkce)**, when an administrator allows it: `bloodwood app set git --pkce optional`, or **Let it do without…** in the console. Gitea needs that.
+  It stays the exception. The server's output says when an application is refused for this.
+- **Which secret an application used last** stands on its page and in `bloodwood app list`. `--stop-old` refuses while that was an old one, unless you add `--anyway`. Before, nothing told you that an application had not taken the new one.
+- `tls/ca.pem` of a new server can be read by every program that gets a copy. Before, only the owner could read it, and a copy keeps that.
+- The guide has a [list to try](docs/guide/web-applications.md#try-an-application) for any other application, and says to have applications remember people by `sub`. Otherwise somebody new who gets an old account name can get the files of the person before.
+
+**On upgrade:** upgrade every server. Each writes its public key into the directory when it starts. Then wait an hour, or start your applications again, before you move the shared address. The rights of a `ca.pem` that is there already do not change: `chmod 644`
+the copies that you hand out.
+
 ## After commit `48b266a` of 30 December 2026
 
 **Web applications survive the loss of a server.**

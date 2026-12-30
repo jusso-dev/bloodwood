@@ -1,7 +1,7 @@
 /// Web applications that sign people in with the accounts of this directory (OpenID Connect).
 ///
 /// An application is one object in the configuration. Its addresses are values of one attribute, and everything
-/// else is a mark in another: `secret=`, `old-secret=`, `sign-out=`, `after=`, `group=`, `public` and `off`. Each
+/// else is a mark in another: `secret=`, `old-secret=`, `sign-out=`, `after=`, `group=`, `public`, `off` and `no-pkce`. Each
 /// change takes away the marks that were read and adds the new ones, so two administrators cannot undo each other.
 namespace admin
 
@@ -40,11 +40,25 @@ pub struct Provider {
     pub by_own: Vec<str> = []
     /// The server in charge does not answer the one that this console is signed in to.
     pub away: bool = false
+    /// Which secret an application with old ones sent last, and when.
+    pub secrets: Vec<SecretUse> = []
     /// Sessions and waiting sign-outs that belong to the address, the domain of the passkeys, and how old this server's copy is.
     pub open: str = "0"
     pub waiting: str = "0"
     pub passkey_domain: str = ""
     pub copied_at: i64 = 0
+}
+
+pub struct SecretUse {
+    pub app: str
+    pub old: bool
+    pub at: i64
+}
+
+/// Which secret the application sent last, as far as this server knows.
+pub fn Console.secret_used(c: Console, app: str) -> Option<SecretUse> {
+    for u in c.provider.secrets { if u.app == app { return .Some(u.clone()) } }
+    .None
 }
 
 /// What that server knows about one application.
@@ -220,6 +234,7 @@ pub fn Console.provider_came(mut c: Console, d: Done) {
         else if f[0] == "?" { next.warnings.push(f[1].clone()) }
         else if f[0] == "~" { next.by_own.push(f[1].clone()) }
         else if f[0] == "-" { next.away = true }
+        else if f[0] == "+" { next.secrets.push(SecretUse { app: f[1].clone(), old: f[2] == "old", at: std.num.parse_i64(f[3]) catch { _ => 0 } }) }
         else if f[0] == "%" { next.copied_at = std.num.parse_i64(f[1]) catch { _ => 0 } }
         else if f[0] == "#" {
             next.can_share = true
@@ -414,6 +429,24 @@ pub fn Console.switch_app(mut c: Console) {
     c.question(Confirm { title: "Switch off $title?", lines, verb: "Switch off", steps: [step("switch off $title", e.dn, [some(.Add, MARKS, ["off"])])], done_text: "Switched off $title" })
 }
 
+pub const NO_PKCE: str = "no-pkce"
+
+pub fn Console.app_pkce(mut c: Console) {
+    let .Some(e) = c.this_app() else { return }
+    let title = shown(app_title(e))
+    if has_mark(e, NO_PKCE) {
+        c.start("$title has to use PKCE now", [step("have $title use PKCE", e.dn, [some(.Delete, MARKS, [NO_PKCE])])], .Reload, "")
+        return
+    }
+    if has_mark(e, "public") || app_status(e) == .Damaged { return }
+    c.question(Confirm {
+        title: "Let $title do without PKCE?",
+        lines: ["PKCE ties a sign-in to the browser that began it. Without it, somebody who gets hold of the address that a person is sent back to could use that sign-in once, within a minute, by handing it to the application themselves.",
+            "Look for PKCE in the settings of the application first. Do this only if it does not know it. When it sends PKCE one day, that counts all the same."],
+        verb: "Let it", steps: [step("let $title do without PKCE", e.dn, [some(.Add, MARKS, [NO_PKCE])])], done_text: "$title may do without PKCE",
+    })
+}
+
 pub fn Console.ask_secret(mut c: Console) {
     let .Some(e) = c.this_app() else { return }
     if has_mark(e, "public") && app_status(e) != .Damaged { return }
@@ -450,7 +483,10 @@ pub fn Console.stop_old_secret(mut c: Console) {
     let old = e.texts(MARKS).filter({ m => m.starts_with("old-secret=") })
     if old.is_empty() { return }
     c.question(Confirm {
-        title: "Stop the old ${if old.len() == 1 { "secret" } else { "secrets" }} of ${shown(app_title(e))}?", lines: ["Do this once the application uses the newest one. If it still has an old one, nobody can sign in to it from then on."],
+        title: "Stop the old ${if old.len() == 1 { "secret" } else { "secrets" }} of ${shown(app_title(e))}?", lines: [match c.secret_used(e.name()) {
+            .Some(u) => if u.old { "The application still used an old one at ${time_text(u.at)}. If you stop it now, NOBODY CAN SIGN IN to it until it has the newest one." } else { "The application used the newest one at ${time_text(u.at)}, so nothing changes for anybody." }
+            .None => "Nobody has signed in to it since ${shown(c.provider.host)} was started, so that server does not know which one the application uses. If it still has an old one, nobody can sign in to it from then on."
+        }],
         verb: if old.len() == 1 { "Stop it" } else { "Stop them" }, steps: [step("stop the old secret", e.dn, [some(.Delete, MARKS, old)])], done_text: if old.len() == 1 { "The old secret does not work any more" } else { "The old secrets do not work any more" },
     })
 }

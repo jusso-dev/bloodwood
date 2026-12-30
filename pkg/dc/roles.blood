@@ -161,6 +161,7 @@ pub fn Core.take_role(mut c: Core, r: dir.Role, answer: [u8]) -> bool needs { St
     if !c.dit.has_role(r) { fail role_kept("The ${r.words()} role did not arrive") }
     // It came from a holder that was acting in it, so there is nothing left to wait for.
     if !c.dit.confirmed.contains(r) { c.dit.confirmed.push(r) }
+    if r is .Web { c.site.handed_over = true }
     c.log("took the ${r.words()} role")
     true
 }

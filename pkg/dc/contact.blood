@@ -6,6 +6,7 @@ namespace dc
 priv const ENTRY: str = "Bloodwood replication"
 priv const ADDRESS: str = "address="
 priv const AUTHORITY: str = "ca="
+priv const SIGNS: str = "signs="
 
 /// Write down how to reach the server with this NTDS Settings object. Part of a transaction.
 pub fn Core.write_contact(mut c: Core, dsa: u64, address: str, ca_pem: [u8]) needs { std.sys.Random } fails { dir.Fault } {
@@ -51,4 +52,34 @@ pub fn Core.other_servers(c: Core) -> (Vec<str>, Vec<Partner>) {
         if c.contact_of(x) is .Some(p) { known.push(p) }
     }
     (hosts, known)
+}
+
+/// Write down the public key that this server signs tokens for web applications with, where all servers see it. Empty when it
+/// signs none. Nothing happens when it stands there already.
+pub fn Core.tend_signing_key(mut c: Core, point: Vec<u8>) needs { Store, std.sys.Random } {
+    let .Some(k) = c.controller_of(c.dit.heads.dsa) else { return }
+    let .Some(id) = c.dit.child_named(k.server, ENTRY) else { return }
+    let .Some(o) = c.dit.get(id) else { return }
+    let want: Vec<str> = if point.is_empty() { [] } else { ["$SIGNS${url64(point)}"] }
+    if c.texts(o, "keywords") == want { return }
+    c.dit.begin()
+    let ok = (try c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "keywords", values: want.map({ w => dir.text_bytes(w) }) }], dir.How {})).is_ok()
+    let _ = try c.finish(ok)
+}
+
+/// The keys that applications should take from this server. After its own come those of the servers that could take the shared address
+/// over. Many applications keep the keys for an hour or longer and do not ask again when they meet a new one, so they have
+/// to know it before it is used. A server that was lost is left out, because nobody can say who has its key now.
+fn Core.published_keys(c: Core, own: Vec<u8>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [own.clone()]
+    if c.shared_address().is_empty() || !c.leads() { return out }
+    let lost = c.lost_servers()
+    for x in c.all_dsas() {
+        if x == c.dit.heads.dsa || lost.contains(dir.fold(c.server_host(x))) { continue }
+        let .Some(k) = c.controller_of(x) else { continue }
+        let .Some(id) = c.dit.child_named(k.server, ENTRY) else { continue }
+        let .Some(o) = c.dit.get(id) else { continue }
+        for w in c.texts(o, "keywords") { if w.starts_with(SIGNS) { out.push(from_url64(w[SIGNS.len()..].clone())) } }
+    }
+    out
 }

@@ -50,7 +50,8 @@ pub fn make_certificates(home: str, host: str, now: std.time.Timestamp, also: Ve
     chain.push_bytes(tls.cert_pem(ca))
     write_private("$home/tls/server.key", key_pem)?
     std.sys.Fs.write("$home/tls/server.pem", chain) catch { _ => fail failure("Cannot write $home/tls/server.pem") }
-    std.sys.Fs.write("$home/tls/ca.pem", tls.cert_pem(ca)) catch { _ => fail failure("Cannot write $home/tls/ca.pem") }
+    // This one is for everybody. The folder around it is private, but a copy keeps the mode, and other programs have to read that.
+    write_new("$home/tls/ca.pem", tls.cert_pem(ca), 0o644)?
 }
 
 /// The names that this server's certificate is good for.

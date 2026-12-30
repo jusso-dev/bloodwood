@@ -44,6 +44,8 @@ priv struct App {
     /// Where it wants to hear of sign-outs, and where people may go after one.
     sign_out: str = ""
     after: Vec<str> = []
+    /// It has a secret and does not know PKCE. An administrator has said that it may do without.
+    no_pkce: bool = false
 }
 
 /// What a sign-in gives an application.
@@ -113,6 +115,7 @@ fn Core.app(c: Core, name: str) -> Option<App> {
         if k == "public" { open = true }
         if k.starts_with("secret=") && k.len() == 71 { a.secret = k[7..].clone() }
         if k == "off" { a.off = true }
+        if k == "no-pkce" { a.no_pkce = true }
         if k.starts_with("old-secret=") && k.len() == 75 { a.old_secrets.push(k[11..].clone()) }
         if k.starts_with("sign-out=") && openid.is_good_sign_out(k[9..].clone()) { a.sign_out = k[9..].clone() }
         if k.starts_with("after=") && openid.is_good_redirect(k[6..].clone()) { a.after.push(k[6..].clone()) }
@@ -122,6 +125,8 @@ fn Core.app(c: Core, name: str) -> Option<App> {
         }
     }
     if open != a.secret.is_empty() { return .None }
+    // Without a secret it is all that keeps others from using a code.
+    if open { a.no_pkce = false }
     .Some(a)
 }
 
@@ -176,6 +181,14 @@ priv fn Core.note_stray(mut c: Core, query: str, why: str) {
     c.log("an application could not start a sign-in: $why It said client_id ${in_quotes(id, 64)} and redirect_uri ${in_quotes(openid.field(f, "redirect_uri"), 300)}")
 }
 
+/// Write down what could be done about an application that sends no PKCE. Once in ten seconds, as above.
+priv fn Core.note_no_pkce(mut c: Core, a: App) {
+    let now = c.dit.now
+    if c.site.strays.get_cloned(a.name) is .Some(at) { if now >= at && now - at < 10 { return } }
+    let _ = c.site.strays.insert(a.name.clone(), now)
+    c.log("the application '${a.name}' could not start a sign-in: it sends no PKCE. Switch that on in its settings. ${if a.secret.is_empty() { "It has no secret, so it cannot do without." } else { "If it does not know PKCE: bloodwood app set ${a.name} --pkce optional" }}")
+}
+
 /// The page was opened for an application. Say which, or send the browser back at once.
 fn Core.ask_for_app(mut c: Core, p: ForApp) -> Answer needs { std.sys.Random } {
     let (a, f) = match c.app_request(p.query) {
@@ -185,8 +198,11 @@ fn Core.ask_for_app(mut c: Core, p: ForApp) -> Answer needs { std.sys.Random } {
             return no(400, why)
         }
     }
-    match openid.read_ask(f) {
-        .Err(r) => c.back_with(f, r)
+    match openid.read_ask(f, !a.no_pkce) {
+        .Err(r) => {
+            if r.text == openid.NO_PKCE { c.note_no_pkce(a) }
+            c.back_with(f, r)
+        }
         .Ok(ask) => {
             let since = c.site_question("app", 0) catch { _ => return no(503, "The server cannot do this now.") }
             Answer { status: 200, body: std.json.encode(AppShown { app: a.title.clone(), since: url64(since), anew: ask.anew, silent: ask.silent }) }
@@ -200,7 +216,7 @@ fn Core.enter_app(mut c: Core, visit: Option<Visit>, visit_name: str, p: ForApp)
         .Ok(x) => x.clone()
         .Err(why) => return no(400, why)
     }
-    let ask = match openid.read_ask(f) {
+    let ask = match openid.read_ask(f, !a.no_pkce) {
         .Err(r) => return c.back_with(f, r)
         .Ok(x) => x.clone()
     }
@@ -312,7 +328,7 @@ pub fn Core.answer_openid(mut c: Core, q: http.Request) -> Vec<u8> needs { Store
         "/openid/keys" => {
             let p = TokenKey.point()
             if q.method != "GET" || p.len() != 65 { return of(if p.len() == 65 { 405 } else { 503 }, "{}") }
-            of(200, openid.key_set(p))
+            of(200, openid.key_set(c.published_keys(p)))
         }
         // The account site's page does the rest, and asks what this is about.
         "/openid/authorize" | "/openid/logout" => {
@@ -407,6 +423,12 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
         c.log("the application '${a.name}' sent a wrong secret")
         return .Err(stranger)
     }
+    if !a.secret.is_empty() {
+        let sent = visit_key(secret)
+        let news = if c.site.secrets_used.get_cloned(a.name) is .Some(b) { b.1 != sent } else { true }
+        if news && !a.old_secrets.is_empty() { c.log("the application '${a.name}' uses ${if sent == a.secret { "its new secret" } else { "an OLD secret" }}") }
+        let _ = c.site.secrets_used.insert(a.name.clone(), (c.dit.now, sent))
+    }
     if a.off { return .Err(refusal("unauthorized_client", "This application is switched off")) }
     if openid.field(f, "grant_type") != "authorization_code" { return .Err(refusal("unsupported_grant_type", "Only authorization_code is offered")) }
     // The code. Whatever is wrong with it gets the same answer.
@@ -420,7 +442,11 @@ priv fn Core.trade(mut c: Core, q: http.Request) -> Result<str, openid.Refusal> 
         c.log("a code for the application '${a.name}' CAME TWICE, so its token was taken back")
         return .Err(bad)
     }
-    if x.redirect != openid.field(f, "redirect_uri") || !openid.proves(openid.field(f, "code_verifier"), x.challenge) || !c.still_good(x.grant) || !c.may_use(a, x.grant.account) {
+    let verifier = openid.field(f, "code_verifier")
+    // A verifier for a request that had no challenge is refused as well: somebody may have taken it out on the way
+    // (RFC 9700 section 4.8.2).
+    let proven = if x.challenge.is_empty() { a.no_pkce && verifier.is_empty() } else { openid.proves(verifier, x.challenge) }
+    if x.redirect != openid.field(f, "redirect_uri") || !proven || !c.still_good(x.grant) || !c.may_use(a, x.grant.account) {
         // One try is all it has.
         let _ = c.site.codes.remove(key)
         return .Err(bad)

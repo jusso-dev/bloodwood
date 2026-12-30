@@ -16,8 +16,8 @@ test "answers go only where nobody can listen" {
     for bad in ["http://wiki.example.test/cb", "https://", "https:///cb", "https://u@wiki.example.test/cb", "https://wiki.example.test/cb#x", "javascript:alert(1)", "https://wiki.example.test/a b", "http://127.0.0.1.evil.test/", "http://localhost@evil.test/", "http://[::1].evil.test/", "ftp://127.0.0.1/", "https://x.test/\n", "https://x.test\\@evil.test/", "https://:443/cb", "https://wiki.example.test:70000/cb", "https://wiki.example.test:0/cb", "https://wiki.example.test:/cb", "https://wiki.example.test:0443/cb", "http://localhost:x/cb", "https://[::1/cb", "https://[]/cb", "https://[::1]x/cb", "https://wiki_/cb", "https://.test/", "https://%77iki.test/"] { assert !is_good_redirect(bad) }
 }
 
-priv fn ask(more: str) -> str {
-    match read_ask(read_form("client_id=wiki&redirect_uri=https%3A%2F%2Fwiki.example.test%2Fcb&state=s$more") ?? []) {
+priv fn ask(more: str, needs_pkce: bool = true) -> str {
+    match read_ask(read_form("client_id=wiki&redirect_uri=https%3A%2F%2Fwiki.example.test%2Fcb&state=s$more") ?? [], needs_pkce) {
         .Ok(_) => "ok"
         .Err(r) => r.code.clone()
     }
@@ -30,6 +30,9 @@ test "a request keeps to the code flow with PKCE" {
     assert ask("&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM") == "invalid_request"
     assert ask("&response_type=code&scope=openid&code_challenge=short&code_challenge_method=S256") == "invalid_request"
     assert ask("&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=plain") == "invalid_request"
+    // One that may do without still has to do it right when it does it.
+    assert ask("&response_type=code&scope=openid", false) == "ok" && ask("&response_type=code&scope=openid$pkce", false) == "ok"
+    for half in ["&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "&code_challenge_method=S256", "&code_challenge=short&code_challenge_method=S256", "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=plain"] { assert ask("&response_type=code&scope=openid$half", false) == "invalid_request" }
     assert ask("&response_type=token&scope=openid$pkce") == "unsupported_response_type" && ask("&response_type=code+id_token&scope=openid$pkce") == "unsupported_response_type"
     assert ask("&response_type=code&scope=profile$pkce") == "invalid_scope"
     assert ask("&response_type=code&scope=openid&response_mode=fragment$pkce") == "invalid_request"
@@ -50,7 +53,7 @@ test "tokens have the standards' forms" {
     let point: Vec<u8> = [4]
     point.push_bytes(std.enc.base64_decode_vec(b"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", .UrlNoPad)?)
     point.push_bytes(std.enc.base64_decode_vec(b"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0", .UrlNoPad)?)
-    assert key_set(point).starts_with("{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\"") && key_id(point).len() == 43
+    assert key_set([point.clone(), [], Vec.filled(65, 0), point.clone()]).split("\"kty\"").len() == 3 && key_set([point.clone()]).starts_with("{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\"") && key_id(point).len() == 43
     let m = Members {}
     m.text("na\"me", "O'Brien \"x\" \\ é")
     m.number("n", -5)

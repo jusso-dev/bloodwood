@@ -13,6 +13,7 @@ every setting with its default, its limits, and what to do when it goes wrong.
 | [Signing in](sign-in.md) | Kerberos, SPAKE, armoring, Kerberos over HTTPS, delegation, tickets |
 | [Passkeys](passkeys.md) | The account site, where people add passkeys and sign in with them |
 | [Web applications](web-applications.md) | OpenID Connect: let web applications sign people in with their account |
+| [Grafana](app-grafana.md), [Gitea](app-gitea.md), [Nextcloud](app-nextcloud.md) | Every step and value for these three, what works, and what to do by hand when somebody leaves |
 | [Keep web applications going when a server is lost](sign-in-address.md) | One address for all of them, which another server can take over |
 | [Sign-in with certificates](../certificates.md) | Smart cards and other certificates |
 | [DNS and sites](dns.md) | Zones, records, forwarding, sites and subnets |

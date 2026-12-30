@@ -360,6 +360,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
             make_policy_folders(home, l.core)
             l.core.keep_pdc_record()
             l.core.tend_address()
+            l.core.tend_signing_key(public_point(l.openid_key))
             if l.core.config.passkeys { l.core.prepare_passkeys() }
             l.follow_directory()
         }

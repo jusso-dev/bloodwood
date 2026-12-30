@@ -50,10 +50,10 @@ Administer a running server:
   passkey   list NAME | remove NAME ID | remove NAME all
             People add passkeys themselves, at the account site (passkeys = true).
   app       list | add NAME URL... [--title TEXT] [--group GROUP] [--public]
-            [--sign-out URL] [--after-sign-out URL]
+            [--sign-out URL] [--after-sign-out URL] [--pkce needed|optional]
             set NAME [URL...] [--title TEXT] [--group GROUP|everybody]
-            [--sign-out URL|none] [--after-sign-out URL|none]
-            secret NAME [--keep-old | --stop-old]
+            [--sign-out URL|none] [--after-sign-out URL|none] [--pkce needed|optional]
+            secret NAME [--keep-old | --stop-old [--anyway]]
             enable NAME | disable NAME | delete NAME
             sessions NAME | sessions --user USER
             address [URL | none] [--anyway]

@@ -21,9 +21,9 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 
 | ID | Item | What it does | Source | Status | Notes |
 |---|---|---|---|---|---|
-| NEW-010 | OpenID Connect provider | Signs users in to web applications with their directory account. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html) | client-tested | Apache `mod_auth_openidc`. `openid = true`. See [the guide](../guide/web-applications.md) |
+| NEW-010 | OpenID Connect provider | Signs users in to web applications with their directory account. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html) | client-tested | Apache `mod_auth_openidc`, and by hand [Grafana](../guide/app-grafana.md), [Gitea](../guide/app-gitea.md) and [Nextcloud](../guide/app-nextcloud.md). `openid = true`. See [the guide](../guide/web-applications.md) |
 | NEW-011 | Provider metadata | Publishes endpoints and keys, so that applications configure themselves. | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) | client-tested | The same. Also at the address of OpenID Connect Discovery |
-| NEW-012 | Authorization code flow with PKCE, for every client | Protects the code from being stolen. | [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636), [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) | client-tested | The same. PKCE cannot be switched off |
+| NEW-012 | Authorization code flow with PKCE | Protects the code from being stolen. | [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636), [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) | client-tested | The same. Every application has to use it. An administrator can let one off that has a secret and does not know it, such as Gitea 29 |
 | NEW-013 | Pushed authorization requests | Keeps request details out of the browser. | [RFC 9126](https://www.rfc-editor.org/rfc/rfc9126) | not started |  |
 | NEW-014 | Tokens bound to a key (DPoP) | Makes a stolen token useless without its key. | [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) | not started |  |
 | NEW-015 | Tokens bound to a client certificate | Does the same with mutual TLS. | [RFC 8705](https://www.rfc-editor.org/rfc/rfc8705) | not started |  |
@@ -34,7 +34,7 @@ the rest. [direction.md](../direction.md) gives the order and the reasons.
 | NEW-020 | Token introspection | Tells a service whether a token still counts. | [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) | not started |  |
 | NEW-039 | Back-channel logout | Tells applications when somebody signs out, or when an account is switched off. | [OpenID Connect Back-Channel Logout 1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html) | client-tested | Apache `mod_auth_openidc`. The server that people signed in at does it, or the one in charge of the shared address (NEW-041). See [the guide](../guide/web-applications.md#signing-out) |
 | NEW-040 | Sign-out from an application | Lets an application sign a person out everywhere, and asks them when it is not clear who wants that. | [OpenID Connect RP-Initiated Logout 1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0.html) | client-tested | The same |
-| NEW-041 | One address for web applications | Lets another server take over the sign-in of web applications when the first one is lost, by an administrator's command. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), section 10.1.1 for the change of keys | client-tested | Apache `mod_auth_openidc`. See [the guide](../guide/sign-in-address.md). |
+| NEW-041 | One address for web applications | Lets another server take over the sign-in of web applications when the first one is lost, by an administrator's command. | [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), section 10.1.1 for the change of keys | client-tested | Apache `mod_auth_openidc`, and by hand Grafana, Gitea and Nextcloud. The keys of servers that could take over are published ahead of time. See [the guide](../guide/sign-in-address.md). |
 
 ## Other systems and workloads
 

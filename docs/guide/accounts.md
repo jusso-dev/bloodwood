@@ -94,6 +94,9 @@ add ten.
    Those that can [hear of sign-outs](web-applications.md#signing-out) go from the list within a minute, usually in seconds.
    Where it says **It has not heard of that**, the person may still be working. It also says why. Put that right on the application's page, or end the session in the application.
 
+   **Programs and tokens are not in that list.** An app password on a telephone or an access token goes on working, also in an application that heard of the sign-out. End those in the application. For
+   [Grafana](app-grafana.md#when-somebody-leaves), [Gitea](app-gitea.md#when-somebody-leaves) and [Nextcloud](app-nextcloud.md#when-somebody-leaves) the steps are written down.
+
    ![The end of the Account page of somebody whose account was disabled: one web application has not heard of it, so this person may still be signed in there](../assets/console/person-sessions.png)
 
    ```sh
