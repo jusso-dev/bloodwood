@@ -477,7 +477,8 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                         return
                     }
                 }
-                l.pulls[c.partner].files_said = ""
+                let before = l.pulls[c.partner].files_said.clone()
+                let said = ""
                 match (try dc.mirror_apply(value)) {
                     .Ok((count, lost, whole)) => {
                         if whole {
@@ -489,10 +490,16 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                             l.pulls[c.partner].again = true
                         }
                         if count > 0 { l.core.log("copied $count SYSVOL changes from $host") }
-                        if lost > 0 { l.core.log("$lost SYSVOL changes from $host could not be made here") }
+                        // An older server never says whether that was all. When nothing more comes, it was.
+                        if lost > 0 { said = "$lost could not be saved here" } else if !whole && count > 0 { said = "the rest is still to come" }
+                        if lost > 0 && said != before { l.core.log("$lost SYSVOL changes from $host could not be made here") }
                     }
-                    .Err(_) => l.core.log("$host sent a damaged file list")
+                    .Err(_) => {
+                        said = "the list of files was damaged"
+                        if said != before { l.core.log("$host sent a damaged file list") }
+                    }
                 }
+                l.pulls[c.partner].files_said = said
                 return
             }
             _ => return

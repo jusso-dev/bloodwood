@@ -39,6 +39,8 @@ priv const GLANCE_MS: u64 = 60000
 /// Without anybody at the console it stops looking, or the server would never sign out a console that somebody has walked away from.
 priv const WATCHED_MS: u64 = 600_000
 priv const GLANCED_MS: u64 = 120_000
+/// An answer that is older than this says nothing about now.
+priv const OLD_MS: u64 = 90_000
 /// Seconds that a server may take to join before it is a matter for somebody.
 priv const JOINS: i64 = 3600
 
@@ -75,7 +77,7 @@ pub fn Servers.role_words(s: Servers, host: str) -> str {
     let out: Vec<str> = []
     let name = std.text.lower(host.split(".")[0])
     for r in s.roles { if r.0 == name { out.push(r.1.clone()) } }
-    if out.is_empty() { "No special jobs" } else { std.text.join(out, ", ") }
+    if s.roles.is_empty() { "Its jobs are being looked up…" } else if out.is_empty() { "No special jobs" } else { std.text.join(out, ", ") }
 }
 
 /// A length of time in words.
@@ -103,8 +105,13 @@ pub fn Console.elsewhere_warning(c: Console) -> str {
         out = "${names_of(away)} ${if away.len() == 1 { "has" } else { "have" }} not taken any changes from here for ${if last == 0 { "a while" } else { for_how_long(c.servers.now - last) }}. Whoever you disable can still sign in there until ${if away.len() == 1 { "it hears" } else { "they hear" }} of this."
     }
     if !unsure.is_empty() { out = "$out${if out.is_empty() { "" } else { " " }}${names_of(unsure)} may hear of this later than usual. Until then whoever you disable can still sign in there. Look at Servers, at the foot of the tree." }
+    // Nobody has used the console for a while, and it has only just begun to look again.
+    if !c.servers.others.is_empty() && c.now_ms > c.servers_at + OLD_MS { out = "$out${if out.is_empty() { "" } else { " " }}The console last looked at the other servers ${for_how_long(((c.now_ms - c.servers_at) / 1000).to_i64())} ago, so they may hear of this later than usual. Look at Servers, at the foot of the tree." }
     out
 }
+
+/// Whether what is typed on the Account page switches the account off when it is saved.
+pub fn Console.disables(c: Console) -> bool { c.has_open && c.open.draft.uac_now & dir.UAC_DISABLED != 0 && c.open.draft.uac_was & dir.UAC_DISABLED == 0 }
 
 priv fn names_of(list: Vec<Neighbour>) -> str { std.text.join(list.map({ n => short(n.host) }), ", ") }
 
@@ -121,7 +128,8 @@ pub fn Console.show_servers(mut c: Console) {
 fn Console.ask_roles(mut c: Console) {
     c.gen += 1
     c.roles_gen = c.gen
-    c.servers.roles.clear()
+    c.roles_new = []
+    c.roles_left = 3
     for base in [c.domain_dn.clone(), c.config_dn.clone(), "CN=Schema,${c.config_dn}"] {
         c.link.search(.Roles { gen: c.roles_gen }, Search { base: base.clone(), scope: SUBTREE, filter: .Present("fSMORoleOwner"), attrs: ["objectClass", "fSMORoleOwner"] })
     }
@@ -150,6 +158,7 @@ priv const HEARD: str = ", last heard from at "
 /// The lines that `bloodwood repl` shows as well.
 pub fn Console.servers_came(mut c: Console, d: Done) {
     c.servers_asked = false
+    c.servers_at = c.now_ms
     if d.code != 0 {
         // An older server, or an account that may not ask.
         c.servers = Servers { closed: true }
@@ -224,6 +233,9 @@ pub fn Console.roles_came(mut c: Console, d: Done) {
             "sign-in address" => "web sign-in"
             _ => continue
         } }
-        c.servers.roles.push((owner[1][3..].clone(), what.clone()))
+        c.roles_new.push((owner[1][3..].clone(), what.clone()))
     }
+    // What stands on the page stays until all of it is there.
+    if c.roles_left > 0 { c.roles_left -= 1 }
+    if c.roles_left == 0 { c.servers.roles = c.roles_new.clone() }
 }

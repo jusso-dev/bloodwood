@@ -3190,6 +3190,10 @@ test "the servers page says who is out of touch, and what that means for somebod
         assert d.console.servers.state(d.console.servers.others[0]) == "No answer just now" && d.console.servers_label() == "Servers" && d.console.elsewhere_warning().starts_with("dc2 may hear")
         d.console.servers_came(says("in step at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 2 of the updates here  asks but does not take them since 20261230113400.0Z", "20261230113420.0Z"))
         assert d.console.servers.state(d.console.servers.others[0]) == "Not in step" && d.console.elsewhere_warning().starts_with("dc2 may hear")
+        // Nor is an answer from long ago, when nobody was at the console.
+        d.console.servers_came(says("in step at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 0 of the updates here", "20261230113420.0Z"))
+        d.console.tick(d.console.now_ms + 300_000)
+        assert d.console.elsewhere_warning().starts_with("The console last looked at the other servers 5 minutes ago")
         // The line has been cut for ten minutes. The reason can hold anything, also what looks like a time.
         d.console.servers_came(says("refused: in step at 20261230114419.0Z, last heard from at 20261230114419.0Z, last heard from at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 34 of the updates here", "20261230114420.0Z"))
         let n = d.console.servers.others[0].clone()
@@ -3221,6 +3225,22 @@ test "the servers page says who is out of touch, and what that means for somebod
         assert d.console.servers_gen > asked && !d.console.servers_left_alone()
         pump(mut d, mut core)
         assert d.console.servers.role_words("dc1.corp.example.test").contains("PDC emulator")
+        // A role that has moved shows after looking again, and until then what stood there.
+        core.dit.begin()
+        core.dit.give_role(.Schema, core.all_dsas().filter({ x => x != core.dit.heads.dsa })[0])?
+        let _ = core.dit.commit()
+        d.console.apply(.Refresh)
+        assert d.console.servers.role_words("dc1.corp.example.test").contains("schema")
+        pump(mut d, mut core)
+        assert !d.console.servers.role_words("dc1.corp.example.test").contains("schema") && d.console.servers.role_words("dc2.corp.example.test") == "schema"
+        // The tick on the Account page switches an account off just as the button does.
+        does(mut d, mut core, .OpenDn("CN=Administrator,CN=Users,${d.console.domain_dn}"))
+        assert d.console.has_open && !d.console.disables()
+        does(mut d, mut core, .Flag(UAC_DISABLED))
+        assert d.console.disables()
+        does(mut d, mut core, .Flag(UAC_DISABLED))
+        assert !d.console.disables()
+        d.console.close_object()
         // An account that may not ask, or an older server.
         d.console.servers_came(Done { purpose: .Status { gen: 0 }, code: dir.INSUFFICIENT_ACCESS })
         does(mut d, mut core, .ShowServers)

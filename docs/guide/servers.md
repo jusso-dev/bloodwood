@@ -79,7 +79,7 @@ meanwhile goes to `CN=LostAndFound`.
 ![The servers page: dc1, which the console is signed in to, and dc2, which has been out of touch for some minutes, with what that means](../assets/console/servers.png)
 
 The console looks once a minute, also when the page is closed. When nobody uses it for two minutes, or for ten with this page open, it stops until somebody does, so that the server can sign out a console that was left alone. When a server is out of touch, the foot of the tree says **OUT OF TOUCH** with its name, and before you disable somebody the question says where that does not
-count yet. The question also says so when a server only may hear of it late, because it does not answer just now or has only just joined. This is for administrators of the domain. Others are told that they may not see it.
+count yet. The tick **Account is disabled** on the Account page says it as well. The question also says so when a server only may hear of it late, because it does not answer just now or has only just joined. This is for administrators of the domain. Others are told that they may not see it.
 
 | It says | That means |
 |---|---|
@@ -116,15 +116,15 @@ Two servers can stand in different towns. **People sign in at the server beside 
 
 | Line | An ordinary change | A new password, somebody who is disabled | A server joins |
 |---|---|---|---|
-| 300 ms there and back, 2 % of the packets lost, 2 Mbit/s | 1 to 4 s | under 4 s | 40 s |
-| 700 ms, 5 % lost, 0.5 Mbit/s | 4 to 9 s | 4 to 13 s | 2 ½ minutes |
+| 300 ms there and back, 2 % of the packets lost, 2 Mbit/s | 1 to 4 s | under 5 s | 40 s |
+| 700 ms, 5 % lost, 0.5 Mbit/s | 4 to 9 s | 1 to 13 s | 2 ½ minutes |
 
 These were measured with 300 to 400 objects ([how](../evidence.md)). A new password that has not arrived yet still works on the other side when the line is up: that server then asks the one with the `pdc` role.
 
 **When the line is cut,** both sides go on alone, and people sign in on both. Until it is back:
 
 - **Whoever is disabled on one side can still sign in on the other**, and an old password goes on there. If it cannot wait, call somebody on the other side, and have them disable the account there as well. Both may do it.
-- Accounts can be made on both sides. A server has numbers for at least 250 new accounts in stock, usually up to 500, and more only come from the server with the `rid` role.
+- Accounts can be made on both sides. A server has numbers for up to 500 new accounts in stock, and more only come from the server with the `rid` role. It asks for more when fewer than 250 are left. So accounts can be made until the stock is used up, which is sooner when it was low already.
 - Changes to Group Policy files wait, and the roles stay where they are. **Do not take a role by force because of a cut line.** The other server still runs, and then both would act in it. See [Operations master roles](#operations-master-roles).
 
 A server notices within a minute that it does not hear from the other. **When the line is back,** they find each other by themselves within `replicate_seconds` and some seconds more, and both hold the same soon after, also where both sides

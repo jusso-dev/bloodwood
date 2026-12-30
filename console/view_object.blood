@@ -102,6 +102,10 @@ priv fn account_page(mut v: ui.View<admin.Msg>, c: admin.Console, l: Look) {
                 else { say(mut v, "f", "${if on { "✓ " } else { "✗ " }}${flags[i].label}", if on { l.text } else { l.faint }, 12.5) }
             }
         }
+        if c.disables() {
+            let elsewhere = c.elsewhere_warning()
+            if !elsewhere.is_empty() { prose(mut v, "elsewhere", elsewhere, l.warn, INNER) }
+        }
     }
     value_line(mut v, "lastset", "Password last set", time_of(o, "pwdLastSet"), l)
     if o.kind == .User { value_line(mut v, "ends", "Password has to be changed by", expiry_of(o), l) }

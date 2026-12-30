@@ -81,7 +81,7 @@ client did what.
 | **Snapshots of real virtual machines** | The state that they leave behind was imitated with files. One that is put back with its memory was not tried |
 | **Servers of different versions, one of them put back** | Only upgrades were tried with mixed versions |
 | **Size** | The console was tried with 10,000 objects. No server has held more in a test here, and none has run for weeks |
-| **Distance** | All servers and clients were on one machine. Slow or lossy connections between servers were not tried |
+| **Distance** | Slow, lossy and cut lines between servers are made up on one machine ([how](../tests/distance/run.py)). No two servers have stood in different places, and no computers or people were far away from their server |
 | **More than three servers** | Never tried |
 | **Two servers that are cut off from each other but both reached by people** | The guide says to switch the first one off. What happens if nobody does was thought through and not tried: both answer until they hear from each other |
 | **An attack on purpose** | Tests send damaged and crafted input, and reviews looked for ways in. But nobody has set out to break into a running server and reported on it. That round was planned for 30 December 2026 and **has not been done** |

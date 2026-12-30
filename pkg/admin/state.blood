@@ -242,6 +242,10 @@ pub struct Console {
     /// A question about them is under way.
     pub servers_asked: bool = false
     pub roles_gen: u64 = 0
+    /// When the last answer came, and the roles as far as they have arrived, with how many answers are still to come.
+    priv servers_at: u64 = 0
+    priv roles_new: Vec<(str, str)> = []
+    priv roles_left: u64 = 0
     pub app_news: Vec<AppNews> = []
     /// The names of all servers, and the entry of the one that answers.
     pub hosts: Vec<str> = []
