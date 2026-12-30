@@ -19,7 +19,7 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - `tls/ca.pem` of a new server can be read by every program that gets a copy. Before, only the owner could read it, and a copy keeps that.
 - The guide has a [list to try](docs/guide/web-applications.md#try-an-application) for any other application, and says to have applications remember people by `sub`. Otherwise somebody new who gets an old account name can get the files of the person before.
 
-**On upgrade:** upgrade every server. Each writes its public key into the directory when it starts. Then wait an hour, or start your applications again, before you move the shared address. The rights of a `ca.pem` that is there already do not change: `chmod 644`
+**On upgrade:** upgrade every server. Each writes its public key into the directory when it starts. Then start your applications again before you move the shared address, so that they have the keys of all servers. Nextcloud needs an hour, or [a command](docs/guide/app-nextcloud.md#when-another-server-takes-over). The rights of a `ca.pem` that is there already do not change: `chmod 644`
 the copies that you hand out.
 
 ## After commit `48b266a` of 30 December 2026
