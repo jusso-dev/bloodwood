@@ -341,9 +341,9 @@ pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, ho
                     try c.root_operation(v, mods)
                 } else {
                     match (try c.dit.resolve(dn)) {
-                        .Ok(id) => try {
-                            if mods.any({ m => dir.fold(m.attr) == "servicebindinginformation" }) { c.address_in_use(id, mods)? }
-                            c.dit.modify(v, id, mods, how)?
+                        .Ok(id) => {
+                            let doubt = if c.names_address(mods) { c.address_doubt(id, how) } else { "" }
+                            unless(doubt, try c.dit.modify(v, id, mods, how))
                         }
                         .Err(f) => .Err(f.clone())
                     }
@@ -357,16 +357,19 @@ pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, ho
             }
             .Delete { dn } => {
                 match (try c.dit.resolve(dn)) {
-                    .Ok(id) => try {
-                        c.address_in_use(id, [])?
-                        c.dit.delete(v, id, how)?
+                    .Ok(id) => {
+                        let doubt = c.address_doubt(id, how)
+                        unless(doubt, try c.dit.delete(v, id, how))
                     }
                     .Err(f) => .Err(f.clone())
                 }
             }
             .ModifyDn { dn, rdn, parent, .. } => {
                 match (try c.dit.resolve(dn)) {
-                    .Ok(id) => try c.dit.rename(v, id, rdn, parent, how)
+                    .Ok(id) => {
+                        let doubt = c.address_doubt(id, how)
+                        unless(doubt, try c.dit.rename(v, id, rdn, parent, how))
+                    }
                     .Err(f) => .Err(f.clone())
                 }
             }
@@ -380,6 +383,9 @@ pub fn Core.transact(mut c: Core, v: dir.Viewer, who: str, ops: Vec<ldap.Op>, ho
     c.finish(true)?
     for op in ops { c.log("change by $who: ${describe(op)}") }
 }
+
+/// What came of a change, or why it must not be. Whoever has no right to it hears that, and not the reason.
+priv fn unless(doubt: str, done: Result<(), dir.Fault>) -> Result<(), dir.Fault> { if done.is_ok() && !doubt.is_empty() { .Err(dir.fault(dir.UNWILLING, 0x57, doubt)) } else { done } }
 
 /// One line about a change, without any values.
 priv fn describe(op: ldap.Op) -> str {
@@ -411,15 +417,18 @@ priv struct Options {
     notify: bool = false
 }
 
-priv const CONTROLS: [str; 31] = [
+priv const CONTROLS: [str; 32] = [
     "1.2.840.113556.1.4.319", "1.2.840.113556.1.4.801", "1.2.840.113556.1.4.473", "1.2.840.113556.1.4.417",
     "1.2.840.113556.1.4.2064", "1.2.840.113556.1.4.2065", "1.2.840.113556.1.4.805", "1.2.840.113556.1.4.1339",
     "1.2.840.113556.1.4.1340", "1.2.840.113556.1.4.529", "1.2.840.113556.1.4.1413", "1.2.840.113556.1.4.619",
     "1.2.840.113556.1.4.1338", "1.2.840.113556.1.4.802", C_VLV, C_VLV_RESULT, C_ASQ, C_STATS,
     "1.2.840.113556.1.4.1948", "1.2.840.113556.1.4.2066", "1.2.840.113556.1.4.2206", "1.2.840.113556.1.4.2211", "1.2.840.113556.1.4.2239",
     "1.2.840.113556.1.4.2255", "1.2.840.113556.1.4.2256", "1.2.840.113556.1.4.2330", "1.2.840.113556.1.4.2354",
-    C_SYNC, C_SYNC_EX, "1.2.840.113556.1.4.528", C_ASSERT,
+    C_SYNC, C_SYNC_EX, "1.2.840.113556.1.4.528", C_ASSERT, C_ANYWAY,
 ]
+
+/// This server's own: change or take away the address of web applications although they have sessions by it.
+pub const C_ANYWAY: str = "2.25.226789364328980999206227386426424181753.13"
 
 priv const C_SYNC: str = "1.2.840.113556.1.4.841"
 priv const C_SYNC_EX: str = "1.2.840.113556.1.4.2090"
@@ -484,6 +493,7 @@ priv fn read_controls(list: Vec<ldap.Control>) -> Options fails { dir.Fault } {
             "1.2.840.113556.1.4.1413" => o.how.permissive = true
             _ if c.oid == C_VLV => o.window = .Some(ldap.decode_vlv(c.value) catch { _ => fail bad_control() })
             _ if c.oid == C_ASQ => o.through = .Some(ldap.decode_string(c.value) catch { _ => fail bad_control() })
+            _ if c.oid == C_ANYWAY => o.how.anyway = true
             _ if c.oid == C_STATS => o.stats = true
             _ if c.oid == C_ASSERT => o.only_if = .Some(ldap.decode_filter_value(c.value) catch { _ => fail bad_control() })
             _ if c.oid == C_SYNC || c.oid == C_SYNC_EX => {

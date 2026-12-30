@@ -138,7 +138,7 @@ fn Core.session_changes(mut c: Core, value: [u8]) -> (Vec<u8>, bool) needs { std
     out.push(if all { 1 } else { 0 })
     out.push_u64_le(c.dit.now.to_u64())
     put_records(mut out, give)
-    put(mut out, c.config.apps_trust)
+    put(mut out, if c.config.apps_trust.is_empty() { NO_TRUST } else { c.config.apps_trust })
     (out, all)
 }
 
@@ -155,12 +155,16 @@ fn Core.give_sessions(mut c: Core, v: dir.Viewer, value: [u8]) -> Vec<u8> needs 
 priv fn Core.take_mine(mut c: Core, list: Vec<(str, str)>) {
     let n: u64 = 0
     for r in list {
+        // The answer has to say what this server knows about each of them, also when that is nothing new here. Otherwise the
+        // other one takes it that this one is over.
+        let known = c.site.copies.changed.contains(r.0)
+        c.note_change(r.0)
         let ends = if (try std.json.decode<Kept>(r.1)).ok() is .Some(k) { k.ended > 0 || !k.over.is_empty() } else { false }
         if c.record_of(r.0) is .Some(k) {
             // It ended there, and only the news was lost.
             if !ends || k.ended > 0 || !k.over.is_empty() { continue }
             c.drop_record(r.0)
-        } else if c.site.copies.changed.contains(r.0) {
+        } else if known {
             // One that this server has known is over, if it is not there now.
             continue
         }
@@ -202,7 +206,8 @@ pub fn Core.take_sessions(mut c: Core, value: [u8]) -> bool fails { dir.Corrupt 
         if had is .Some(k) {
             if (k.at.clone() ?? "").is_empty() { continue }
             if std.json.encode(k) == x.1 { continue }
-            if c.site.copies.mine.contains(x.0) || c.keep_for_leader(x.0, k, true) { continue }
+            // What the other server has decided after it was asked about this one counts.
+            if !sent.contains(x.0) && (c.site.copies.mine.contains(x.0) || c.keep_for_leader(x.0, k, true)) { continue }
             c.drop_record(x.0)
         }
         if !x.1.is_empty() { let _ = c.take_record(x.0, x.1) }
@@ -232,14 +237,38 @@ priv fn Core.compare_mine(mut c: Core) {
     c.site.copies.seen = Map.new()
 }
 
-/// Up to when the server in charge knew the sessions as it took over, by its own words.
-fn Core.copied_at(c: Core) -> i64 {
-    let copied: i64 = std.i64.MAX
+/// One takeover of the address, as the entry has it: `copied=NUMBER TIME HOST`.
+struct Takeover {
+    /// They count up, because two can be in the same second.
+    number: i64
+    /// Up to when the new server knew the sessions, by its own words.
+    at: i64
+    host: str
+}
+
+fn Takeover.mark(t: Takeover) -> Vec<u8> { dir.text_bytes("copied=${t.number} ${t.at} ${t.host}") }
+
+/// The takeovers that are written down, the first one first.
+fn Core.takeovers(c: Core) -> Vec<Takeover> {
+    let out: Vec<Takeover> = []
     if c.dit.role_object(.Web) is .Some(id) { if c.dit.get(id) is .Some(o) { for m in c.texts(o, "keywords") {
         if !m.starts_with("copied=") { continue }
-        let when: str = m[7..m.find(" ") ?? m.len()].clone()
-        copied = dir.parse_i64(dir.text_bytes(when)) ?? copied
+        let f: Vec<str> = m[7..].clone().split(" ").map({ x => x.clone() })
+        if f.len() != 3 { continue }
+        let number = dir.parse_i64(dir.text_bytes(f[0])) ?? -1
+        let at = dir.parse_i64(dir.text_bytes(f[1])) ?? -1
+        if number >= 0 && at >= 0 { out.push(Takeover { number, at, host: f[2].clone() }) }
     } } }
+    out.sort_by({ a, b => a.number.cmp(b.number) })
+    out
+}
+
+/// Up to when the server that took over from this one knew the sessions. The address may have gone on to others since.
+fn Core.copied_at(c: Core) -> i64 {
+    let copied: i64 = std.i64.MAX
+    for t in c.takeovers() {
+        if t.host == c.host_name() { copied = std.i64.MAX } else if copied == std.i64.MAX { copied = t.at }
+    }
     copied
 }
 
@@ -278,17 +307,21 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     c.site.copies.full = false
     c.site.copies.seen = Map.new()
     // The same one again after a start is no takeover.
-    if marks.any({ m => m.starts_with("copied=") && m.ends_with(" $me") }) { return true }
+    let before = c.takeovers()
+    let last = before.len()
+    if last > 0 && before[last - 1].host == me { return true }
     let at = if c.site.copies.whole_at > 0 { c.site.copies.whole_at } else { newest }
     let next = marks.filter({ m => !m.starts_with("copied=") }).map({ m => dir.text_bytes(m) })
-    next.push(dir.text_bytes("copied=$at $me"))
+    // A server that was lost looks for the one that took over from it. After a week none of its sessions is left.
+    for i in 0u64..last { if before[i].at > c.dit.now - LINK_LIFE || (before[i].host != me && !before[i + 1..].any({ t => t.host == before[i].host })) { next.push(before[i].mark()) } }
+    next.push(Takeover { number: if last > 0 { before[last - 1].number + 1 } else { 1 }, at, host: me.clone() }.mark())
     c.dit.begin()
     let done = (try c.dit.modify(dir.Viewer.system(), id, [dir.Mod { kind: .Replace, attr: "keywords", values: next }], dir.How {})).is_ok()
     // The time of the copy stays known until it is written down.
     if (try c.finish(done)).is_err() || !done { return false }
     c.site.copies.whole_at = 0
     if at > 0 { c.log("it goes on with $open sessions of web applications and ${waiting.len()} sign-outs that wait, as they were at ${dir.format_time(at)}. Whoever signed in after that is not known here") }
-    else if marks.any({ m => m.starts_with("copied=") }) { c.log("IT KNOWS NO SESSIONS of web applications, because it never had a copy of them. Whoever is signed in there stays so until the application ends it") }
+    else if last > 0 { c.log("IT KNOWS NO SESSIONS of web applications, because it never had a copy of them. Whoever is signed in there stays so until the application ends it") }
     true
 }
 

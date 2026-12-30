@@ -26,6 +26,8 @@ priv fn Core.address_trouble(c: Core, address: str) -> str {
     openid.address_problem(address, own, c.dit.dns_domain(), hosts)
 }
 
+priv const NOT_SURE: str = "This server has not heard from another one since it started, so it cannot know whether another looks after the address now. Wait until it has. If all the others are lost, run 'bloodwood roles take all --seize' here first"
+
 /// Whether this server looks after the address now.
 pub fn Core.leads(c: Core) -> bool { c.dit.acts_as(.Web) }
 
@@ -67,11 +69,16 @@ pub fn Core.lead_problems(c: Core) -> Vec<str> {
     out
 }
 
+/// What the server in charge says when it has no such file. An empty answer is from before the first copy.
+priv const NO_TRUST: str = "none"
+
 /// What would not work if this server looked after the address, although people could sign in.
 fn Core.lead_warnings(c: Core) -> Vec<str> {
     let theirs = c.site.copies.their_trust.clone()
+    if c.lead_state() == "there" && c.pulls.any({ p => p.contains(" ${c.leader()} ") && p.contains(NO_ACCOUNT) }) { return ["${c.leader()} $NO_ACCOUNT. If this server has been removed from the domain, it must be switched off, and stay off"] }
     if c.lead_state() != "there" || theirs.is_empty() || theirs == c.config.apps_trust { return [] }
-    let what: str = if c.config.apps_trust.is_empty() { "is missing here" } else { "is another one than at ${c.leader()}" }
+    if theirs == NO_TRUST && c.config.apps_trust.is_empty() { return [] }
+    let what: str = if theirs == NO_TRUST { "is here, and not at ${c.leader()}" } else if c.config.apps_trust.is_empty() { "is missing here" } else { "is another one than at ${c.leader()}" }
     ["tls/applications.pem $what. It says whose certificates to trust when applications are told of sign-outs, so some may not hear of them"]
 }
 
@@ -110,19 +117,41 @@ priv fn Core.by_own_address(c: Core) -> Vec<str> {
     out
 }
 
-/// Once a second: make up for what could not be saved.
-pub fn Core.tend_unsaved(mut c: Core) needs { Store, std.sys.Random } { if c.site.led_unsaved && c.leads() { c.site.led_unsaved = !c.begin_leading() } }
+/// Now and then: make up for what could not be saved.
+pub fn Core.tend_unsaved(mut c: Core) needs { Store, std.sys.Random } {
+    // Every try that fails is in the log.
+    if c.site.led_unsaved == 0 || c.dit.now < c.site.led_unsaved || !c.leads() { return }
+    c.site.led_unsaved = if c.begin_leading() { 0 } else { c.dit.now + 60 }
+}
 
-/// Why the address cannot be changed or taken away now. Applications would take no notice of what ends their sessions by the old
-/// address. An administrator can say that it does not matter, with the mark `anyway`.
-pub fn Core.address_in_use(c: Core, id: u64, mods: Vec<dir.Mod>) fails { dir.Fault } {
-    if c.dit.role_object(.Web) != .Some(id) { return }
+/// Whether a change touches what makes the entry the address.
+fn Core.names_address(c: Core, mods: Vec<dir.Mod>) -> bool {
+    let address = c.dit.schema.attr_id("serviceBindingInformation")
+    let kind = c.dit.schema.attr_id("serviceClassName")
+    mods.any({ m => {
+        let id = c.dit.schema.attr_id(m.attr[..m.attr.find(";") ?? m.attr.len()])
+        id.is_some() && (id == address || id == kind)
+    } })
+}
+
+/// Why an object cannot be changed or taken away now: it is the address, or a folder around it. Applications would take no notice
+/// of what ends their sessions by the old address. Empty when nothing is in the way. An administrator can say that the
+/// sessions do not matter.
+fn Core.address_doubt(c: Core, id: u64, how: dir.How) -> str {
+    let .Some(at) = c.dit.role_object(.Web) else { return "" }
+    let inside = false
+    loop {
+        if at == id { inside = true }
+        let .Some(o) = c.dit.get(at) else { break }
+        if inside || o.parent == at || o.parent == 0 { break }
+        at = o.parent
+    }
+    if !inside { return "" }
+    // Another server may look after it by now, and this would take the address away from under it.
+    if c.dit.has_role(.Web) && !c.leads() { return NOT_SURE }
     let n = c.shared_counts()
-    if n == (0, 0) { return }
-    let marks: Vec<str> = if c.dit.get(id) is .Some(o) { c.texts(o, "keywords") } else { [] }
-    for m in mods { if dir.fold(m.attr) == "keywords" { for v in m.values { marks.push(dir.bytes_text(v)) } } }
-    if marks.contains("anyway") { return }
-    fail dir.fault(dir.UNWILLING, 0x57, "Applications have ${n.0} sessions by this address, and ${n.1} sign-outs wait to be told")
+    if n == (0, 0) || how.anyway { return "" }
+    "Applications have ${n.0} sessions by this address, and ${n.1} sign-outs wait to be told"
 }
 
 /// Whenever something changed: say when this server begins or stops looking after the address, and lead the name in DNS here.
@@ -133,8 +162,8 @@ pub fn Core.tend_address(mut c: Core) needs { Store, std.sys.Random } {
     if mine != c.site.led {
         if !mine.is_empty() {
             c.log("this server looks after $mine now")
-            // Tried again a second later. What it writes down is for the server that comes back.
-            c.site.led_unsaved = !c.begin_leading()
+            // Tried again a minute later. What it writes down is for the server that comes back.
+            c.site.led_unsaved = if c.begin_leading() { 0 } else { c.dit.now + 60 }
             for p in c.lead_problems() { c.log("but nobody can sign in to web applications there yet: $p") }
         } else { c.log("this server does not look after ${c.site.led} any more") }
         c.site.led = mine.clone()

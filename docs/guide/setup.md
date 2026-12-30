@@ -202,16 +202,27 @@ That line is right and needs no action. From then on nothing that it does can be
 before. New accounts get numbers from 100,000 further on, so that none gets the security identifier of an account
 that was made after the backup and is lost now.
 
-Then:
+Sign in, and look at a few accounts: `bloodwood user list`. If all your servers are gone, [take the roles](servers.md#all-servers-are-gone) next. Then go
+through what the backup does not know.
 
-1. Sign in, and look at a few accounts: `bloodwood user list`.
-2. Whatever changed after the backup is gone, unless another server has it. That goes for policy files as well.
-   People have the password again that they had then.
-3. A computer that joined after the backup, or changed its own password since (Windows does that every 30 days),
-   cannot sign in, unless another server knows its newer password. Join it again.
-4. A program that follows changes with DirSync is told once that its cookie is not valid, and starts again.
-5. Whoever signed in to a [web application](web-applications.md#when-the-server-stops-or-is-gone) after the backup was made is not
-   known here. If somebody must not have access any more, end their session in the application.
+### What changed after the backup
+
+Whatever changed after the backup is gone, unless another server has it. **The server cannot tell you what that was.** Ask the people team, look
+through your tickets and mail, and go through this list. The first two lines come first, because they let somebody in:
+
+| Since the backup | It is now | Do this |
+|---|---|---|
+| **Somebody left, and you disabled them** | **Enabled again, with their old password** | [Disable them](accounts.md#somebody-leaves) again, before you tell anybody that people can sign in |
+| You took somebody out of a group, or limited an application to a group | They are in it again, and the limit is gone | Do it again |
+| Somebody started, and you made their account | Gone | Make it again. It is a new account: give it its groups, and whatever it had rights to by itself. In an application it may count as somebody new |
+| Somebody changed their password, or you reset it | They have the one from before, which they may not remember | [Reset it](accounts.md#users). If the old one had leaked, do that at once |
+| You replaced the [secret of an application](web-applications.md#replace-a-secret-while-people-work) | The old one counts, so the application says that its secret is wrong | Make a new one, and give it to the application. Do not put the old one back there, least of all if it had leaked |
+| Somebody signed in to a [web application](web-applications.md#when-the-server-stops-or-is-gone) | Not known here, so nothing here ends that session | If somebody must not have access any more, end their sessions in the application |
+| A computer joined, or changed its own password. Windows does that every 30 days | It cannot sign in | Join it again |
+| You changed Group Policy, a password policy, DNS or the `bloodwood.conf` | As it was | Do it again |
+| You replaced the server's certificate | The old one is back | [Replace it](sign-in-address.md#prepare-it-on-a-quiet-day) again, and hand out its `ca.pem` |
+
+A program that follows changes with DirSync is told once that its cookie is not valid, and starts again by itself.
 
 **A backup that is older than 180 days** (`tombstoneLifetime`) must not go back into a domain with other servers.
 They have forgotten what was deleted meanwhile, so the old copy would still have it. They refuse such a server and

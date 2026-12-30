@@ -93,13 +93,17 @@ priv fn new_marks(have: Vec<str>, next: Vec<str>) -> Vec<dir.Mod> {
     out
 }
 
+priv fn insisting(a: Args) -> Vec<ldap.Control> { if a.option("anyway").is_some() { [ldap.Control { oid: dc.C_ANYWAY.clone(), critical: true }] } else { [] } }
+
 /// Refuse to change or take away the address while applications have sessions by it, unless somebody insists.
 priv fn Client.address_is_free(mut c: Client, a: Args, what: str) needs { std.sys.Net } fails { Failure } {
     if a.option("anyway").is_some() { return }
     let lines = dir.bytes_text(c.ask(dc.OP_APPS, [])?).lines().map({ l => l.split("\t") }).filter({ f => f.len() == 4 })
+    // Then the server refuses, and says what to do first.
+    if lines.any({ f => f[0] == "@" && f[3] == "unsure" }) { return }
     let elsewhere = lines.any({ f => f[0] == "@" && f[3] != "here" })
     if elsewhere && !lines.any({ f => f[0] == "%" && f[1] != "0" }) { fail failure("This server does not know whether applications have sessions by the address. Run this on the server that looks after it, or add --anyway") }
-    for f in lines { if f[0] == "#" && (f[1] != "0" || f[2] != "0") { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. $what. Set the applications up with another address first, and wait until people have signed in anew. To do it all the same, add --anyway, and end the old sessions in the applications") } }
+    for f in lines { if f[0] == "#" && (f[1] != "0" || f[2] != "0") { fail failure("Applications have ${f[1]} sessions by this address, and ${f[2]} sign-outs wait to be told. $what. They count until they end, or for seven days. The way to do it now: add --anyway, and then end the old sessions in the applications, for example by starting each one again") } }
 }
 
 /// Show the address that web applications share, or set it, and have this server look after it.
@@ -110,8 +114,7 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
         if next == "none" {
             if !there { fail failure("Web applications share no address") }
             c.address_is_free(a, "Without the address nobody ends these sessions or tells the applications any more")?
-            if a.option("anyway").is_some() { c.modify(entry, [dir.Mod { kind: .Add, attr: "keywords", values: [b"anyway"] }]) catch { Failure { .. } => {} } }
-            c.call(.Delete { dn: entry }, [])?
+            c.call(.Delete { dn: entry }, insisting(a))?
             say("There is no shared address any more. Applications that were set up with it cannot sign anybody in until they have the address of a server")
             return
         }
@@ -122,8 +125,7 @@ priv fn Client.shared_address(mut c: Client, p: Place, home: str, at: str, a: Ar
         if there {
             c.address_is_free(a, "Applications that have the new address take no notice of what ends a session by the old one")?
             let mods: Vec<dir.Mod> = [dir.Mod { kind: .Replace, attr: "serviceBindingInformation", values: [dir.text_bytes(next)] }]
-            if a.option("anyway").is_some() { mods.push(dir.Mod { kind: .Add, attr: "keywords", values: [b"anyway"] }) }
-            c.modify(entry, mods)?
+            c.call(.Modify { dn: entry.clone(), mods }, insisting(a))?
             say("The shared address is $next now. Applications that were set up with the one before need this one")
         } else {
             if c.find("CN=Services,${p.config}", 1, equal("cn", dc.APP_FOLDER), ["cn"], [])?.is_empty() { c.call(.Add { dn: at.clone(), attrs: [dir.put("objectClass", "container")] }, [])? }

@@ -107,7 +107,7 @@ role or still answers, and it cannot remove the server that you run it on.
   with [an address for all servers](sign-in-address.md), and end its old sessions in the application itself. This matters most for people who
   have just left.
 
-**Never start the lost server again.** To replace it, [join a new one](#add-a-server) with an empty folder. It can have
+**Never start the lost server again.** If somebody did, see [below](#one-of-the-old-servers-comes-back). To replace it, [join a new one](#add-a-server) with an empty folder. It can have
 the same name.
 
 | Command | What it does |
@@ -199,15 +199,39 @@ here, because nobody is left who knows better. If the machine has another addres
 mv lab broken
 cp -Rp backup-of-dc2 lab
 bloodwood serve --home lab
-# In another window: take every role, and remove all the other servers.
+# In another window: take every role. Do this first. Until then the server holds back, and web applications cannot sign anybody in.
 bloodwood roles take all --seize --home lab
+# Then remove each of the others.
 bloodwood server list --home lab
 bloodwood server remove dc1 --home lab
 ```
 
-People can sign in as soon as it runs. Accounts can be made once it has the roles. DNS has a new address of this server
-once the others are removed. Then join new servers with
-empty folders. **Do not put back the backup of a second server.** The new ones get everything from the first.
+People can sign in as soon as it runs. Accounts can be made, and web applications with a [shared address](sign-in-address.md) sign people in, once it has the
+roles. DNS has a new address of this server once the others are removed.
+
+Then:
+
+1. **Go through [what changed after the backup](setup.md#what-changed-after-the-backup).** Whoever left since then is enabled again.
+2. [Join new servers](#add-a-server) with empty folders. **Do not put back the backup of a second server.** The new ones get everything from the first.
+3. With web applications, [prepare the new server](sign-in-address.md#prepare-it-on-a-quiet-day) to take over. The applications have to trust its `ca.pem` too.
+4. Make a new backup.
+
+If somebody has already tried something, look at where you are: `bloodwood roles` and `bloodwood server list` say who has which role, `bloodwood app address` says what
+web applications use, and the server's log has every change since its start. The steps above can be done again, also when some of them are done. If in doubt, start over
+with a fresh copy of the backup: what counts is that only one copy runs, and that the backup itself is never started.
+
+### One of the old servers comes back
+
+Say its disk could be read after all, or it was only switched off. **Switch it off again.** It has been removed, so it gets nothing from the others and gives them nothing.
+But it still answers whoever has its address, with accounts and passwords as they were on its last day. At the others `sign-in failed for 'DC2$'` is in the log every few seconds, and on it
+`bloodwood repl` says:
+
+```text
+refused: it has no account of this server. Either this server has been removed from the domain: then switch it off, and leave it off. …
+```
+
+It cannot be taken back into the domain, even if it knows more than the backup did. **To look something up** that was lost, start a copy of its folder on a machine that has no network, and
+read there what you need, for example `bloodwood user list` or `bloodwood group show Operations`. Type that into the running domain. Do not carry over whole files.
 
 ## A server that starts alone
 
@@ -225,6 +249,7 @@ heard from one, because they may have been seized meanwhile. `roles take … --s
 | `repl` says that it waits for something | [A snapshot or backup was put back](#a-snapshot-was-put-back) |
 | `repl` says that a server was away for too long | [Remove it and join a new one](#a-server-that-was-away) |
 | Clients are slow since a server was lost | It is still in DNS. [Remove it](#a-server-that-is-gone-for-good) |
+| `repl` says `it has no account of this server` | That server has been [removed](#one-of-the-old-servers-comes-back). Switch it off |
 | The clocks differ | Set them right. Kerberos refuses clients that are off, and the later of two changes wins by the clock |
 
 **Limits:** all servers belong to one domain. There are no read-only ones, no child domains, no

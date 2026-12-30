@@ -328,3 +328,9 @@ test "what cannot be saved about the policy files is not said, and is made up fo
         }
     }
 }
+
+test "a server that others have no account of is told what that means" {
+    let said = why_refused("80090308: LdapErr: DSID-0C090400, comment: AcceptSecurityContext error, data 525, v4f7c")
+    assert said.contains(NO_ACCOUNT) && said.contains("switch it off")
+    assert why_refused("000020AF: something else") == "000020AF: something else"
+}

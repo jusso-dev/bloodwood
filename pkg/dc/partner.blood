@@ -204,15 +204,25 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
     }
 }
 
+/// What another server says when it has no account of this one. Its own words are a number that Windows uses.
+pub const NO_ACCOUNT: str = "has no account of this server"
+
+/// Why another server refused, in words that somebody can act on.
+pub fn why_refused(text: str) -> str {
+    if !text.contains("data 525,") { return text.clone() }
+    "it $NO_ACCOUNT. Either this server has been removed from the domain: then switch it off, and leave it off. Or the other one was put back from a backup that is older than this server: then remove this one there, and join a new one"
+}
+
 /// The host name of the server with an invocation id.
 priv fn Core.server_named(c: Core, invocation: sec.Guid) -> str {
-    for id in c.dit.lookup(dir.A_INVOCATION_ID, invocation.b) {
-        if c.dit.get(id) is .Some(o) { if c.dit.get(o.parent) is .Some(s) { return s.text(dir.A_DNS_HOST_NAME) } }
-    }
-    for id in c.dit.all_ids() {
-        if c.dit.get(id) is .Some(o) {
-            if o.first(dir.A_INVOCATION_ID) == .Some(invocation.b.to_vec()) { if c.dit.get(o.parent) is .Some(s) { return s.text(dir.A_DNS_HOST_NAME) } }
-        }
+    let found: Vec<u64> = c.dit.lookup(dir.A_INVOCATION_ID, invocation.b).map({ x => x })
+    for id in c.dit.all_ids() { if c.dit.get(id) is .Some(o) { if o.first(dir.A_INVOCATION_ID) == .Some(invocation.b.to_vec()) { found.push(id) } } }
+    for id in found {
+        if c.dit.get(id) is .Some(o) { if c.dit.get(o.parent) is .Some(s) {
+            let name = s.text(dir.A_DNS_HOST_NAME)
+            // What is left of a server that was removed has no name any more.
+            return if name.is_empty() { "a removed server" } else { name }
+        } }
     }
     "a retired server"
 }

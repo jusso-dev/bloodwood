@@ -458,7 +458,7 @@ def lost(lab):
     b.stop()
     copy(b.home, lab.dir / "copy")
     a.kill()
-    shutil.rmtree(a.home)
+    shutil.move(a.home, lab.dir / "ruined")
     shutil.rmtree(b.home)
     copy(lab.dir / "copy", b.home)
     # The machine has another address.
@@ -479,6 +479,13 @@ def lost(lab):
     people(c, "second", 2)
     lab.check("the new one makes accounts too", soon(lambda: knows(b, "second", 2)))
     nobody_twice(lab, b, c)
+    # Somebody has got the first one's disk to run again, and switches it on.
+    shutil.move(lab.dir / "ruined", a.home)
+    lab.must("the server that was removed is started by mistake", a.start(), a.said())
+    lab.check("it says what is the matter", soon(lambda: "it has no account of this server" in a.do("repl")) and "switch it off" in a.do("server", "list"), a.do("repl"))
+    a.run("user", "add", "ghost0", given="Tall-Fern-Bark-31")
+    lab.check("and gives the others nothing", b.run("user", "add", "third0", given="Tall-Fern-Bark-31")[0] and soon(lambda: knows(c, "third")) and not any(x.run("user", "show", "ghost0")[0] for x in (b, c)) and "dc1" not in b.do("server", "list"), b.said())
+    lab.check("nor gets anything", not knows(a, "third"), a.said())
 
 
 def killed(lab):
@@ -1055,6 +1062,8 @@ def loses(lab, a, b, wiki, rota, shared):
     lab.must("the lost server is started by mistake", a.start(), a.said())
     lab.check("alone, it does not take up the address again", "has just started and is not sure" in (Browser(a, shared).ask("password", name="ann", password=ANN)[1].get("problem", "")) and not ann_try(a, shared), a.said())
     lab.check("and says so", "waits until it has heard from another one" in a.do("app", "address"), a.do("app", "address"))
+    good, said = a.run("app", "address", "none", "--anyway")
+    lab.check("nor can anybody take the address away there, from under the other", not good and "has not heard from another one" in said, said)
     lab.must("the second one is back", b.start(), b.said())
     lab.check("the first gives way", soon(lambda: "looked after by dc2.corp.example.test" in a.do("app", "address"), 60), a.do("app", "address") + a.said())
     lab.check("and exactly one of them answers", soon(lambda: Browser(b, shared).sign_in("bea", ANN), 60) and not Browser(a, shared).sign_in("bea", ANN), b.said() + a.said())

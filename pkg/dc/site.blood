@@ -65,7 +65,7 @@ pub struct Site {
     /// The shared address while this server looks after it, and what was last said about its name in DNS.
     priv led: str = ""
     priv dns_said: str = ""
-    priv led_unsaved: bool = false
+    priv led_unsaved: i64 = 0
     /// Why an application could not be told, by its name.
     priv troubles: Map<str, str> = Map.new()
 }

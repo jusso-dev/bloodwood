@@ -144,9 +144,10 @@ pub fn Console.offer_seizure(mut c: Console) {
 /// Why the address should stay as it is: applications would take no notice of what ends their sessions by it. The server refuses then, too.
 priv fn Console.address_doubt(c: Console) -> Option<str> {
     let p = c.provider
+    if p.state == "unsure" { return .Some("This server has not heard from another one since it started, so another may look after the address by now. Wait until it has. If all the others are lost, press Have ${shown(p.host)} look after it first.") }
     if p.state != "here" && p.copied_at == 0 { return .Some("This server does not know whether applications have sessions by this address. Do this at ${if p.leader.is_empty() { "the server that looks after it" } else { shown(p.leader) }}.") }
     if p.open == "0" && p.waiting == "0" { return .None }
-    .Some("Applications have ${shown(p.open)} sessions by this address, and ${shown(p.waiting)} sign-outs wait to be told. Set the applications up with another address first, and wait until people have signed in anew.")
+    .Some("Applications have ${shown(p.open)} sessions by this address, and ${shown(p.waiting)} sign-outs wait to be told. They count until they end, or for seven days. If it cannot wait, run bloodwood app address with --anyway on the server, and then end the old sessions in the applications.")
 }
 
 pub fn Console.ask_drop_address(mut c: Console) {

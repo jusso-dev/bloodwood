@@ -357,7 +357,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             return
         }
         if outcome.code != 0 && !(c.step is .Telling | .AskingRids) {
-            let said = "refused: ${outcome.text}"
+            let said = "refused: ${dc.why_refused(outcome.text)}"
             // Once is enough, or this fills the log for as long as it lasts.
             if l.pulls[c.partner].last != said { l.core.log("replication from $host $said") }
             l.pulls[c.partner].last = said
@@ -524,7 +524,7 @@ priv fn Loop.errand_reply(mut l: Loop, mut c: Conn, move e: Errand, outcome: lda
     let problem: Option<dir.Fault> = .None
     let over = false
     if outcome.code != 0 {
-        problem = .Some(dc.role_kept("$host refused: ${outcome.text}"))
+        problem = .Some(dc.role_kept("$host refused: ${dc.why_refused(outcome.text)}"))
         over = true
     } else if c.step is .TakingRole && c.asked_as != l.core.dit.invocation {
         // The role comes with the next replication, if it was given already.
@@ -641,7 +641,7 @@ pub fn ask_partner(p: dc.Partner, user: str, password: str, op: ldap.Op) -> Vec<
                 taken += n
                 if reply.reply is .Result { outcome, value, .. } {
                     if outcome.code != 0 {
-                        answer = .Err(failure("${p.host} refused: ${outcome.text}"))
+                        answer = .Err(failure("${p.host} refused: ${dc.why_refused(outcome.text)}"))
                         break
                     }
                     if reply.id == 2 {

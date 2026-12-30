@@ -18,6 +18,9 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
   It also says when `tls/applications.pem` is missing there, and which applications still sign in by the server's own address, because those would stop with it.
 - The address is not changed or given up while applications have sessions by it, unless you add `--anyway`. Nobody could end those afterwards.
 - In the console, **Web applications** says who looks after the address. **Shared address…** sets it, moves it to the server that you are signed in to, and takes it over from a lost one after asking whether that is really off.
+- After a restore, the guide lists [what the backup does not know](docs/guide/setup.md#what-changed-after-the-backup), beginning with whoever left since then, because they are enabled again.
+- A server that was removed and is started again says that it was removed, and to switch it off. Before, `repl` and the log only had `data 525`.
+- A server that has not heard from another one since its start refuses to change or give up the shared address, because another may look after it by now.
 - `bloodwood new-certificate NAME` replaces a server's own certificate, for example to add the name of the address. New servers name `id` in their domain by themselves.
 
 **On upgrade:** nothing changes until you set an address. Upgrade every server before you do. Applications that were set up with a server's own address go on as before.

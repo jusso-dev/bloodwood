@@ -23,6 +23,8 @@ pub struct How {
     pub owner: Option<sec.Sid> = .None
     /// The connection is encrypted, so it may carry a password.
     pub is_private: bool = false
+    /// Change or take away the address of web applications although they have sessions by it.
+    pub anyway: bool = false
     pub legacy: Legacy = Legacy {}
 }
 
