@@ -1816,6 +1816,14 @@ test "applications know the key of whoever could take over before it signs, and 
         b.seize_role(dir.Viewer.system(), .Web)?
         b.tend_address()
         assert b.leads() && b.published_keys(key(2)) == [key(2)]
+        // How often a server asks has nothing to do with its key, and stays.
+        a.every = 15
+        a.tend_signing_key(key(1))
+        a.dit.begin()
+        a.forget_key(a.dit.heads.dsa)?
+        let _ = a.dit.commit()
+        assert a.key_entry(a.dit.heads.dsa) is .Some(e) && e.1 == ["every=15"]
+        a.every = 0
         // It comes back, gives way, and is one of those that could take over again.
         passes_on(mut a, mut b)?
         a.tend_address()

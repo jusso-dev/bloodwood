@@ -51,6 +51,7 @@ priv fn Pull.missed(mut p: Pull) {
 /// has been removed.
 pub fn Loop.follow_directory(mut l: Loop) {
     let (hosts, known) = l.core.other_servers()
+    l.core.watch_others(hosts)
     for i in 0..l.pulls.len() { l.pulls[i].retired = !hosts.contains(dir.fold(l.pulls[i].partner.host)) }
     for p in known {
         let at: Option<u64> = .None
@@ -82,6 +83,7 @@ pub fn Loop.start_over(mut l: Loop) {
 pub fn Loop.compare_again(mut l: Loop) {
     for i in 0..l.pulls.len() {
         l.pulls[i].compared = false
+        l.pulls[i].files_next = l.pulls[i].copying
         l.pulls[i].tried = false
         l.pulls[i].next = l.tick
         l.pulls[i].again = l.pulls[i].busy
@@ -160,8 +162,8 @@ priv const ERRAND_NS: u64 = 20_000_000_000
 /// How long a partner that has signed this server in may stay silent. It may have to hash a large
 /// SYSVOL before it can say anything about files.
 priv const WORK_NS: u64 = 300_000_000_000
-/// The same for everything else, which it answers at once. When the line is cut, nothing says so, and no other pull begins before
-/// this one is given up.
+/// The same for changes, which it sends at once. When the line is cut, nothing says so, and no other pull begins before this one is
+/// given up. Files have a connection of their own by then and hold up nothing.
 priv const REPLY_NS: u64 = 30_000_000_000
 priv const MAX_ROUNDS: u64 = 64
 
@@ -212,7 +214,7 @@ priv fn Loop.no_contact(mut l: Loop, i: u64, slot: u64, age: u64, role: dir.Role
 pub fn Loop.tend_partners(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let now = std.sys.Clock.now()
     for i in 0..l.conns.len() {
-        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { c.kind is .Partner && now - c.last_ns > (if c.nudge || c.step is .Connecting | .SigningIn { SHAKE_NS } else if c.step is .Copying { WORK_NS } else { REPLY_NS }) } } else { false }
+        let late = if l.conns[i] is .Some(c) { if c.errand is .Some(e) { now >= e.until_ns } else { c.kind is .Partner && now - c.last_ns > (if c.nudge || c.step is .Connecting | .SigningIn { SHAKE_NS } else if c.step is .Copying | .Checking { WORK_NS } else { REPLY_NS }) } } else { false }
         if !late { continue }
         if std.mem.replace(mut l.conns[i], .None) is .Some(c) {
             l.pull_ended(c)
@@ -270,7 +272,6 @@ pub fn Loop.start_pulls(mut l: Loop, mut poller: std.sys.Poller) needs { std.sys
         }
     }
     l.core.pulls = l.pulls.filter({ p => !p.retired }).map({ p => "pulls from  ${p.partner.host}  ${p.partner.address}  ${p.last}${if p.last.starts_with("in step") || p.heard_at == 0 { "" } else { ", last heard from at ${dir.format_time(p.heard_at)}" }}" })
-    l.core.every = l.interval
 }
 
 /// The TCP connection is up: start TLS.
@@ -361,7 +362,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
             return
         }
         if outcome.code != 0 && !(c.step is .Telling | .AskingRids) {
-            let said = "refused: ${dc.why_refused(outcome.text)}"
+            let said = "refused: ${dc.one_line(dc.why_refused(outcome.text))}"
             // Once is enough, or this fills the log for as long as it lasts.
             if l.pulls[c.partner].last != said { l.core.log("replication from $host $said") }
             l.pulls[c.partner].last = said
@@ -406,7 +407,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                         }
                     }
                     .Err(f) => {
-                        let said = "failed: ${f.text}"
+                        let said = "failed: ${dc.one_line(f.text)}"
                         if l.pulls[c.partner].last != said { l.core.log("replication from $host $said") }
                         l.pulls[c.partner].last = said
                         // Its files are no better than its directory.
@@ -444,8 +445,9 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                 }
                 c.step = .Done
                 c.closing = true
-                // Files that came from another server meanwhile may be newer than these. Compare again.
-                if dc.files_look() != .Some(c.asked_look) {
+                // Files that came from another server meanwhile may be newer than these, and the changes that arrived meanwhile may
+                // have told this server that it had gone back in time. Compare again.
+                if dc.files_look() != .Some(c.asked_look) || c.asked_as != l.core.dit.invocation {
                     l.pulls[c.partner].again = true
                     return
                 }
@@ -453,6 +455,7 @@ pub fn Loop.partner_reply(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, 
                 if news is .Some(n) {
                     if n.keep {
                         l.pulls[c.partner].compared = true
+                        l.pulls[c.partner].files_said = ""
                         return
                     }
                     let why: str = if !dc.has_changes(value) { "" } else if n.aside && !l.keep_files() { "those here cannot be kept aside first" } else { "" }
@@ -493,9 +496,20 @@ priv fn Loop.ask_files(mut l: Loop, mut c: Conn) needs { dc.Store, dc.Files, std
     // The owner of the SYSVOL files also gets a list of what is here. After this server has gone back
     // in time, anybody does: whoever has them all has newer ones.
     if l.core.dit.past.files_stale || !l.core.dit.has_role(.Pdc) && dir.fold(l.core.pdc_host()) == dir.fold(host) {
+        // It takes as long as it takes, so the changes do not wait for it. One copy at a time is enough.
+        if l.pulls[c.partner].copying {
+            l.pulls[c.partner].files_next = true
+            c.step = .Done
+            c.closing = true
+            return
+        }
         c.step = .Copying
         if l.core.files_request() is .Some((list, look)) {
             c.asked_look = look
+            c.copies = true
+            l.pulls[c.partner].copying = true
+            l.pulls[c.partner].busy = false
+            if l.pulls[c.partner].again { l.pulls[c.partner].next = l.tick }
             queue(mut c, 4, .Extended { oid: dc.OP_FILES, value: list })
             return
         }
@@ -586,6 +600,19 @@ pub fn Loop.pull_ended(mut l: Loop, c: Conn) {
     if c.asks { return l.checks_ended(c) }
     // An errand that is done has nothing to do with the regular pulls.
     if c.fetched { return }
+    if c.copies {
+        l.pulls[c.partner].copying = false
+        if c.step is .Copying {
+            let said = "did not send all SYSVOL files before the connection was lost"
+            if l.pulls[c.partner].files_said != said { l.core.log("${l.pulls[c.partner].partner.host} $said") }
+            l.pulls[c.partner].files_said = said
+        }
+        if l.pulls[c.partner].again || l.pulls[c.partner].files_next {
+            l.pulls[c.partner].files_next = false
+            l.pulls[c.partner].next = l.tick
+        }
+        return
+    }
     l.pulls[c.partner].busy = false
     if l.pulls[c.partner].again { l.pulls[c.partner].next = l.tick }
     l.pulls[c.partner].tried = true

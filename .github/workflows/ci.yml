@@ -47,7 +47,9 @@ jobs:
           tests/lifecycle/old.sh
           tests/lifecycle/run.py
       - name: Two servers with a slow, lossy and then a cut line between them
-        run: sudo --preserve-env=PATH tests/distance/run.py --day 20 --cut 45 --probes 3
+        run: |
+          sudo modprobe sch_netem || { sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" && sudo modprobe sch_netem; }
+          sudo --preserve-env=PATH tests/distance/run.py --day 20 --cut 75 --probes 3 --must
       - name: The steps in the documentation work
         run: tests/docs/run.py
       - name: Roadmap statuses are valid

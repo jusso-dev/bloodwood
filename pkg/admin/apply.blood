@@ -11,6 +11,7 @@ priv fn leaves(m: Msg) -> bool {
 }
 
 pub fn Console.apply(mut c: Console, move m: Msg) {
+    c.used_ms = c.now_ms
     if c.phase == .Ready && c.dirty() && c.held.is_none() && leaves(m) {
         c.held = .Some(move m)
         return

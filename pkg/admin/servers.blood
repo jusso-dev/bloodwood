@@ -10,6 +10,13 @@ pub struct Neighbour {
     /// When it last asked for changes, and how many it had not confirmed since.
     pub asked: i64 = 0
     pub lacks: u64 = 0
+    /// Since when it asks and has not taken what it was given, which is so when it cannot save anything.
+    pub stuck: i64 = 0
+    /// How often it asks, or 0 when it does not say.
+    pub every: i64 = 0
+    /// Since when this server knows of it, and whether it has only just joined.
+    pub since: i64 = 0
+    pub fresh: bool = false
 }
 
 pub struct Servers {
@@ -19,30 +26,42 @@ pub struct Servers {
     pub host: str = ""
     pub now: i64 = 0
     pub every: i64 = 0
-    pub started: i64 = 0
     pub others: Vec<Neighbour> = []
-    /// What each server does for the domain: its host name in lower case, and the names of its roles.
+    /// What each server does for the domain: its name without the domain, in lower case, and the names of its roles.
     pub roles: Vec<(str, str)> = []
 }
 
 /// How often to look, with the page open and without.
 priv const LOOK_MS: u64 = 5000
 priv const GLANCE_MS: u64 = 60000
+/// Without anybody at the console it stops looking, or the server would never sign out a console that somebody has walked away from.
+priv const WATCHED_MS: u64 = 600_000
+priv const GLANCED_MS: u64 = 120_000
+/// Seconds that a server may take to join before it is a matter for somebody.
+priv const JOINS: i64 = 3600
 
-/// The seconds after which silence means something. A server asks every few seconds or minutes, as its settings say.
-pub fn Servers.patience(s: Servers) -> i64 { 3 * s.every + 60 }
+/// The seconds after which silence means something, for a server that asks every so many.
+priv fn patience(every: i64) -> i64 { 3 * every + 60 }
 
-/// What came before the start does not count, so the wait begins there.
-pub fn Servers.unheard(s: Servers, n: Neighbour) -> bool { s.now - std.num.max(n.heard, s.started) > s.patience() }
+/// Whether it has just joined and has not begun. It fetches the whole directory first, and somebody has to start it.
+pub fn Servers.joining(s: Servers, n: Neighbour) -> bool { n.fresh && n.asked == 0 && s.now - n.since <= JOINS }
 
-pub fn Servers.silent(s: Servers, n: Neighbour) -> bool { s.now - std.num.max(n.asked, s.started) > s.patience() }
+/// This server does not hear from it. What was before this one knew of it does not count, so the wait begins there.
+pub fn Servers.unheard(s: Servers, n: Neighbour) -> bool { !s.joining(n) && s.now - std.num.max(n.heard, n.since) > patience(s.every) }
+
+/// It does not hear from this server: it does not ask, or asks and cannot keep what it is given.
+pub fn Servers.silent(s: Servers, n: Neighbour) -> bool {
+    let last = if n.stuck > 0 { n.stuck } else { std.num.max(n.asked, n.since) }
+    !s.joining(n) && s.now - last > patience(if n.every > 0 { n.every } else { s.every })
+}
 
 /// The servers that are out of touch in one direction or both.
 pub fn Servers.away(s: Servers) -> Vec<Neighbour> { s.others.filter({ n => s.unheard(n) || s.silent(n) }) }
 
 pub fn Servers.role_words(s: Servers, host: str) -> str {
     let out: Vec<str> = []
-    for r in s.roles { if r.0 == std.text.lower(host) { out.push(r.1.clone()) } }
+    let name = std.text.lower(host.split(".")[0])
+    for r in s.roles { if r.0 == name { out.push(r.1.clone()) } }
     if out.is_empty() { "No special jobs" } else { std.text.join(out, ", ") }
 }
 
@@ -65,7 +84,9 @@ pub fn Console.elsewhere_warning(c: Console) -> str {
     let away = c.servers.others.filter({ n => c.servers.silent(n) })
     if away.is_empty() { return "" }
     let names = std.text.join(away.map({ n => short(n.host) }), ", ")
-    "$names ${if away.len() == 1 { "has" } else { "have" }} not asked for changes for ${if away.any({ n => n.asked == 0 }) { "a while" } else { for_how_long(c.servers.now - away[0].asked) }}. Whoever you disable can still sign in there until ${if away.len() == 1 { "it hears" } else { "they hear" }} of this."
+    let last: i64 = 0
+    for n in away { last = std.num.max(last, if n.stuck > 0 { n.stuck } else { n.asked }) }
+    "$names ${if away.len() == 1 { "has" } else { "have" }} not taken any changes from here for ${if last == 0 { "a while" } else { for_how_long(c.servers.now - last) }}. Whoever you disable can still sign in there until ${if away.len() == 1 { "it hears" } else { "they hear" }} of this."
 }
 
 pub fn Console.show_servers(mut c: Console) {
@@ -75,9 +96,15 @@ pub fn Console.show_servers(mut c: Console) {
     s.shown_at = c.now_ms
     c.show_sheet(move s)
     c.ask_servers()
+    c.ask_roles()
+}
+
+fn Console.ask_roles(mut c: Console) {
+    c.gen += 1
+    c.roles_gen = c.gen
     c.servers.roles.clear()
     for base in [c.domain_dn.clone(), c.config_dn.clone(), "CN=Schema,${c.config_dn}"] {
-        c.link.search(.Roles { gen: c.servers_gen }, Search { base: base.clone(), scope: SUBTREE, filter: .Present("fSMORoleOwner"), attrs: ["objectClass", "fSMORoleOwner"] })
+        c.link.search(.Roles { gen: c.roles_gen }, Search { base: base.clone(), scope: SUBTREE, filter: .Present("fSMORoleOwner"), attrs: ["objectClass", "fSMORoleOwner"] })
     }
 }
 
@@ -85,14 +112,25 @@ pub fn Console.ask_servers(mut c: Console) {
     if c.servers.closed { return }
     c.gen += 1
     c.servers_gen = c.gen
+    c.servers_asked = true
     c.servers_due = c.now_ms + (if c.has_sheet && c.sheet.kind == .Servers { LOOK_MS } else { GLANCE_MS })
     c.link.send(.Status { gen: c.gen }, .Extended { oid: OP_STATUS.clone(), value: [] }, [])
 }
 
-pub fn Console.watch_servers(mut c: Console) { if c.now_ms >= c.servers_due { c.ask_servers() } }
+pub fn Console.watch_servers(mut c: Console) {
+    // Over a slow line an answer can take longer than the time between two questions.
+    if c.now_ms < c.servers_due || c.servers_asked || c.servers_left_alone() { return }
+    c.ask_servers()
+}
+
+/// Whether nobody has used the console for so long that it has stopped looking, and what it says may be old.
+pub fn Console.servers_left_alone(c: Console) -> bool { c.now_ms > c.used_ms + (if c.has_sheet && c.sheet.kind == .Servers { WATCHED_MS } else { GLANCED_MS }) }
+
+priv const HEARD: str = ", last heard from at "
 
 /// The lines that `bloodwood repl` shows as well.
 pub fn Console.servers_came(mut c: Console, d: Done) {
+    c.servers_asked = false
     if d.code != 0 {
         // An older server, or an account that may not ask.
         c.servers = Servers { closed: true }
@@ -107,20 +145,34 @@ pub fn Console.servers_came(mut c: Console, d: Done) {
         if f[0] == "now" && f.len() > 2 {
             next.now = time_in(f[1])
             next.every = std.num.parse_i64(f[2].replace("asks every ", "").replace(" s", "")) catch { _ => 0 }
-            if f.len() > 3 { next.started = time_in(f[3]) }
         }
         if f[0] == "pulls from" && f.len() > 3 { pulls.push((std.text.lower(f[1]), std.text.join(f[3..].to_vec(), "  "))) }
         if f[0] == "gives to" && f.len() > 2 {
-            let n = Neighbour { host: f[1].clone(), asked: time_in(f[2]) }
-            if f.len() > 3 { n.lacks = (std.num.parse_i64(f[3].split(" ").get_cloned(1) ?? "0") catch { _ => 0 }).to_u64() }
+            let n = Neighbour { host: f[1].clone() }
+            for x in f[2..] {
+                if x.starts_with("asked at ") { n.asked = time_in(x) }
+                if x.starts_with("lacked ") { n.lacks = (std.num.parse_i64(x.split(" ")[1]) catch { _ => 0 }).to_u64() }
+                if x.starts_with("asks but ") { n.stuck = time_in(x) }
+                if x.starts_with("asks every ") { n.every = std.num.parse_i64(x.split(" ")[2]) catch { _ => 0 } }
+                if x.starts_with("known since ") { n.since = time_in(x) }
+                if x.ends_with("because it is new") { n.fresh = true }
+            }
             next.others.push(n)
         }
     }
     for i in 0u64..next.others.len() {
         next.others[i].trouble = "not contacted yet"
         for p in pulls { if p.0 == std.text.lower(next.others[i].host) {
-            next.others[i].heard = time_in(p.1)
-            next.others[i].trouble = if p.1.starts_with("in step") { "" } else { (p.1.split(", last heard from at ")[0]).clone() }
+            if p.1.starts_with("in step at ") {
+                next.others[i].heard = time_in(p.1)
+                next.others[i].trouble = ""
+            } else {
+                // The reason can be in the other server's words, so only what stands behind it is a time.
+                let parts = p.1.split(HEARD)
+                let n = parts.len()
+                if n > 1 { next.others[i].heard = time_in(parts[n - 1]) }
+                next.others[i].trouble = if n > 1 { std.text.join(parts[0..n - 1].to_vec(), HEARD) } else { p.1.clone() }
+            }
         } }
     }
     // A server from before this says nothing about the time, so nothing can be said about it here.
@@ -146,8 +198,6 @@ pub fn Console.roles_came(mut c: Console, d: Done) {
             "sign-in address" => "web sign-in"
             _ => continue
         } }
-        let host = owner[1][3..].clone()
-        for h in [c.servers.host.clone()] { if std.text.lower(h.split(".")[0]) == host { c.servers.roles.push((std.text.lower(h), what.clone())) } }
-        for n in c.servers.others { if std.text.lower(n.host.split(".")[0]) == host { c.servers.roles.push((std.text.lower(n.host), what.clone())) } }
+        c.servers.roles.push((owner[1][3..].clone(), what.clone()))
     }
 }

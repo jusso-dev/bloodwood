@@ -311,6 +311,7 @@ pub fn Console.refresh(mut c: Console) {
     if c.place == .Bin { c.load_bin() }
     if c.place == .Apps { c.load_apps() }
     if c.has_sheet && c.sheet.kind == .Address { c.sheet.shown_at = c.now_ms }
+    c.servers_due = 0
     c.load_policies()
     let again: Option<str> = if c.has_open { .Some(c.open.dn.clone()) } else { .None }
     if again is .Some(dn) { c.load_object(dn) }

@@ -124,7 +124,7 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             let upto: u64 = 0
             for e in has.vector { if e.0 == c.dit.invocation { upto = e.1 } }
             let host = dir.fold(c.server_host(c.dsa_of(v.account)))
-            if !host.is_empty() { let _ = c.asked.insert(host, (c.dit.now, upto)) }
+            if !host.is_empty() { c.takers.insert(host.clone(), c.taker(host).asks(c.dit.now, upto, c.dit.usn)) }
             c.dit.changes_for(has)
         }
         _ if oid == OP_JOIN => {
@@ -200,8 +200,7 @@ pub fn Core.partner_operation(mut c: Core, v: dir.Viewer, private: bool, oid: st
             c.dit.seen.for_each { g, n => out.push("has changes of  ${c.server_named(g)}  ${g.text()}  up to update $n\n") }
             for p in c.pulls { out.push("$p\n") }
             for h in c.other_servers().0 {
-                if c.asked.get_cloned(h) is .Some(a) { out.push("gives to  $h  asked at ${dir.format_time(a.0)}  lacked ${c.dit.usn - std.num.min(a.1, c.dit.usn)} of the updates here\n") }
-                else { out.push("gives to  $h  has not asked since this server started\n") }
+                out.push("gives to  $h  ${c.taker_line(h)}\n")
             }
             out.push("now  ${dir.format_time(c.dit.now)}  asks every ${c.every} s  started at ${dir.format_time(c.started)}\n")
             if c.dit.past.files_stale { out.push("comparing the SYSVOL files with those of the other servers, because this one may have gone back in time\n") }

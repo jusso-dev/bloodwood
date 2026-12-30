@@ -334,3 +334,50 @@ test "a server that others have no account of is told what that means" {
     assert said.contains(NO_ACCOUNT) && said.contains("switch it off")
     assert why_refused("000020AF: something else") == "000020AF: something else"
 }
+
+priv fn asks_again(mut a: Core, b: Core, machine: dir.Viewer) -> Vec<u8> needs { Store, Files, std.sys.Random } {
+    a.partner_operation(machine, true, OP_CHANGES, b.dit.known()) catch { _ => [] }
+}
+
+test "a server that asks and does not keep what it gets is told apart from one that is in step" {
+    provide { CountedRandom, std.sys.SystemFs, NoStore, NoFiles } {
+        let (a, b, machine) = pair()?
+        a.started = a.dit.now - 100
+        let host = a.other_servers().0[0].clone()
+        a.watch_others([host.clone()])
+        assert a.taker_line(host) == "has not asked yet, because it is new  known since ${dir.format_time(a.dit.now)}"
+        let _ = b.take_changes(asks_again(mut a, b, machine))?
+        let _ = asks_again(mut a, b, machine)
+        assert a.taker_line(host).contains("lacked 0 of the updates here  known since")
+        // Its disk is full: it asks, and asks again for the same.
+        a.dit.begin()
+        a.dit.grant_rid_block(a.dit.child_named(machine.account, "RID Set") ?? 0)?
+        let _ = a.dit.commit()
+        let first = dir.format_time(a.dit.now)
+        let _ = asks_again(mut a, b, machine)
+        assert !a.taker_line(host).contains("asks but")
+        for _ in 0..3 {
+            a.dit.now += 15
+            let _ = asks_again(mut a, b, machine)
+            assert a.taker_line(host).contains("asks but does not take them since $first")
+        }
+        // There is room again.
+        let _ = b.take_changes(asks_again(mut a, b, machine))?
+        b.every = 20
+        for x in b.all_dsas() { if x == b.dit.heads.dsa {
+            b.dit.begin()
+            b.write_contact(x, "192.0.2.2:636", b"-")?
+            let _ = b.dit.commit()
+        } }
+        b.tend_signing_key([])
+        let _ = a.take_changes(b.dit.changes_for(dir.decode_known(a.dit.known())?))?
+        let _ = asks_again(mut a, b, machine)
+        assert !a.taker_line(host).contains("asks but") && a.taker_line(host).contains("  asks every 20 s  ")
+        a.watch_others([])
+        assert a.takers.is_empty()
+    }
+}
+
+test "another server's words cannot pass for a field of their own" {
+    assert one_line(" no  such\n\tpulls from  x\u{7f} ") == "no such pulls from x "
+}

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Two servers with a long and bad line between them, and a working day on both sides.
 
-    sudo tests/distance/run.py [--delay MS] [--loss PERCENT] [--rate RATE] [--day SECONDS] [--cut SECONDS] [--seed N] [--broken-join] [--keep]
+    sudo tests/distance/run.py [--delay MS] [--loss PERCENT] [--rate RATE] [--day SECONDS] [--cut SECONDS] [--seed N] [--broken-join] [--must] [--keep]
 
 Linux and root only: each server gets a network of its own (`ip netns`), and `tc netem` makes the line between them slow, lossy
-or dead. Nothing outside these two networks is touched. Everywhere else it says that it is skipped.
+or dead. The second server has a small disk of its own in memory, which gets full once. Nothing outside these is touched.
+Everywhere else it says that it is skipped, which counts as a failure with --must.
 
 People are added, changed, moved, disabled and deleted on both sides at once, and sign in on both. Then the line is cut, the
 day goes on, and the line comes back. It measures how long the other side takes to hear of things, and compares every
@@ -23,8 +24,9 @@ class Side:
     """One server in a network of its own."""
 
     def __init__(self, far, name, ip):
-        self.far, self.name, self.ip, self.net = far, name, ip, f"bw-{name}"
-        self.home = far.dir / name
+        self.far, self.name, self.ip, self.net = far, name, ip, f"bw{os.getpid()}-{name}"
+        self.home = far.dir / f"disk-{name}" / name
+        self.home.parent.mkdir()
         self.process = None
 
     def run(self, *cmd, given="", limit=900):
@@ -75,6 +77,8 @@ class Side:
                 self.process.wait(20)
             except subprocess.TimeoutExpired:
                 self.process.kill()
+                self.process.wait()
+            self.log.close()
 
     def said(self):
         return (self.home / "server.log").read_text()
@@ -102,6 +106,7 @@ class Far:
         self.how, self.dir, self.bad, self.lock = how, pathlib.Path(tempfile.mkdtemp(prefix="bwfar.")), 0, threading.Lock()
         self.a, self.b = Side(self, "dc1", "10.77.0.1"), Side(self, "dc2", "10.77.0.2")
         self.sides = (self.a, self.b)
+        self.nets, self.disk = [], None
 
     def say(self, text):
         with self.lock:
@@ -121,6 +126,7 @@ class Far:
         sh = lambda c: subprocess.run(c, shell=True, check=True)
         for s in self.sides:
             sh(f"ip netns add {s.net}")
+            self.nets.append(s.net)
         sh(f"ip link add bw0 netns {self.a.net} type veth peer name bw0 netns {self.b.net}")
         for s in self.sides:
             sh(f"ip -n {s.net} addr add {s.ip}/24 dev bw0; ip -n {s.net} link set bw0 up; ip -n {s.net} link set lo up")
@@ -136,10 +142,18 @@ class Far:
     def cut(self):
         self.netem("loss 100%")
 
+    def sent(self, side):
+        """Bytes that a server has put on the line since it was last made slow or cut."""
+        said = subprocess.run(["tc", "-n", side.net, "-s", "qdisc", "show", "dev", "bw0"], capture_output=True, text=True).stdout
+        return int(re.search(r"Sent (\d+) bytes", said).group(1))
+
     def close(self):
         for s in self.sides:
             s.stop()
-            subprocess.run(["ip", "netns", "del", s.net], capture_output=True)
+        for n in self.nets:
+            subprocess.run(["ip", "netns", "del", n], capture_output=True)
+        if self.disk and not self.how.keep:
+            subprocess.run(["umount", str(self.disk)])
         if not self.how.keep:
             shutil.rmtree(self.dir, ignore_errors=True)
         else:
@@ -148,6 +162,8 @@ class Far:
     def set_up(self):
         a, b = self.a, self.b
         self.wire()
+        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=96m,mode=700", "bloodwood-test", str(b.home.parent)], check=True)
+        self.disk = b.home.parent
         good, said = a.bw("init", "--domain", "corp.example.test", "--netbios", "CORP", "--host", "dc1", "--address", a.ip, given=ADMIN)
         assert good, said
         a.settle(listen="0.0.0.0", web_services="false")
@@ -207,7 +223,7 @@ class Day(threading.Thread):
             who = r.choice(self.mine) if self.mine else None
             if kind == "add" or not who:
                 name = f"{s.name}p{self.seed}x{n}"
-                good, said = s.bw("user", "add", name, "--name", f"Person {self.seed}.{n} of {s.name}", "--ou", r.choice(OUS), "--mail", f"{name}@corp.example.test", given=FIRST)
+                good, said = s.bw("user", "add", name, "--name", f"Person no{self.seed}x{n} of {s.name}", "--ou", r.choice(OUS), "--mail", f"{name}@corp.example.test", given=FIRST)
                 self.did("people added", good, said)
                 if good:
                     self.mine.append(name)
@@ -266,20 +282,70 @@ def repl(side):
     return next((l for l in side.bw("repl")[1].splitlines() if l.startswith("pulls from")), "nothing")
 
 
+def gives(side):
+    return next((l for l in side.bw("repl")[1].splitlines() if l.startswith("gives to")), "nothing")
+
+
+def files(far, a, b, most):
+    """A large file goes over the line for a while. Somebody who is disabled meanwhile must not be able to sign in until it is there."""
+    a.bw("user", "add", "early", given=FIRST)
+    far.until(lambda: b.signs_in("early", FIRST)[0], 60)
+    scripts = lambda s: s.home / "sysvol/corp.example.test/scripts/large.bin"
+    scripts(a).parent.mkdir(parents=True, exist_ok=True)
+    before, body = far.sent(a), random.Random(5).randbytes(2_000_000)
+    scripts(a).write_bytes(body)
+    under_way = far.until(lambda: far.sent(a) - before > 200_000, 90)
+    a.bw("user", "disable", "early")
+    t = far.until(lambda: not b.signs_in("early", FIRST)[0], 60, 0.05)
+    there = scripts(b).exists()
+    # The line is shared with the file, so there is twice the time.
+    far.check(f"somebody who is disabled while a large file is copied is out on the other side in {t or 0:.1f} s, long before the file is there", under_way is not None and t is not None and t < 2 * most and not there, f"under way {under_way}, out {t}, file there {there}")
+    t = far.until(lambda: scripts(b).exists() and scripts(b).read_bytes() == body, 600, 1)
+    far.check(f"and the file arrives whole, {t or 0:.0f} s later", t is not None, b.said())
+
+
+def full(far, a, b, most):
+    """The other server's disk is full: it hears of everything and can keep nothing."""
+    a.bw("user", "add", "unlucky", given=FIRST)
+    far.until(lambda: b.signs_in("unlucky", FIRST)[0], 60)
+    filler = b.home.parent / "filler"
+    with open(filler, "wb", buffering=0) as f:
+        try:
+            while True:
+                f.write(bytes(65536))
+        except OSError:
+            pass
+    try:
+        # More than fits into what is left of a block that is there already.
+        for i in range(3):
+            a.bw("user", "set", "unlucky", f"info={'x' * 6000}{i}")
+        a.bw("user", "disable", "unlucky")
+        t = far.until(lambda: "asks but does not take them since" in gives(a), 90, 1)
+        far.check(f"a server whose disk is full is seen from the other side, after {t or 0:.0f} s", t is not None, gives(a) + "\n" + b.said())
+        far.check("and says so itself", "in step" not in repl(b), repl(b))
+    finally:
+        filler.unlink()
+    t = far.until(lambda: not b.signs_in("unlucky", FIRST)[0], 90)
+    far.check(f"with room on the disk again it catches up by itself, in {t or 0:.0f} s", t is not None, b.said())
+    far.check("and is in step", far.until(lambda: "asks but" not in gives(a) and "in step" in repl(b), 60, 1) is not None, gives(a) + "\n" + repl(b))
+
+
 def main():
     p = argparse.ArgumentParser()
-    for name, default in (("delay", 300), ("loss", 2.0), ("day", 90), ("cut", 60), ("seed", 1), ("probes", 5)):
+    for name, default in (("delay", 300), ("loss", 2.0), ("day", 90), ("cut", 75), ("seed", 1), ("probes", 5)):
         p.add_argument(f"--{name}", type=type(default), default=default)
     p.add_argument("--rate", default="2mbit")
     p.add_argument("--broken-join", action="store_true", help="break the line during the first try to join, which takes a minute more")
+    p.add_argument("--must", action="store_true", help="fail where this cannot run")
     p.add_argument("--keep", action="store_true")
     how = p.parse_args()
     if sys.platform != "linux" or os.geteuid() != 0 or not shutil.which("tc"):
         print("skipped: this needs Linux, root and tc (iproute2)")
-        return 0
-    if subprocess.run("ip netns add bw-try && tc -n bw-try qdisc add dev lo root netem delay 1ms; r=$?; ip netns del bw-try; exit $r", shell=True, capture_output=True).returncode:
+        return int(how.must)
+    probe = f"bw{os.getpid()}-try"
+    if subprocess.run(f"ip netns add {probe} || exit 1; tc -n {probe} qdisc add dev lo root netem delay 1ms; r=$?; ip netns del {probe}; exit $r", shell=True, capture_output=True).returncode:
         print("skipped: this system does not let networks be made, or has no netem")
-        return 0
+        return int(how.must)
     from lab import differences
     from run import OWN
     far = Far(how)
@@ -322,6 +388,9 @@ def main():
                 far.check(f"everybody could sign in at {d.side.name} {when}", not d.refused, "\n".join(d.refused))
         finish(together(work(how.day, 1)), "with the long line")
 
+        files(far, a, b, most)
+        full(far, a, b, most)
+
         b.bw("user", "add", "leaver", given=FIRST)
         far.until(lambda: a.signs_in("leaver", FIRST)[0], 60)
         far.say(f"the line is cut for {how.cut} s")
@@ -331,7 +400,8 @@ def main():
         days = together(work(max(how.cut - 5, 5), 3))
         noticed = far.until(lambda: "in step" not in repl(b), how.cut)
         far.say(f"dc2 says after {noticed:.0f} s: {repl(b)}" if noticed else f"dc2 STILL SAYS: {repl(b)}")
-        far.check("a server says within two minutes that it does not hear from the other", noticed is not None and noticed < 120 or how.cut < 120, repl(b))
+        if how.cut >= 75:
+            far.check("a server says within a minute that it does not hear from the other", noticed is not None and noticed < 60, repl(b))
         finish(days, "without a line")
         time.sleep(max(0, how.cut - (time.time() - began)))
         far.check("without a line the other side cannot know who was disabled", b.signs_in("leaver", FIRST)[0])

@@ -41,7 +41,7 @@ priv fn Console.take(mut c: Console, d: Done) {
         .Sessions { gen } => if gen == c.sessions_gen { c.sessions_came(d) }
         .Hosts => if d.complete && d.code == 0 { c.hosts = d.entries.map({ e => std.text.lower(e.text("dNSHostName")) }).filter({ h => !h.is_empty() }) }
         .Status { gen } => if gen == c.servers_gen && d.complete { c.servers_came(d) }
-        .Roles { .. } => if d.complete && d.code == 0 { c.roles_came(d) }
+        .Roles { gen } => if gen == c.roles_gen && d.complete && d.code == 0 { c.roles_came(d) }
         .Owner { gen } => if gen == c.owner_gen && d.complete { c.owner = if d.code == 0 && d.entries.len() == 1 { .Some(d.entries[0].text("fSMORoleOwner")) } else { .None } }
         .Tree { gen } => if gen == c.tree_gen { c.grew(d) }
         .Listing { gen } => if gen == c.list_gen { c.listed(d) }
@@ -126,6 +126,8 @@ priv fn Console.arrived(mut c: Console, d: Done) {
     // Another server may have been asked before, and an older one closes the page.
     c.servers = Servers {}
     c.servers_due = 0
+    c.servers_asked = false
+    if c.has_sheet && c.sheet.kind == .Servers { c.ask_roles() }
     if !c.lost_while.is_empty() {
         if again { c.complain("Signed in again. The connection was lost while trying to ${c.lost_while}: check whether it happened.") }
         else { c.notice = .None }

@@ -3136,6 +3136,11 @@ test "nobody takes the address from a server that works, whatever happens meanwh
     }
 }
 
+/// What a server answers about one other.
+priv fn says(pulls: str, gives: str, now: str) -> Done {
+    Done { purpose: .Status { gen: 0 }, token: dir.text_bytes("this server  dc1.corp.example.test  x  update 9\npulls from  dc2.corp.example.test  192.0.2.2:636  $pulls\ngives to  dc2.corp.example.test  $gives  known since 20261230100000.0Z\nnow  $now  asks every 15 s  started at 20261230100000.0Z\n") }
+}
+
 test "the servers page says who is out of touch, and what that means for somebody who is disabled" {
     provide { Counted, std.sys.SystemFs, NoStore, NoFiles } {
         let core = lab()?
@@ -3147,24 +3152,59 @@ test "the servers page says who is out of touch, and what that means for somebod
         core.pulls = ["pulls from  dc2.corp.example.test  192.0.2.2:636  in step at $now"]
         let d = admin_desk(mut core)
         does(mut d, mut core, .ShowServers)
-        // The real server's own words. It has not been asked by the other one yet.
+        // The real server's own words. The other one has been known since long ago and has never asked.
         let s = d.console.servers
         assert d.console.has_sheet && s.known && s.host == "dc1.corp.example.test" && s.every == 15 && s.others.len() == 1
         assert !s.unheard(s.others[0]) && s.silent(s.others[0]) && s.others[0].asked == 0 && s.role_words("DC1.corp.example.test").contains("PDC emulator") && s.role_words("dc2.corp.example.test") == "No special jobs"
-        assert d.console.servers_label() == "Servers: dc2 OUT OF TOUCH"
+        assert d.console.servers_label() == "Servers: dc2 OUT OF TOUCH" && d.console.elsewhere_warning().contains("dc2 has not taken any changes from here for a while.")
         // Right after its start that is nothing to say.
         core.started = core.dit.now - 20
         d.console.ask_servers()
         pump(mut d, mut core)
         assert d.console.servers_label() == "Servers" && d.console.elsewhere_warning().is_empty()
+        // Nor while the other one is still joining.
+        core.started = core.dit.now - 5000
+        core.watch_others(["dc2.corp.example.test"])
+        core.dit.now += 1200
+        d.console.ask_servers()
+        pump(mut d, mut core)
+        let new = d.console.servers
+        assert new.joining(new.others[0]) && new.away().is_empty()
+        core.dit.now += 3000
+        d.console.ask_servers()
+        pump(mut d, mut core)
+        assert !d.console.servers.joining(d.console.servers.others[0]) && d.console.servers.away().len() == 1
         // Everything is well.
-        d.console.servers_came(Done { purpose: .Status { gen: 0 }, token: dir.text_bytes("this server  dc1.corp.example.test  x  update 9\npulls from  dc2.corp.example.test  192.0.2.2:636  in step at 20261230113410.0Z\ngives to  dc2.corp.example.test  asked at 20261230113412.0Z  lacked 0 of the updates here\nnow  20261230113420.0Z  asks every 15 s  started at 20261230100000.0Z\n") })
+        d.console.servers_came(says("in step at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 0 of the updates here", "20261230113420.0Z"))
         assert d.console.servers_label() == "Servers" && d.console.elsewhere_warning().is_empty() && d.console.servers.others[0].lacks == 0
-        // The line has been cut for ten minutes.
-        d.console.servers_came(Done { purpose: .Status { gen: 0 }, token: dir.text_bytes("this server  dc1.corp.example.test  x  update 9\npulls from  dc2.corp.example.test  192.0.2.2:636  cannot connect, last heard from at 20261230113410.0Z\ngives to  dc2.corp.example.test  asked at 20261230113412.0Z  lacked 34 of the updates here\nnow  20261230114420.0Z  asks every 15 s  started at 20261230100000.0Z\n") })
+        // The line has been cut for ten minutes. The reason can hold anything, also what looks like a time.
+        d.console.servers_came(says("refused: in step at 20261230114419.0Z, last heard from at 20261230114419.0Z, last heard from at 20261230113410.0Z", "asked at 20261230113412.0Z  lacked 34 of the updates here", "20261230114420.0Z"))
         let n = d.console.servers.others[0].clone()
-        assert n.trouble == "cannot connect" && n.lacks == 34 && d.console.servers.unheard(n) && d.console.servers.silent(n)
-        assert d.console.elsewhere_warning().contains("dc2 has not asked for changes for 10 minutes. Whoever you disable can still sign in there")
+        assert n.trouble == "refused: in step at 20261230114419.0Z, last heard from at 20261230114419.0Z" && n.lacks == 34 && d.console.servers.unheard(n) && d.console.servers.silent(n)
+        assert d.console.elsewhere_warning().contains("dc2 has not taken any changes from here for 10 minutes. Whoever you disable can still sign in there")
+        // One that asks only once an hour, as it says itself, is not late yet.
+        d.console.servers_came(says("in step at 20261230114410.0Z", "asked at 20261230113412.0Z  lacked 34 of the updates here  asks every 3600 s", "20261230114420.0Z"))
+        assert d.console.servers.away().is_empty()
+        // One that asks again and again and keeps nothing is out of touch as well.
+        d.console.servers_came(says("in step at 20261230114410.0Z", "asked at 20261230114412.0Z  lacked 34 of the updates here  asks but does not take them since 20261230113420.0Z  asks every 15 s", "20261230114420.0Z"))
+        assert d.console.servers_label() == "Servers: dc2 OUT OF TOUCH" && d.console.elsewhere_warning().contains("for 10 minutes")
+        // One question at a time, and none when nobody is at the console, so that the server can end an idle session.
+        d.console.apply(.ShowServers)
+        let asked = d.console.servers_gen
+        d.console.tick(d.console.now_ms + 20_000)
+        assert d.console.servers_gen == asked
+        pump(mut d, mut core)
+        d.console.tick(d.console.now_ms + 20_000)
+        assert d.console.servers_gen > asked && !d.console.servers_left_alone()
+        pump(mut d, mut core)
+        asked = d.console.servers_gen
+        d.console.tick(d.console.now_ms + 700_000)
+        assert d.console.servers_gen == asked && d.console.servers_left_alone()
+        does(mut d, mut core, .Refresh)
+        d.console.tick(d.console.now_ms + 1)
+        assert d.console.servers_gen > asked && !d.console.servers_left_alone()
+        pump(mut d, mut core)
+        assert d.console.servers.role_words("dc1.corp.example.test").contains("PDC emulator")
         // An account that may not ask, or an older server.
         d.console.servers_came(Done { purpose: .Status { gen: 0 }, code: dir.INSUFFICIENT_ACCESS })
         does(mut d, mut core, .ShowServers)

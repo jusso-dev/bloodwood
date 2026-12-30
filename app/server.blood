@@ -59,6 +59,8 @@ pub struct Conn {
     asked_as: sec.Guid = sec.Guid { b: [0; 16] }
     /// What the SYSVOL files here looked like when it asked for the ones that differ.
     asked_look: u64 = 0
+    /// It has all changes, and only copies files.
+    copies: bool = false
     /// The RID master has just given this server a block, over this connection.
     got_rids: bool = false
     /// This connection only tells the partner that there are changes.
@@ -90,6 +92,9 @@ pub struct Pull {
     /// Whether its SYSVOL files were compared with those here, and what it last said when it gave none.
     compared: bool = false
     files_said: str = ""
+    /// Files are being copied from it, over a connection of their own, and it was asked for changes since.
+    copying: bool = false
+    files_next: bool = false
     /// The partner has news. Pull again, even if a pull is under way.
     again: bool = false
     /// This server has news for the partner: whether it still has to be told, whether that is under
@@ -248,6 +253,7 @@ pub fn serve(move core: dc.Core, s: Settings, program: str, server: tls.TlsServe
     }
     let poller = std.sys.Poll.open() catch { _ => fail failure("Cannot open the event queue") }
     core.started = std.sys.Clock.wall().ns / 1_000_000_000
+    core.every = s.replicate_seconds
     let l = Loop { core, keys: dc.DnsKeys.new(), listeners: [], datagrams: [], conns: [], ages: [], address: ip.octets(), max_conns: MAX_CONNS, max_asks: 256,
         pulls: partners.map({ p => Pull { partner: p.clone(), file: .Some(p.clone()) } }), home: home.clone(), machine_password: machine_password.clone(), secret: secret.clone(), interval: s.replicate_seconds, relays: s.kdc_proxy, program: program.clone(), openid_key: if s.openid { openid_secret(home)? } else { [] } }
     if (try l.open(mut poller, s, local_path)) is .Err(why) {

@@ -239,6 +239,9 @@ pub struct Console {
     pub servers: Servers = .{}
     pub servers_gen: u64 = 0
     pub servers_due: u64 = 0
+    /// A question about them is under way.
+    pub servers_asked: bool = false
+    pub roles_gen: u64 = 0
     pub app_news: Vec<AppNews> = []
     /// The names of all servers, and the entry of the one that answers.
     pub hosts: Vec<str> = []
@@ -316,6 +319,8 @@ pub struct Console {
     priv search_due: u64 = 0
     priv picker_due: u64 = 0
     priv now_ms: u64 = 0
+    /// When somebody last did something.
+    priv used_ms: u64 = 0
     priv heard_ms: u64 = 0
     priv found_capped: bool = false
     priv tree_rows: Vec<Entry> = []

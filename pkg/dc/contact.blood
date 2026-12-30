@@ -7,6 +7,7 @@ priv const ENTRY: str = "Bloodwood replication"
 priv const ADDRESS: str = "address="
 priv const AUTHORITY: str = "ca="
 priv const SIGNS: str = "signs="
+priv const EVERY: str = "every="
 
 /// Write down how to reach the server with this NTDS Settings object. Part of a transaction.
 pub fn Core.write_contact(mut c: Core, dsa: u64, address: str, ca_pem: [u8]) needs { std.sys.Random } fails { dir.Fault } {
@@ -55,11 +56,13 @@ pub fn Core.other_servers(c: Core) -> (Vec<str>, Vec<Partner>) {
 }
 
 /// Write down the public key that this server signs tokens for web applications with, where all servers see it. Empty when it
-/// signs none. Nothing happens when it stands there already.
+/// signs none. Beside it stands how often this server asks for changes, so that the others know when its silence means something.
+/// Nothing happens when both stand there already.
 pub fn Core.tend_signing_key(mut c: Core, point: Vec<u8>) needs { Store, std.sys.Random } {
     let .Some(e) = c.key_entry(c.dit.heads.dsa) else { return }
     let want: Vec<str> = if point.is_empty() { [] } else { ["$SIGNS${url64(point)}"] }
-    if e.1 == want { return }
+    if c.every > 0 { want.push("$EVERY${c.every}") }
+    if e.1.len() == want.len() && want.all({ w => e.1.contains(w) }) { return }
     c.dit.begin()
     let ok = (try c.dit.modify(dir.Viewer.system(), e.0, [dir.Mod { kind: .Replace, attr: "keywords", values: want.map({ w => dir.text_bytes(w) }) }], dir.How {})).is_ok()
     let _ = try c.finish(ok)
@@ -90,5 +93,61 @@ fn Core.key_entry(c: Core, dsa: u64) -> Option<(u64, Vec<str>)> {
 /// out of the directory in the same transaction. When the server is back and has heard of this, it writes it there again.
 fn Core.forget_key(mut c: Core, dsa: u64) needs { std.sys.Random } fails { dir.Fault } {
     let .Some(e) = c.key_entry(dsa) else { return }
-    if !e.1.is_empty() { c.dit.modify(dir.Viewer.system(), e.0, [dir.Mod { kind: .Replace, attr: "keywords", values: [] }], dir.How {})? }
+    let rest = e.1.filter({ w => !w.starts_with(SIGNS) })
+    if rest.len() < e.1.len() { c.dit.modify(dir.Viewer.system(), e.0, [dir.Mod { kind: .Replace, attr: "keywords", values: rest.map({ w => dir.text_bytes(w) }) }], dir.How {})? }
+}
+
+/// What this server knows about another one that takes changes from it. Times are 0 for never.
+struct Taker {
+    /// Since when this server knows of it, and whether it came while this server was running.
+    since: i64 = 0
+    fresh: bool = false
+    /// When it last asked, up to which update of this server it had them all then, and up to which one it was given them.
+    asked: i64 = 0
+    has: u64 = 0
+    given: u64 = 0
+    /// Since when it has asked again and again without having what it was given.
+    stuck: i64 = 0
+}
+
+/// It asks, has everything up to update `has`, and is given everything up to `given`.
+fn Taker.asks(t: Taker, now: i64, has: u64, given: u64) -> Taker {
+    let took = t.asked == 0 || has != t.has || t.given <= t.has
+    Taker { since: t.since, fresh: t.fresh, asked: now, has, given, stuck: if took { 0 } else if t.stuck > 0 { t.stuck } else { t.asked } }
+}
+
+fn Core.taker(c: Core, host: str) -> Taker { c.takers.get_cloned(host) ?? Taker { since: c.started } }
+
+/// These are the other servers now.
+pub fn Core.watch_others(mut c: Core, hosts: Vec<str>) {
+    c.takers.retain({ h, _ => hosts.contains(h) })
+    for h in hosts {
+        // Those that are there within seconds of the start were there before it.
+        if !c.takers.contains(h) { c.takers.insert(h.clone(), Taker { since: std.num.max(c.dit.now, c.started), fresh: c.dit.now > c.started + 10 }) }
+    }
+}
+
+/// How another server takes the changes from here, for `bloodwood repl` and the console.
+fn Core.taker_line(c: Core, host: str) -> str {
+    let t = c.taker(host)
+    let out: Vec<str> = if t.asked == 0 { [if t.fresh { "has not asked yet, because it is new" } else { "has not asked yet" }] }
+        else { ["asked at ${dir.format_time(t.asked)}", "lacked ${c.dit.usn - std.num.min(t.has, c.dit.usn)} of the updates here"] }
+    if t.stuck > 0 { out.push("asks but does not take them since ${dir.format_time(t.stuck)}") }
+    for x in c.all_dsas() {
+        if dir.fold(c.server_host(x)) != host { continue }
+        if c.key_entry(x) is .Some(e) { for w in e.1 { if w.starts_with(EVERY) { out.push("asks every ${one_line(w[EVERY.len()..].clone())} s") } } }
+    }
+    out.push("known since ${dir.format_time(t.since)}")
+    std.text.join(out, "  ")
+}
+
+/// Words of another server for a line with fields, which end at two spaces.
+pub fn one_line(text: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text) {
+        let x: u8 = if b < 0x20 || b == 0x7f { 0x20 } else { b }
+        if x == 0x20 && (out.is_empty() || out[out.len() - 1] == 0x20) { continue }
+        out.push(x)
+    }
+    dir.bytes_text(out)
 }

@@ -97,8 +97,8 @@ pub struct Core {
     pub every: i64 = 0
     /// When this server was started. Before some time has passed since, silence of the others means nothing.
     pub started: i64 = 0
-    /// When each of the others last asked for changes, and up to which update of this server it had them all then.
-    priv asked: Map<str, (i64, u64)> = Map.new()
+    /// What this server knows about each of the others, by host name.
+    priv takers: Map<str, Taker> = Map.new()
 }
 
 pub fn Core.new(move dit: dir.Dit, move config: Config) -> Core { Core { dit, config, seen: Map.new(), channels: Map.new(), members: Map.new(), events: [], site: Site.new() } }

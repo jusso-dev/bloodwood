@@ -22,6 +22,8 @@ pub struct Check {
     fallback: Vec<u8>
     until_ns: u64
     sent: bool = false
+    /// It got more time, because the connection was not ready yet.
+    longer: bool = false
     /// The client has its answer already. Only silence for the full time says something about the PDC emulator.
     answered: bool = false
 }
@@ -106,6 +108,14 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
     for x in l.checks.clone() {
         if now < x.until_ns { continue }
         if x.doubt.kind != dc.OFFER || x.answered {
+            // Somebody is there, and the connection takes several turns on the line, which may be long.
+            if !x.longer && l.is_signing_in() {
+                for i in 0..l.checks.len() { if l.checks[i].id == x.id {
+                    l.checks[i].longer = true
+                    l.checks[i].until_ns = now + CHECK_NS
+                } }
+                continue
+            }
             l.verdicts.push((x.id, []))
             silent = true
             continue
@@ -141,6 +151,13 @@ pub fn Loop.tend_checks(mut l: Loop, mut poller: std.sys.Poller, server: tls.Tls
     }
     // An answer may have led straight to the next question.
     l.ask_checks(mut poller, server)
+}
+
+/// Whether the PDC emulator has taken the connection for questions, and is not ready for them yet.
+priv fn Loop.is_signing_in(l: Loop) -> bool {
+    let .Some((slot, age)) = l.check_line else { return false }
+    if l.ages[slot] != age { return false }
+    if l.conns[slot] is .Some(c) { c.step is .SigningIn } else { false }
 }
 
 /// Close the connection for questions.
