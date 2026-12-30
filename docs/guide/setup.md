@@ -203,12 +203,12 @@ before. New accounts get numbers from 100,000 further on, so that none gets the 
 that was made after the backup and is lost now.
 
 Sign in, and look at a few accounts: `bloodwood user list`. If all your servers are gone,
-[disable whoever left since the backup, and then take the roles](servers.md#all-servers-are-gone). Then go through the rest of what the backup does not know.
+[disable whoever left since the backup, take back rights that people have lost since, and then take the roles](servers.md#all-servers-are-gone). Then go through the rest of what the backup does not know.
 
 ### What changed after the backup
 
 Whatever changed after the backup is gone, unless another server has it. **The server cannot tell you what that was.** Ask the people team, look
-through your tickets and mail, and go through this list. The first two lines come first, because they let somebody in:
+through your tickets and mail, and go through this list. The first two lines come first, and before you [take the roles](servers.md#all-servers-are-gone), because they let somebody in:
 
 | Since the backup | It is now | Do this |
 |---|---|---|

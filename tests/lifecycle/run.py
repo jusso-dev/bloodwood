@@ -823,7 +823,8 @@ def older(lab):
     good, said = s.run("server", "remove", "dc2.corp.example.test")
     lab.check("the same command finishes it", good and "Going on from there" in said and "DC2" not in s.do("search", "(sAMAccountName=DC2$)", "cn"), said)
     text = s.do("dns", "list", "corp.example.test") + s.do("dns", "list", "_msdcs.corp.example.test")
-    lab.check("nothing in DNS leads to it", "dc2" not in text, text)
+    # As a whole word: the names of random identifiers are in there too.
+    lab.check("nothing in DNS leads to it", not re.search(r"\bdc2\b", text, re.I), text)
     lab.check("and the one at its address is still found", len(shared()) == 3 and "dc3\tA" in text, text)
     s.do("computer", "add", "desk7")
     lab.check("a member computer is not a server", not (x := s.run("server", "remove", "desk7"))[0] and "no server called" in x[1] and "DESK7" in s.do("search", "(sAMAccountName=DESK7$)", "sAMAccountName").upper(), x[1])

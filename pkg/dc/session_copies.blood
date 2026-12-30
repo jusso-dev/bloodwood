@@ -34,6 +34,8 @@ pub struct Copies {
     priv seen: Map<str, bool>
     /// The time at the server in charge up to which the copy is whole.
     pub whole_at: i64 = 0
+    /// Up to when this server knew the sessions as it took over, until that is written down.
+    priv cutoff: Option<i64> = .None
     /// The same as [[Config.apps_trust]], at the server in charge.
     priv their_trust: str = ""
     /// Sessions that began or ended here in the last moments, for the server that has taken over since. They stay saved here until
@@ -105,7 +107,11 @@ pub fn Core.sessions_request(mut c: Core) -> Vec<u8> {
 }
 
 /// Whether this server should ask `host` for its sessions.
-pub fn Core.copies_from(c: Core, host: str) -> bool { c.config.openid && c.config.passkeys && !c.dit.has_role(.Web) && !host.is_empty() && dir.fold(c.leader()) == dir.fold(host) }
+pub fn Core.copies_from(c: Core, host: str) -> bool { c.config.openid && c.config.passkeys && !c.dit.has_role(.Web) && !host.is_empty() && dir.fold(c.leader()) == dir.fold(host) && c.knows_takeover() }
+
+/// Whether the server in charge has written down up to when it knows the sessions. Until then this one cannot tell which of its own
+/// are news to it, and keeps them all. Usually it is a matter of seconds, and longer only when the other one cannot save.
+priv fn Core.knows_takeover(c: Core) -> bool { c.copied_at().is_some() }
 
 /// What has changed since the state that the question names, and whether that is all.
 fn Core.session_changes(mut c: Core, value: [u8]) -> (Vec<u8>, bool) needs { std.sys.Random } fails { dir.Corrupt } {
@@ -191,8 +197,9 @@ pub fn Core.take_sessions(mut c: Core, value: [u8]) -> bool fails { dir.Corrupt 
     let sent = std.mem.replace(mut c.site.copies.sent, [])
     let there: Map<str, bool> = Map.new()
     for x in list { let _ = there.insert(x.0.clone(), true) }
-    c.site.copies.mine.retain({ k => !sent.contains(k) })
-    for k in sent { if !there.contains(k) { c.drop_record(k) } }
+    // While there is more to come, one that is not there yet may be in the next part. It is asked about again.
+    c.site.copies.mine.retain({ k => !sent.contains(k) || (!all && !there.contains(k)) })
+    if all { for k in sent { if !there.contains(k) { c.drop_record(k) } } }
     // An answer that starts from nothing can come in several parts. What was here stays until the last one, because the
     // other server may be lost before that.
     if whole {
@@ -266,11 +273,12 @@ fn Core.takeovers(c: Core) -> Vec<Takeover> {
     out
 }
 
-/// Up to when the server that took over from this one knew the sessions. The address may have gone on to others since.
-fn Core.copied_at(c: Core) -> i64 {
-    let copied: i64 = std.i64.MAX
+/// Up to when the server that took over from this one knew the sessions, if that is written down. The address may have gone on to
+/// others since.
+fn Core.copied_at(c: Core) -> Option<i64> {
+    let copied: Option<i64> = .None
     for t in c.takeovers() {
-        if t.host == c.host_name() { copied = std.i64.MAX } else if copied == std.i64.MAX { copied = t.at }
+        if t.host == c.host_name() { copied = .None } else if copied.is_none() { copied = .Some(t.at) }
     }
     copied
 }
@@ -280,7 +288,7 @@ fn Core.copied_at(c: Core) -> i64 {
 priv fn Core.keep_for_leader(mut c: Core, session: str, k: Kept, only_ends: bool) -> bool {
     let ends = k.ended > 0 || !k.over.is_empty()
     if (k.by.clone() ?? "") != c.host_name() || (only_ends && !ends) { return false }
-    let late = (if k.ended > 0 { k.ended } else { k.since }) >= c.copied_at()
+    let late = (if k.ended > 0 { k.ended } else { k.since }) >= (c.copied_at() ?? 0)
     if late { c.site.copies.mine.push(session.clone()) }
     late
 }
@@ -296,10 +304,11 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     let newest: i64 = 0
     c.site.links.for_each { _, l => if !l.at.is_empty() {
         open += 1
-        newest = std.num.max(newest, l.since)
+        // What began here since is no part of the copy.
+        if l.by != c.host_name() { newest = std.num.max(newest, l.since) }
     } }
     let waiting = c.site.notices.filter({ n => !n.issuer.is_empty() })
-    for n in waiting { newest = std.num.max(newest, n.at) }
+    for n in waiting { if n.by != c.host_name() { newest = std.num.max(newest, n.at) } }
     let .Some(id) = c.dit.role_object(.Web) else { return true }
     let marks: Vec<str> = if c.dit.get(id) is .Some(o) { c.texts(o, "keywords") } else { [] }
     let me = c.host_name()
@@ -313,7 +322,9 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     let before = c.takeovers()
     let last = before.len()
     if last > 0 && before[last - 1].host == me { return true }
-    let at = if c.site.copies.whole_at > 0 { c.site.copies.whole_at } else { newest }
+    // When it could not be saved at first, it is still the time of the takeover that counts.
+    let at = c.site.copies.cutoff ?? (if c.site.copies.whole_at > 0 { c.site.copies.whole_at } else { newest })
+    c.site.copies.cutoff = .Some(at)
     let next = marks.filter({ m => !m.starts_with("copied=") }).map({ m => dir.text_bytes(m) })
     before.push(Takeover { number: if last > 0 { before[last - 1].number + 1 } else { 1 }, at, host: me.clone() })
     // A server that was lost looks for the one that took over from it: the one after its own last one. The rest is of no use.
@@ -323,6 +334,7 @@ fn Core.begin_leading(mut c: Core) -> bool needs { Store, std.sys.Random } {
     // The time of the copy stays known until it is written down.
     if (try c.finish(done)).is_err() || !done { return false }
     c.site.copies.whole_at = 0
+    c.site.copies.cutoff = .None
     if at > 0 { c.log("it goes on with $open sessions of web applications and ${waiting.len()} sign-outs that wait, as they were at ${dir.format_time(at)}. Whoever signed in after that is not known here") }
     else if last > 0 { c.log("IT KNOWS NO SESSIONS of web applications, because it never had a copy of them. Whoever is signed in there stays so until the application ends it") }
     true

@@ -641,7 +641,7 @@ pub fn ask_partner(p: dc.Partner, user: str, password: str, op: ldap.Op) -> Vec<
                 taken += n
                 if reply.reply is .Result { outcome, value, .. } {
                     if outcome.code != 0 {
-                        answer = .Err(failure("${p.host} refused: ${dc.why_refused(outcome.text)}"))
+                        answer = .Err(failure("${p.host} refused: ${outcome.text}"))
                         break
                     }
                     if reply.id == 2 {

@@ -100,8 +100,9 @@ add ten.
    bloodwood app sessions --user ann
    ```
 
-   With a [shared address](sign-in-address.md), every server that may take over knows all sessions by that address, so asking one is enough, also when another
-   is lost. Sessions by a server's own address are only known at that server. If applications use such addresses, ask each server: sign in to it with
+   With a [shared address](sign-in-address.md), ask the server that looks after it: it knows all sessions by that address. If that one was lost and another has taken over, the new one
+   knows what it had copied by then, usually up to a second or two before. It has said how old its copy was. When that is long ago, or it had none, [end the sessions of whoever has left in the
+   applications](sign-in-address.md#the-server-is-lost) as well. Sessions by a server's own address are only known at that server. If applications use such addresses, ask each server: sign in to it with
    the console, or run the command there.
 3. **What goes on for a while:** a file server or another service that the person was using does not ask again. A connection that is open stays open,
    and a ticket that the person has already is good until it ends, at most `ticket_hours`, which is 10 hours unless you changed it. If that is too long,

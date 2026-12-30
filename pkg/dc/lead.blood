@@ -184,7 +184,10 @@ pub fn Core.tend_address(mut c: Core) needs { Store, std.sys.Random } {
             // Tried again a minute later. What it writes down is for the server that comes back.
             c.site.led_unsaved = if c.begin_leading() { 0 } else { c.dit.now + 60 }
             for p in c.lead_problems() { c.log("but nobody can sign in to web applications there yet: $p") }
-        } else { c.log("this server does not look after ${c.site.led} any more") }
+        } else {
+            c.site.copies.cutoff = .None
+            c.log("this server does not look after ${c.site.led} any more")
+        }
         c.site.led = mine.clone()
     }
     let .Some(at) = openid.site_place(mine) else { return }

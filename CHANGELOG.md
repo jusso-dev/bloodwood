@@ -15,7 +15,7 @@ the dates are those of `main`. [How to upgrade](docs/guide/setup.md#upgrade) say
 - `bloodwood roles take web` moves the address on purpose, and passes on every session first.
 - A server that comes back by mistake answers nobody at the address before it has heard from another one, and then gives way.
 - `bloodwood app address` on any server says who is in charge, and whether this server could take over.
-  It also says when `tls/applications.pem` is missing there, and which applications still sign in by the server's own address, because those would stop with it.
+  It also says when `tls/applications.pem` is missing there. `bloodwood app list` names each application whose last sign-in came by the server's own address, because that one would stop with it.
 - The address is not changed or given up while applications have sessions by it, unless you add `--anyway`. Nobody could end those afterwards.
 - In the console, **Web applications** says who looks after the address. **Shared address…** sets it, moves it to the server that you are signed in to, and takes it over from a lost one after asking whether that is really off.
 - After a restore, the guide lists [what the backup does not know](docs/guide/setup.md#what-changed-after-the-backup), beginning with whoever left since then, because they are enabled again.

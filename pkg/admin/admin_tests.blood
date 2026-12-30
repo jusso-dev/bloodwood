@@ -2926,6 +2926,12 @@ test "the shared address is set, watched and taken over, and never without askin
         }
         assert d.console.typed_form()
         does(mut d, mut core, .Type { which: .Back, text: "https://id.corp.example.test:10443" })
+        // Not before it is known which names servers have.
+        let names = d.console.hosts.clone()
+        d.console.hosts = []
+        does(mut d, mut core, .Submit)
+        assert d.console.sheet.problem.contains("not here yet") && (try core.dit.resolve(entry)).is_err()
+        d.console.hosts = names
         does(mut d, mut core, .Submit)
         expect_quiet(d)
         assert core.leads() && core.shared_address() == "https://id.corp.example.test:10443"

@@ -41,8 +41,20 @@ bloodwood repl --home second
 echo 'New-Gum-Leaf-99' | bloodwood user add ann --name 'Ann Lee' --home second
 ```
 
-**Do web applications sign people in here?** Then the new server cannot take that over yet. [Prepare it](sign-in-address.md#prepare-it-on-a-quiet-day): it needs
-two settings, perhaps a file, and people's browsers and the applications have to trust it. `join` reminds you.
+**Do web applications sign people in here?** Then the new server cannot take that over yet. `join` reminds you. When the domain has
+a [shared address](sign-in-address.md) already, these of [its steps](sign-in-address.md#prepare-it-on-a-quiet-day) are for the new server:
+
+| Step | For the new server |
+|---|---|
+| 1 | `passkeys = true` and `openid = true` |
+| 2 | Only if its certificate does not name the address. `bloodwood app address` on it says so |
+| 4 | A copy of `tls/applications.pem`, if the others have one |
+| 5 | Ask it whether it could take over |
+| 6 | Only the second line: give each application the new server's `ca.pem` as well |
+| 7 | Hand its `ca.pem` out to people's browsers |
+| 8 | Try it |
+
+Leave out step 3, because the address stays as it is, and leave the sessions in the applications alone.
 
 `repl` lists each server it pulls from, and says `in step` when nothing is missing. Ann appears on the
 first server within `replicate_seconds` (15).
@@ -204,6 +216,9 @@ cp -Rp backup-of-dc2 lab
 bloodwood serve --home lab
 # In another window, FIRST: whoever left since the backup is enabled again. Disable each of them now.
 bloodwood user disable zoe --home lab
+# Take whoever has lost a right since then out of its group again, and limit applications to their groups again.
+bloodwood group remove-member Operations bob --home lab
+bloodwood app set rota --group Operations --home lab
 # Then take every role. Until then web applications cannot sign anybody in, and with this they can.
 bloodwood roles take all --seize --home lab
 # Then remove each of the others.

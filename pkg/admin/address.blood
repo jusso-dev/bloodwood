@@ -26,6 +26,7 @@ pub fn Console.show_address(mut c: Console) {
     s.address = if c.provider.shared.is_empty() { c.likely_address() } else { c.provider.shared.clone() }
     s.shown_at = c.now_ms
     c.show_sheet(move s)
+    c.hosts = []
     c.link.search(.Hosts, Search { base: "CN=Sites,${c.config_dn}", scope: SUBTREE, filter: .Equal { attr: "objectClass", value: dir.text_bytes("server") }, attrs: ["objectClass", "name", "dNSHostName"] })
     c.sessions_due = c.now_ms + WATCH_MS
     c.ask_provider()
@@ -71,6 +72,8 @@ pub fn Console.address_steps(c: Console) -> Result<Vec<Step>, str> {
     let next = c.sheet.address.trim().clone()
     let p = c.provider
     if next == p.shared { return .Err("That is the address now.") }
+    // This server is one of them, so there is at least one.
+    if c.hosts.is_empty() { return .Err("The names of the servers are not here yet, and the address must be none of them. Try again in a moment.") }
     let domain = std.text.lower(c.domain_dns)
     let hosts = c.hosts.clone()
     for h in [p.host.clone(), p.leader.clone()] { hosts.push(h.clone()) }
@@ -125,7 +128,7 @@ pub fn Console.offer_seizure(mut c: Console) {
     // It is only true while the very same is written down, or still nobody.
     let .Some(owner) = c.owner.clone() else { return c.complain("${if p.leader.is_empty() { "The server in charge" } else { shown(p.leader) }} does not answer, and this server could not say who is written down as looking after the address. Nothing has changed. Try again.") }
     // What is asked has to be about the server that is written down. Another one may have it since the page was read.
-    let named = if p.leader.is_empty() { c.hosts.any({ h => is_place_of(owner, h) }) } else { !is_place_of(owner, p.leader) }
+    let named = if p.leader.is_empty() { !owner.is_empty() && (c.hosts.is_empty() || c.hosts.any({ h => is_place_of(owner, h) })) } else { !is_place_of(owner, p.leader) }
     if named { return c.complain("Another server looks after the address by now. Nothing has changed here. Open the shared address again to see which.") }
     if !c.asserts { return c.complain("This server is too old to take over safely from here. Use its command line.") }
     let same: dir.Filter = if owner.is_empty() { .Not(Box.new(.Present("fSMORoleOwner"))) } else { .Equal { attr: "fSMORoleOwner", value: dir.text_bytes(owner) } }
