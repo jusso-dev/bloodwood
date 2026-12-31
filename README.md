@@ -19,9 +19,9 @@ sign users in and apply Group Policy.
 It is a rewrite, not a copy: [legacy features are left out and modern ones come
 in](docs/direction.md).
 
-[![What Active Directory should have been: play the film, 52 seconds](docs/film/cover.png)](https://films.middler.io/bloodwood)
+[![Someone deleted Engineering. Watch Bloodwood restore the team.](docs/film/cover.png)](https://films.middler.io/bloodwood)
 
-[Play the film](https://films.middler.io/bloodwood), 52 seconds. [About it](docs/film/README.md): what is real in it, and who made the music.
+[Watch the 40-second film](https://films.middler.io/bloodwood) · [How we made it](docs/film/README.md)
 
 ## The console
 
